@@ -31,6 +31,17 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 
 CREATE INDEX IF NOT EXISTS idx_chat_msg_session ON chat_messages USING btree (session_id, created_at);
 
+CREATE TABLE IF NOT EXISTS chat_feedback (
+  id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  message_id    UUID NOT NULL,
+  patient_id    UUID NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
+  encounter_id  UUID REFERENCES chat_sessions(id) ON DELETE SET NULL,
+  rating        TEXT NOT NULL CHECK (rating IN ('thumbs_up', 'thumbs_down')),
+  feedback_text TEXT,
+  tags          TEXT[] NOT NULL DEFAULT '{}',
+  created_at    TIMESTAMPTZ DEFAULT now() NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS tool_calls (
   id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   session_id UUID NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,

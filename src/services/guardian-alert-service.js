@@ -42,8 +42,8 @@ export class GuardianAlertService {
     const breaches = status.breached.filter((b) => b.key !== 'missed_medication');
     if (breaches.length === 0) return 0;
 
-    const [guardians, member] = await Promise.all([this.repo.listGuardians(memberId), this.repo.pool.query('SELECT full_name FROM members WHERE id = $1', [memberId])]);
-    const patientName = member.rows[0]?.full_name ?? 'A FitSure member';
+    const [guardians, member] = await Promise.all([this.repo.listGuardians(memberId), this.repo.getMemberName(memberId)]);
+    const patientName = member ?? 'A FitSure member';
     const reachable = guardians.filter((g) => g.email && g.alertChannels.includes('email'));
     if (reachable.length === 0) return 0; // nobody to tell yet: do not use up the cool-down
     let sent = 0;

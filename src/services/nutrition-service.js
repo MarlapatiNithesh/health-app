@@ -339,13 +339,7 @@ export class NutritionService {
 
   async #weightChange(memberId, today) {
     const from = addDays(today, -30);
-    const { rows } = await this.repo.pool.query(
-      `SELECT (array_agg(value ORDER BY recorded_at ASC))[1]  AS first,
-              (array_agg(value ORDER BY recorded_at DESC))[1] AS last
-         FROM timeseries WHERE member_id = $1 AND metric_type = 'weight' AND local_date BETWEEN $2::date AND $3::date`,
-      [memberId, from, today],
-    );
-    const { first, last } = rows[0];
+    const { first, last } = await this.vitalsRepo.getWeightChange(memberId, from, today);
     if (first == null) return null;
     return {
       currentKg: round1(last), changeKg: round1(last - first),

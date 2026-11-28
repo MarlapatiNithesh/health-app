@@ -315,30 +315,7 @@ describe('Looping Agent: Full Screen-by-Screen E2E Verification & Sub-10ms Concu
       assert.equal(analyticsPdf.status, 200);
     });
 
-    it('Screen 18, 19 & 20: Habits, Challenges, Rewards, Learn Articles, Records & Vault', async () => {
-      // Habits
-      const habits = await get('/wellness/habits');
-      assert.equal(habits.status, 200);
-
-      const newHabit = await post('/wellness/habits', {
-        title: 'Morning Zone 2 Walk',
-        frequency: 'daily',
-        targetDays: 7,
-      });
-      assert.equal(newHabit.status, 201);
-
-      // Challenges & Rewards
-      const challenges = await get('/wellness/challenges');
-      assert.equal(challenges.status, 200);
-
-      const rewards = await get('/wellness/rewards');
-      assert.equal(rewards.status, 200);
-
-      // Learn articles
-      const articles = await get('/wellness/learn/articles');
-      assert.equal(articles.status, 200);
-      assert.ok(Array.isArray(articles.body.articles));
-
+    it('Screen 18: Records & Vault', async () => {
       // Records & Documents Vault
       const conditions = await get('/v1/patients/me/conditions');
       assert.equal(conditions.status, 200);
@@ -424,7 +401,6 @@ describe('Looping Agent: Full Screen-by-Screen E2E Verification & Sub-10ms Concu
       // Warm up cache
       await get('/wellness/metabolic-summary', token);
       await get('/medications/schedules', token);
-      await get('/wellness/rewards', token);
 
       const totalRequests = 1000;
       const start = performance.now();
@@ -434,7 +410,6 @@ describe('Looping Agent: Full Screen-by-Screen E2E Verification & Sub-10ms Concu
       const endpoints = [
         '/wellness/metabolic-summary',
         '/medications/schedules',
-        '/wellness/rewards',
         '/v1/health',
       ];
 

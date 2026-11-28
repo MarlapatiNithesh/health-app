@@ -298,4 +298,12 @@ export class MemberRepository {
     );
     return rows[0] ?? null;
   }
+
+  /** Runs `work` in a transaction holding a per-member advisory lock, so two requests cannot both create the remote user. */
+  async withOwUserLock(memberId, work) {
+    return withTransaction(this.pool, async (client) => {
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [memberId]);
+      return work(client);
+    });
+  }
 }

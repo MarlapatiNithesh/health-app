@@ -14,13 +14,12 @@ export class HealthService {
     this.openWearablesRepo = repos.openWearablesRepo ?? repos.owRepo;
     this.batchLimit = batchLimit;
     this.notificationDispatchService = notificationDispatchService;
+    this.wellnessService = null;
   }
 
   async triggerDebouncedWellness(memberId) {
-    if (!this.healthSampleRepo?.calculateWellnessMetrics || !this.memberRepo?.updateWellnessScoreAndTier) {
-      return;
-    }
-    const { score, tier } = await this.healthSampleRepo.calculateWellnessMetrics(memberId);
+    if (!this.wellnessService || !this.memberRepo?.updateWellnessScoreAndTier) return;
+    const { score, tier } = await this.wellnessService.calculateWellnessMetrics(memberId);
     await this.memberRepo.updateWellnessScoreAndTier(memberId, score, tier);
   }
 

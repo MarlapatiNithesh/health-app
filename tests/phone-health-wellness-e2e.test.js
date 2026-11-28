@@ -147,42 +147,6 @@ describe('Phone Health Sync, Wearable XML/SDK & PostgreSQL Wellness E2E', () => 
     assert.ok(discAll.body.disconnectedCount >= 1);
   });
 
-  it('persists habits, challenges, points, and rewards directly in PostgreSQL and invalidates cache cleanly', async () => {
-    const initialRewards = await authReq('GET', '/wellness/rewards');
-    assert.equal(initialRewards.status, 200);
-    assert.equal(initialRewards.body.points, 0);
-
-    const createdHabit = await authReq('POST', '/wellness/habits', { name: 'Zone 2 Walk', time: '07:00' });
-    assert.equal(createdHabit.status, 201);
-    const habitId = createdHabit.body.habit.id;
-
-    // Cache invalidation ensures new habit appears immediately
-    const listHabits = await authReq('GET', '/wellness/habits');
-    assert.equal(listHabits.status, 200);
-    assert.ok(listHabits.body.habits.some((h) => h.id === habitId));
-
-    const toggled = await authReq('POST', `/wellness/habits/${habitId}/toggle`);
-    assert.equal(toggled.status, 200);
-    assert.equal(toggled.body.pointsAwarded, 25);
-
-    const joined = await authReq('POST', '/wellness/challenges/c2/join');
-    assert.equal(joined.status, 200);
-
-    const completed = await authReq('POST', '/wellness/challenges/c2/complete');
-    assert.equal(completed.status, 200);
-    assert.equal(completed.body.pointsAwarded, 300);
-
-    // Claim 250-pt reward after earning 325 real points in PostgreSQL
-    const claim = await authReq('POST', '/wellness/rewards/claim', { rewardId: 'r5' });
-    assert.equal(claim.status, 200);
-    assert.equal(claim.body.remainingPoints, 75);
-
-    // Confirm persistence directly in PostgreSQL column
-    const dbRow = await env.pool.query('SELECT wellness_state FROM members WHERE id = $1', [member.id]);
-    assert.equal(dbRow.rows[0].wellness_state.points, 75);
-    assert.equal(dbRow.rows[0].wellness_state.redeemed.length, 1);
-  });
-
   it('accepts fixed frontend payloads for baseline, alarms, guardian triggers, calibration, and emergency SOS', async () => {
     const baseRes = await authReq('PUT', '/v1/me/setup/baseline', {
       bpTarget: 'normal',

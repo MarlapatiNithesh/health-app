@@ -1094,6 +1094,73 @@ export class WearableRepository {
     );
     return result.rows;
   }
+
+  // ── Webhook support ───────────────────────────────────────────────────────
+
+  async findMemberIdByExternalRef(rawId, client = this.pool) {
+    const { rows } = await client.query('SELECT id FROM members WHERE ow_user_id = $1 OR id::text = $1 LIMIT 1', [rawId]);
+    return rows[0]?.id ?? null;
+  }
+
+  async memberExists(memberId, client = this.pool) {
+    const { rowCount } = await client.query('SELECT 1 FROM members WHERE id = $1', [memberId]);
+    return rowCount > 0;
+  }
+
+  async linkOwUser(memberId, owUserId, client = this.pool) {
+    await client.query('UPDATE members SET ow_user_id = $2, updated_at = now() WHERE id = $1', [memberId, owUserId]);
+  }
+
+  async getLinkStatus(memberId, provider, client = this.pool) {
+    const { rows } = await client.query('SELECT status FROM wearable_links WHERE member_id = $1 AND provider = $2', [memberId, provider]);
+    return rows[0]?.status ?? null;
+  }
+
+  async markLinkConnected(memberId, provider, metadata, client = this.pool) {
+    await client.query(
+      `INSERT INTO wearable_links (member_id, provider, status, metadata, connected_at, disconnected_at, updated_at)
+       VALUES ($1, $2, 'connected', $3, now(), NULL, now())
+       ON CONFLICT (member_id, provider)
+       DO UPDATE SET status = 'connected', disconnected_at = NULL, metadata = EXCLUDED.metadata, updated_at = now()`,
+      [memberId, provider, JSON.stringify(metadata || {})],
+    );
+  }
+
+  async markLinkDisconnected(memberId, provider, client = this.pool) {
+    await client.query(
+      `UPDATE wearable_links SET status = 'disconnected', disconnected_at = now(), updated_at = now()
+        WHERE member_id = $1 AND provider = $2`,
+      [memberId, provider],
+    );
+  }
+
+  async markLinkFailed(memberId, provider, errorDetail, client = this.pool) {
+    await client.query(
+      `UPDATE wearable_links SET status = 'error', error_detail = $3, updated_at = now()
+        WHERE member_id = $1 AND provider = $2`,
+      [memberId, provider, errorDetail],
+    );
+  }
+
+  async markLinkHealthy(memberId, provider, client = this.pool) {
+    await client.query(
+      `UPDATE wearable_links SET status = 'connected', error_detail = NULL, updated_at = now()
+        WHERE member_id = $1 AND provider = $2 AND status != 'disconnected'`,
+      [memberId, provider],
+    );
+  }
+
+  async deleteWorkout(memberId, provider, sourceRecordId, client = this.pool) {
+    await client.query('DELETE FROM workouts WHERE member_id = $1 AND provider = $2 AND source_record_id = $3', [memberId, provider, String(sourceRecordId)]);
+  }
+
+  async deleteSleepSession(memberId, provider, sourceRecordId, client = this.pool) {
+    await client.query('DELETE FROM sleep_sessions WHERE member_id = $1 AND provider = $2 AND source_record_id = $3', [memberId, provider, String(sourceRecordId)]);
+  }
+
+  async deleteWomensHealth(memberId, provider, sourceRecordId, client = this.pool) {
+    await client.query('DELETE FROM womens_health WHERE member_id = $1 AND provider = $2 AND source_record_id = $3', [memberId, provider, String(sourceRecordId)]);
+  }
 }
 
 export const OpenWearablesRepository = WearableRepository;

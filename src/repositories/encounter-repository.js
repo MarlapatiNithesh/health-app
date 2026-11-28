@@ -1,4 +1,5 @@
 import { withTransaction } from '../database/pool.js';
+import { ensurePatientRow } from './sql/patient.js';
 import { globalCache } from '../cache/cache-manager.js';
 import { EncounterMapper } from '../mappers/index.js';
 
@@ -8,6 +9,24 @@ export class EncounterRepository {
   }
 
   // ── Encounters (chat_sessions) ────────────────────────────────────────────
+
+  async updateSummary(encounterId, summary) {
+    await this.pool.query(
+      'UPDATE chat_sessions SET summary = $2, updated_at = now() WHERE id = $1',
+      [encounterId, summary],
+    );
+  }
+
+  async recordFeedback(patientId, { messageId, encounterId, rating, feedbackText, tags }) {
+    await ensurePatientRow(this.pool, patientId);
+    const { rows } = await this.pool.query(
+      `INSERT INTO chat_feedback (message_id, patient_id, encounter_id, rating, feedback_text, tags)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       RETURNING id, message_id AS "messageId", rating, created_at AS "createdAt"`,
+      [messageId, patientId, encounterId, rating, feedbackText, tags],
+    );
+    return rows[0];
+  }
 
   async createEncounter(patientId, {
     intent = 'general',
@@ -27,12 +46,7 @@ export class EncounterRepository {
           WHERE id = $1`,
         [patientId]
       ).catch(() => {});
-      await client.query(
-        `INSERT INTO patients (id, preferred_language, units_system, privacy_level)
-         VALUES ($1, 'en-IN', 'metric', 'standard')
-         ON CONFLICT (id) DO NOTHING`,
-        [patientId]
-      ).catch(() => {});
+      await ensurePatientRow(client, patientId).catch(() => {});
 
       const validIntents = ['symptom', 'medication_query', 'record_query', 'general'];
       const cleanIntent = validIntents.includes(intent) ? intent : (symptoms?.length > 0 || chiefComplaint ? 'symptom' : 'general');

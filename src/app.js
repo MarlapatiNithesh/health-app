@@ -41,6 +41,8 @@ import { createMedicationsRouter } from './routes/medications-routes.js';
 import { createWellnessRouter } from './routes/wellness-routes.js';
 import { createApiDomainRouter } from './routes/api-domain-routes.js';
 import { WellnessService } from './services/wellness-service.js';
+import { WellnessRepository } from './repositories/wellness-repository.js';
+import { WellnessController } from './controllers/wellness-controller.js';
 import { recognizeImageText } from './util/ocr.js';
 import { FoodVisionClient } from './integrations/food-vision.js';
 import { UsdaFoodDatabase } from './integrations/usda-food-database.js';
@@ -48,8 +50,10 @@ import { GuardianAlertService } from './services/guardian-alert-service.js';
 import { IdentityRepository } from './repositories/identity-repository.js';
 import { IdentityService } from './services/identity-service.js';
 import { AnalyticsService } from './services/analytics-service.js';
+import { AnalyticsRepository } from './repositories/analytics-repository.js';
 import { SettingsService } from './services/settings-service.js';
-import { DeviceRepository, DeviceService } from './services/device-service.js';
+import { DeviceService } from './services/device-service.js';
+import { DeviceRepository } from './repositories/device-repository.js';
 import { MedicineScanService } from './services/medicine-scan-service.js';
 import { ProfileController } from './controllers/profile-controller.js';
 import { createProfileRouter } from './routes/profile-routes.js';
@@ -341,7 +345,7 @@ export function createApp(config = loadConfig()) {
   };
 
   const homeService = new HomeService({
-    careRepo, careService, vitalsRepo, settingsService, pool, memberRepo, now: config.now,
+    careRepo, careService, vitalsRepo, settingsService, now: config.now,
   });
   app.use('/v1/me', createHomeRouter(
     new HomeController(homeService),
@@ -364,7 +368,7 @@ export function createApp(config = loadConfig()) {
     lookupProduct: config.lookupProduct, foodVision: config.foodVision ?? new FoodVisionClient(), foodDatabase: config.foodDatabase ?? new UsdaFoodDatabase(), now: config.now,
   });
   const baselineService = new BaselineService({ nutritionRepo, alarmRepo, vitalsRepo, memberRepo, now: config.now });
-  const alarmService = new AlarmService({ alarmRepo, careRepo, vitalsRepo, settingsService, now: config.now });
+  const alarmService = new AlarmService({ alarmRepo, careRepo, vitalsRepo, nutritionRepo, settingsService, now: config.now });
   const guardianService = new GuardianService({
     alarmRepo, careRepo, vitalsRepo, nutritionRepo, shareRepo, settingsService, now: config.now,
   });
@@ -385,8 +389,8 @@ export function createApp(config = loadConfig()) {
   const medicineScanService = new MedicineScanService({ careRepo, recordsRepo, recognizeText, now: config.now });
   app.use('/v1/me', createProfileRouter(new ProfileController({
     identity: new IdentityService({ identityRepo, recordsRepo, careRepo, shareRepo, alarmRepo, settingsService, now: config.now }),
-    analytics: new AnalyticsService({ pool, settingsService, now: config.now }),
-    settings: new SettingsService({ identityRepo, alarmRepo, vitalsRepo, recordsRepo, careRepo, memberRepo, pool, now: config.now }),
+    analytics: new AnalyticsService({ analyticsRepo: new AnalyticsRepository(pool), settingsService, now: config.now }),
+    settings: new SettingsService({ identityRepo, alarmRepo, vitalsRepo, recordsRepo, careRepo, memberRepo, now: config.now }),
     devices: new DeviceService({ deviceRepo: new DeviceRepository(pool), vitalsRepo, settingsService, now: config.now }),
     wearableService,
     medicineScan: medicineScanService,
@@ -412,14 +416,12 @@ export function createApp(config = loadConfig()) {
   app.use('/medications', medicationsRouter);
   app.use('/v1/medications', medicationsRouter);
 
-  const wellnessService = pool ? new WellnessService(pool) : null;
-  const wellnessRouter = createWellnessRouter({
-    jwtSecret: config.jwtSecret,
-    memberRepo,
-    nutritionService,
-    wellnessService,
-    notificationService: app.locals.notificationService ?? null,
-  });
+  const wellnessService = new WellnessService({ wellnessRepo: new WellnessRepository(pool), vitalsRepo, nutritionService });
+  healthService.wellnessService = wellnessService;
+  const wellnessRouter = createWellnessRouter(
+    new WellnessController({ wellnessService, nutritionService }),
+    { jwtSecret: config.jwtSecret, memberRepo },
+  );
   app.use('/wellness', wellnessRouter);
   app.use('/v1/wellness', wellnessRouter);
 

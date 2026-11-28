@@ -97,78 +97,35 @@ export class WearableService {
       );
     }
 
-    const pool = this.memberRepo?.pool || this.wearableRepo?.pool;
-    if (pool?.connect) {
-      const client = await pool.connect();
-      try {
-        await client.query('BEGIN');
-        await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [memberId]);
-        const check = await client.query('SELECT ow_user_id AS "owUserId" FROM members WHERE id = $1', [memberId]);
-        if (check.rows[0]?.owUserId) {
-          await client.query('COMMIT');
-          return check.rows[0].owUserId;
-        }
-
-        const owUser = await this.openWearables.findOrCreateUser({
-          email: `${member.id}@phone.health`,
-          externalUserId: member.id,
-          firstName: member.profile?.fullName ? member.profile.fullName.split(' ')[0] : 'Member',
-        });
-
-        if (owUser?.id) {
-          const updateRes = await client.query(
-            `UPDATE members
-             SET ow_user_id = $2, updated_at = now()
-             WHERE id = $1 AND (ow_user_id IS NULL OR ow_user_id = $2)
-             RETURNING ow_user_id AS "owUserId"`,
-            [memberId, owUser.id],
-          );
-          if (updateRes.rows.length === 0) {
-            try {
-              await this.openWearables.deleteUser(owUser.id);
-            } catch (err) {
-              logger.warn('Failed to clean up orphaned remote Open Wearables user', { err: err.message, owUserId: owUser.id });
-            }
-            const latest = await client.query('SELECT ow_user_id AS "owUserId" FROM members WHERE id = $1', [memberId]);
-            await client.query('COMMIT');
-            return latest.rows[0]?.owUserId || owUser.id;
-          }
-          await client.query('COMMIT');
-          return owUser.id;
-        }
-        await client.query('COMMIT');
-      } catch (err) {
-        await client.query('ROLLBACK').catch(() => {});
-        if (err.status === 401 || err.status === 403) {
-          throw new ApplicationError(`Open Wearables auth error: ${err.message}`, 401, 'open_wearables_unauthorized');
-        }
-        throw new ApplicationError(`Failed to resolve Open Wearables user: ${err.message}`, 502, 'open_wearables_error');
-      } finally {
-        client.release();
-      }
-    } else {
+    const resolve = async (db) => {
+      const existing = await this.memberRepo.getOwUserId(member.id, db);
+      if (existing) return existing;
       const owUser = await this.openWearables.findOrCreateUser({
         email: `${member.id}@phone.health`,
         externalUserId: member.id,
         firstName: member.profile?.fullName ? member.profile.fullName.split(' ')[0] : 'Member',
       });
-      if (owUser?.id) {
-        if (this.memberRepo?.setOwUserId) {
-          const updated = await this.memberRepo.setOwUserId(member.id, owUser.id);
-          if (!updated) {
-            try {
-              await this.openWearables.deleteUser(owUser.id);
-            } catch (err) {
-              logger.warn('Failed to delete redundant remote Open Wearables user', { err: err.message, owUserId: owUser.id });
-            }
-            return (await this.memberRepo.getOwUserId(member.id)) || owUser.id;
-          }
+      if (!owUser?.id) return null;
+      const stored = await this.memberRepo.setOwUserId(member.id, owUser.id, db);
+      if (stored && stored !== owUser.id) {
+        try {
+          await this.openWearables.deleteUser(owUser.id);
+        } catch (err) {
+          logger.warn('Failed to clean up orphaned remote Open Wearables user', { err: err.message, owUserId: owUser.id });
         }
-        return owUser.id;
+        return stored;
       }
-    }
+      return owUser.id;
+    };
 
-    return null;
+    try {
+      return await this.memberRepo.withOwUserLock(member.id, resolve);
+    } catch (err) {
+      if (err.status === 401 || err.status === 403) {
+        throw new ApplicationError(`Open Wearables auth error: ${err.message}`, 401, 'open_wearables_unauthorized');
+      }
+      throw new ApplicationError(`Failed to resolve Open Wearables user: ${err.message}`, 502, 'open_wearables_error');
+    }
   }
 
   async listProviders() {

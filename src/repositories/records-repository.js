@@ -161,4 +161,11 @@ export class RecordsRepository {
     );
     return rows[0];
   }
+
+  async listLabResultsForExport(memberId) {
+    const { rows } = await this.pool.query(
+      `SELECT id, name, code, value_num, value_text, unit, start_at FROM clinical_records
+        WHERE patient_id = $1 AND record_type = 'lab_result' AND deleted_at IS NULL ORDER BY start_at DESC LIMIT 500`, [memberId]);
+    return rows;
+  }
 }

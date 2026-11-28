@@ -149,4 +149,45 @@ export class VitalsRepository {
     );
     return rows[0]?.syncedAt ?? null;
   }
+
+  async getLastStepsAt(memberId, since) {
+    const { rows } = await this.pool.query(
+      `SELECT max(recorded_at) AS at FROM timeseries WHERE member_id = $1 AND metric_type = 'steps' AND value > 0 AND recorded_at > $2`,
+      [memberId, since]);
+    return rows[0]?.at ?? null;
+  }
+
+  async getDayStepsTotal(memberId, date) {
+    const { rows } = await this.pool.query(
+      `SELECT COALESCE(SUM(value), 0) AS steps FROM timeseries WHERE member_id = $1 AND metric_type = 'steps' AND local_date = $2`,
+      [memberId, date]);
+    return Number(rows[0].steps);
+  }
+
+  async getWeightChange(memberId, from, to) {
+    const { rows } = await this.pool.query(
+      `SELECT (array_agg(value ORDER BY recorded_at ASC))[1]  AS first,
+              (array_agg(value ORDER BY recorded_at DESC))[1] AS last
+         FROM timeseries WHERE member_id = $1 AND metric_type = 'weight' AND local_date BETWEEN $2::date AND $3::date`,
+      [memberId, from, to]);
+    return rows[0];
+  }
+
+  async listFhirReadings(memberId, since) {
+    const { rows } = await this.pool.query(
+      `SELECT metric_type, value, unit, recorded_at FROM timeseries
+        WHERE member_id = $1 AND metric_type IN ('blood_glucose','blood_pressure_systolic','blood_pressure_diastolic','heart_rate','weight','spo2')
+          AND recorded_at > $2 ORDER BY recorded_at DESC LIMIT 1000`, [memberId, since]);
+    return rows;
+  }
+
+  async insertManualActivity(memberId, rows, at) {
+    for (const [metricType, value, unit, sourceId] of rows) {
+      await this.pool.query(
+        `INSERT INTO timeseries (member_id, provider, device_key, source_record_id, metric_type, aggregation, recorded_at, value, unit)
+         VALUES ($1, 'manual', '', $2, $3, 'interval', $4::timestamptz, $5, $6)
+         ON CONFLICT DO NOTHING`,
+        [memberId, sourceId, metricType, at, value, unit]);
+    }
+  }
 }

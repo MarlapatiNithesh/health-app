@@ -379,4 +379,21 @@ export class NotificationRepository {
     );
     return rows;
   }
+
+  async listExtractedMedications(memberId) {
+    const { rows } = await this.pool.query(
+      `SELECT DISTINCT ef.raw_value AS name, d.raw_value AS dose
+         FROM extracted_fields ef
+         LEFT JOIN extracted_fields d ON d.document_id = ef.document_id AND d.field_name = 'dose'
+        WHERE ef.patient_id = $1 AND ef.field_name IN ('medication_name', 'drug_name', 'medication')
+        ORDER BY ef.raw_value`, [memberId]);
+    return rows;
+  }
+
+  async getDayStepsTotal(memberId, date) {
+    const { rows } = await this.pool.query(
+      `SELECT COALESCE(SUM(value), 0) AS steps FROM timeseries WHERE member_id = $1 AND metric_type = 'steps' AND local_date = $2`,
+      [memberId, date]);
+    return Number(rows[0].steps);
+  }
 }

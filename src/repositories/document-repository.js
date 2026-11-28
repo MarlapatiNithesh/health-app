@@ -1,4 +1,5 @@
 import { withTransaction } from '../database/pool.js';
+import { ensurePatientRow } from './sql/patient.js';
 import { globalCache } from '../cache/cache-manager.js';
 import { DocumentMapper } from '../mappers/index.js';
 
@@ -39,12 +40,7 @@ export class DocumentRepository {
           WHERE id = $1`,
         [patientId]
       ).catch(() => {});
-      await client.query(
-        `INSERT INTO patients (id, preferred_language, units_system, privacy_level)
-         VALUES ($1, 'en-IN', 'metric', 'standard')
-         ON CONFLICT (id) DO NOTHING`,
-        [patientId]
-      ).catch(() => {});
+      await ensurePatientRow(client, patientId).catch(() => {});
 
       const res = await client.query(
         `INSERT INTO health_documents (

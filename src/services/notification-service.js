@@ -549,13 +549,9 @@ export class NotificationService {
     const remainingGlasses = Math.max(1, Math.ceil((effectiveWaterTarget - currentWaterMl) / 350));
 
     let realSteps = currentSteps;
-    if ((realSteps === null || realSteps === undefined) && this.repo?.pool) {
+    if ((realSteps === null || realSteps === undefined) && this.repo) {
       try {
-        const stepRes = await this.repo.pool.query(
-          `SELECT COALESCE(SUM(value), 0) AS steps FROM timeseries WHERE member_id = $1 AND metric_type = 'steps' AND local_date = $2`,
-          [memberId, date]
-        );
-        if (stepRes?.rows?.[0]) realSteps = Number(stepRes.rows[0].steps);
+        realSteps = await this.repo.getDayStepsTotal(memberId, date);
       } catch {}
     }
     realSteps = Number(realSteps || 0);
@@ -727,20 +723,10 @@ export class NotificationService {
 
     // Real Patient Telemetry: load genuine extracted medications from database
     let realMeds = [];
-    if (this.repo?.pool) {
-      try {
-        const res = await this.repo.pool.query(
-          `SELECT DISTINCT ef.raw_value AS name, d.raw_value AS dose
-             FROM extracted_fields ef
-             LEFT JOIN extracted_fields d ON d.document_id = ef.document_id AND d.field_name = 'dose'
-            WHERE ef.patient_id = $1 AND ef.field_name IN ('medication_name', 'drug_name', 'medication')
-            ORDER BY ef.raw_value`,
-          [memberId]
-        );
-        realMeds = res.rows || [];
-      } catch (err) {
-        logger.debug('[NotifService] Could not load real extracted meds', { err: err.message });
-      }
+    try {
+      realMeds = await this.repo.listExtractedMedications(memberId);
+    } catch (err) {
+      logger.debug('[NotifService] Could not load real extracted meds', { err: err.message });
     }
 
     if (!realMeds.length) {
@@ -1375,19 +1361,12 @@ export class NotificationService {
   // ── 5. REAL-TIME TELEMETRY RECONCILIATION ──
 
   async evaluateRealMemberTelemetry(memberId) {
-    if (!this.repo?.pool || !memberId) return;
+    if (!this.repo || !memberId) return;
     const today = new Date().toISOString().slice(0, 10);
 
     try {
       // 1. Real step telemetry reconciliation from timeseries
-      const stepRes = await this.repo.pool.query(
-        `SELECT COALESCE(SUM(value), 0) AS steps
-           FROM timeseries
-          WHERE member_id = $1 AND metric_type = 'steps' AND local_date = $2`,
-        [memberId, today]
-      ).catch(() => ({ rows: [] }));
-
-      const steps = Number(stepRes?.rows?.[0]?.steps || 0);
+      const steps = await this.repo.getDayStepsTotal(memberId, today).catch(() => 0);
       if (steps > 0) {
         await this.onStepGoalProgress(memberId, { currentSteps: steps, targetSteps: 10000 });
       }

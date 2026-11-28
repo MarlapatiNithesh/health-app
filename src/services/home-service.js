@@ -3,7 +3,6 @@ import { ML_PER_GLASS } from '../constants/vitals.js';
 import { evaluatePlan, planMetrics } from '../domain/daily-plan.js';
 import { doseDto } from '../domain/medication.js';
 import { addDays, localDate, weekdayShort } from '../util/time.js';
-import { bootstrapMemberClinicalData } from './member-clinical-bootstrap.js';
 
 const SUBTITLES = { diabetes: 'diabetes', hypertension: 'high blood pressure' };
 const STATUS_LABELS = {
@@ -20,13 +19,11 @@ const agoText = (minutes) => (minutes < 60
  * Care and Vitals can never disagree.
  */
 export class HomeService {
-  constructor({ careRepo, careService, vitalsRepo, settingsService, pool = null, memberRepo = null, now = () => new Date() }) {
+  constructor({ careRepo, careService, vitalsRepo, settingsService, now = () => new Date() }) {
     this.careRepo = careRepo;
     this.careService = careService;
     this.vitalsRepo = vitalsRepo;
     this.settings = settingsService;
-    this.pool = pool;
-    this.memberRepo = memberRepo;
     this.now = now;
   }
 
@@ -34,19 +31,6 @@ export class HomeService {
     const { timeZone, settings, conditionKeys } = await this.settings.load(memberId);
     const now = this.now();
     const date = localDate(timeZone, now);
-
-    if (this.pool) {
-      try {
-        const member = this.memberRepo ? await this.memberRepo.findById(memberId) : null;
-        await bootstrapMemberClinicalData(this.pool, memberId, {
-          goal: member?.identity?.goal || 'metabolic',
-          timeZone,
-          now,
-        });
-      } catch (err) {
-        // quiet catch
-      }
-    }
 
     await this.careService.ensureDoses(memberId, date, date, timeZone);
 

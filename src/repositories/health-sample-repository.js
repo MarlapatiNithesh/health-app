@@ -1,11 +1,9 @@
 import { TimeseriesRepository } from './timeseries-repository.js';
-import { WellnessService } from '../services/wellness-service.js';
 
 export class HealthSampleRepository {
-  constructor(pool, { timeseriesRepo = null, wellnessService = null } = {}) {
+  constructor(pool, { timeseriesRepo = null } = {}) {
     this.pool = pool;
     this.timeseriesRepo = timeseriesRepo || new TimeseriesRepository(pool);
-    this.wellnessService = wellnessService || new WellnessService(pool);
   }
 
   async insertBatch(memberId, samples, _opts = {}, client = this.pool) {
@@ -35,7 +33,4 @@ export class HealthSampleRepository {
     return result.rows;
   }
 
-  async calculateWellnessMetrics(memberId, client = this.pool) {
-    return this.wellnessService.calculateWellnessMetrics(memberId, client);
-  }
 }

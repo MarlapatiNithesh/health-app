@@ -144,4 +144,15 @@ export class AlarmRepository {
     );
     return rows;
   }
+
+  async findContactName(memberId, contactId) {
+    if (!contactId) return null;
+    const { rows } = await this.pool.query('SELECT id, name FROM care_contacts WHERE member_id = $1 AND id = $2', [memberId, contactId]);
+    return rows[0] ?? null;
+  }
+
+  async getMemberName(memberId) {
+    const { rows } = await this.pool.query('SELECT full_name FROM members WHERE id = $1', [memberId]);
+    return rows[0]?.full_name ?? null;
+  }
 }

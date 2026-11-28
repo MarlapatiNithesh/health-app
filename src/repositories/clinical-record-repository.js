@@ -1,5 +1,6 @@
 import { withTransaction } from '../database/pool.js';
 import { globalCache } from '../cache/cache-manager.js';
+import { ensurePatientRow } from './sql/patient.js';
 import { PatientMapper, ClinicalRecordMapper, HealthEventMapper } from '../mappers/index.js';
 
 export class ClinicalRecordRepository {
@@ -152,12 +153,7 @@ export class ClinicalRecordRepository {
             WHERE id = $1`,
           [memberId]
         );
-        await client.query(
-          `INSERT INTO patients (id, preferred_language, units_system, privacy_level)
-           VALUES ($1, 'en-IN', 'metric', 'standard')
-           ON CONFLICT (id) DO NOTHING`,
-          [memberId]
-        );
+        await ensurePatientRow(client, memberId);
       }
 
       const isGlobal = scope === 'global' || scope === 'all';

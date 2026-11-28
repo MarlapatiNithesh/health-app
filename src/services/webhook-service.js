@@ -42,31 +42,16 @@ export class WebhookService {
   async resolveMemberId(rawId, client = this.pool) {
     if (!rawId) return null;
 
-    const res = await client.query(
-      `SELECT id FROM members WHERE ow_user_id = $1 OR id::text = $1 LIMIT 1`,
-      [rawId],
-    );
-    if (res.rows.length > 0) {
-      return res.rows[0].id;
-    }
+    const known = await this.wearableRepo.findMemberIdByExternalRef(rawId, client);
+    if (known) return known;
 
-    if (this.openWearablesClient && typeof this.openWearablesClient.isConfigured === 'function' && this.openWearablesClient.isConfigured()) {
+    if (this.openWearablesClient?.isConfigured?.()) {
       try {
         const owUser = await this.openWearablesClient.getUser(rawId);
         const externalId = owUser?.external_user_id || owUser?.externalUserId;
-        if (externalId) {
-          const extRes = await client.query(
-            `SELECT id FROM members WHERE id = $1 LIMIT 1`,
-            [externalId],
-          );
-          if (extRes.rows.length > 0) {
-            const memberId = extRes.rows[0].id;
-            await client.query(
-              `UPDATE members SET ow_user_id = $2, updated_at = now() WHERE id = $1`,
-              [memberId, rawId],
-            );
-            return memberId;
-          }
+        if (externalId && await this.wearableRepo.memberExists(externalId, client)) {
+          await this.wearableRepo.linkOwUser(externalId, rawId, client);
+          return externalId;
         }
       } catch (err) {
         logger.warn('Failed to query user from OpenWearables', { rawId, error: err.message });
@@ -208,12 +193,7 @@ export class WebhookService {
 
   async processEventInternal({ memberId, provider, eventType, data, body, client }) {
     if (memberId) {
-      const linkRes = await client.query(
-        `SELECT status FROM wearable_links WHERE member_id = $1 AND provider = $2`,
-        [memberId, provider],
-      );
-      const link = linkRes.rows[0];
-      if (link && link.status === 'disconnected') {
+      if (await this.wearableRepo.getLinkStatus(memberId, provider, client) === 'disconnected') {
         return {
           status: 'skipped',
           reason: 'link_disconnected',
@@ -226,14 +206,8 @@ export class WebhookService {
 
     if (eventType === 'connection.created') {
       if (memberId) {
-        await client.query(
-          `INSERT INTO wearable_links (member_id, provider, status, metadata, connected_at, disconnected_at, updated_at)
-           VALUES ($1, $2, 'connected', $3, now(), NULL, now())
-           ON CONFLICT (member_id, provider)
-           DO UPDATE SET status = 'connected', disconnected_at = NULL, metadata = EXCLUDED.metadata, updated_at = now()`,
-          [memberId, provider, JSON.stringify(data.metadata || {})],
-        );
-        if (this.wearableRepo?.getOrCreateDeviceForBrand) {
+        await this.wearableRepo.markLinkConnected(memberId, provider, data.metadata, client);
+        if (this.wearableRepo.getOrCreateDeviceForBrand) {
           const deviceId = await this.wearableRepo.getOrCreateDeviceForBrand(memberId, provider, client);
           await this.wearableRepo.updateWearableDevice(memberId, deviceId, {
             status: 'connected',
@@ -247,13 +221,8 @@ export class WebhookService {
 
     if (eventType === 'connection.revoked' || eventType === 'connection.deleted') {
       if (memberId) {
-        await client.query(
-          `UPDATE wearable_links
-           SET status = 'disconnected', disconnected_at = now(), updated_at = now()
-           WHERE member_id = $1 AND provider = $2`,
-          [memberId, provider],
-        );
-        if (this.wearableRepo?.getOrCreateDeviceForBrand) {
+        await this.wearableRepo.markLinkDisconnected(memberId, provider, client);
+        if (this.wearableRepo.getOrCreateDeviceForBrand) {
           const deviceId = await this.wearableRepo.getOrCreateDeviceForBrand(memberId, provider, client);
           await this.wearableRepo.updateWearableDevice(memberId, deviceId, {
             status: 'disconnected',
@@ -271,24 +240,14 @@ export class WebhookService {
       if (stage === 'failed' || status === 'failed' || eventType === 'sync.failed') {
         const errorDetail = data.error || data.error_detail || 'Sync failed';
         if (memberId) {
-          await client.query(
-            `UPDATE wearable_links
-             SET status = 'error', error_detail = $3, updated_at = now()
-             WHERE member_id = $1 AND provider = $2`,
-            [memberId, provider, errorDetail],
-          );
+          await this.wearableRepo.markLinkFailed(memberId, provider, errorDetail, client);
         }
         return { status: 'acknowledged', event: eventType, recordsSaved: 0 };
       }
 
       if (stage === 'completed' || status === 'success' || eventType === 'sync.completed') {
         if (memberId) {
-          await client.query(
-            `UPDATE wearable_links
-             SET status = 'connected', error_detail = NULL, updated_at = now()
-             WHERE member_id = $1 AND provider = $2 AND status != 'disconnected'`,
-            [memberId, provider],
-          );
+          await this.wearableRepo.markLinkHealthy(memberId, provider, client);
 
           if (this.wearableService?.syncMemberDataFromOpenWearables) {
             setImmediate(async () => {
@@ -309,46 +268,34 @@ export class WebhookService {
     let recordsSaved = 0;
 
     if ((eventType === 'workout.created' || eventType === 'workout.updated') && memberId) {
-      if (this.wearableRepo?.insertWorkout) {
-        recordsSaved += await this.wearableRepo.insertWorkout(memberId, provider, data, client);
-      }
+      recordsSaved += await this.wearableRepo.insertWorkout(memberId, provider, data, client);
+
     } else if (eventType === 'workout.deleted' && memberId) {
       const sourceRecordId = data.id || data.source_record_id || data.sourceRecordId;
       if (sourceRecordId) {
-        await client.query(
-          `DELETE FROM workouts WHERE member_id = $1 AND provider = $2 AND source_record_id = $3`,
-          [memberId, provider, String(sourceRecordId)],
-        );
+        await this.wearableRepo.deleteWorkout(memberId, provider, sourceRecordId, client);
       }
       return { status: 'ok', event: eventType, recordsSaved: 1 };
     }
 
     if ((eventType === 'sleep.created' || eventType === 'sleep.updated') && memberId) {
-      if (this.wearableRepo?.insertSleepSession) {
-        recordsSaved += await this.wearableRepo.insertSleepSession(memberId, provider, data, client);
-      }
+      recordsSaved += await this.wearableRepo.insertSleepSession(memberId, provider, data, client);
+
     } else if (eventType === 'sleep.deleted' && memberId) {
       const sourceRecordId = data.id || data.source_record_id || data.sourceRecordId;
       if (sourceRecordId) {
-        await client.query(
-          `DELETE FROM sleep_sessions WHERE member_id = $1 AND provider = $2 AND source_record_id = $3`,
-          [memberId, provider, String(sourceRecordId)],
-        );
+        await this.wearableRepo.deleteSleepSession(memberId, provider, sourceRecordId, client);
       }
       return { status: 'ok', event: eventType, recordsSaved: 1 };
     }
 
     if ((eventType === 'menstrual_cycle.created' || eventType === 'menstrual_cycle.updated' || eventType === 'womens_health.created') && memberId) {
-      if (this.wearableRepo?.insertWomensHealth) {
-        recordsSaved += await this.wearableRepo.insertWomensHealth(memberId, provider, data, client);
-      }
+      recordsSaved += await this.wearableRepo.insertWomensHealth(memberId, provider, data, client);
+
     } else if ((eventType === 'menstrual_cycle.deleted' || eventType === 'womens_health.deleted') && memberId) {
       const sourceRecordId = data.id || data.source_record_id || data.sourceRecordId;
       if (sourceRecordId) {
-        await client.query(
-          `DELETE FROM womens_health WHERE member_id = $1 AND provider = $2 AND source_record_id = $3`,
-          [memberId, provider, String(sourceRecordId)],
-        );
+        await this.wearableRepo.deleteWomensHealth(memberId, provider, sourceRecordId, client);
       }
       return { status: 'ok', event: eventType, recordsSaved: 1 };
     }
@@ -363,7 +310,7 @@ export class WebhookService {
       if (eventType.includes('readiness')) scoreType = 'readiness';
       else if (eventType.includes('recovery')) scoreType = 'recovery';
 
-      if (this.wearableRepo?.insertHealthScore) {
+      {
         recordsSaved += await this.wearableRepo.insertHealthScore(memberId, provider, {
           ...data,
           scoreType,

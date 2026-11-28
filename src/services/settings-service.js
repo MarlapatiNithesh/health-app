@@ -15,14 +15,13 @@ const LOINC = 'http://loinc.org';
 
 /** Settings & Security screen, preferences, and the FHIR R4 export. */
 export class SettingsService {
-  constructor({ identityRepo, alarmRepo, vitalsRepo, recordsRepo, careRepo, memberRepo, pool, appVersion = '1.0.0', now = () => new Date() }) {
+  constructor({ identityRepo, alarmRepo, vitalsRepo, recordsRepo, careRepo, memberRepo, appVersion = '1.0.0', now = () => new Date() }) {
     this.identity = identityRepo;
     this.alarms = alarmRepo;
     this.vitals = vitalsRepo;
     this.records = recordsRepo;
     this.careRepo = careRepo;
     this.members = memberRepo;
-    this.pool = pool;
     this.appVersion = appVersion;
     this.now = now;
   }
@@ -31,7 +30,7 @@ export class SettingsService {
     const [core, stored, devices, syncedAt, consent] = await Promise.all([
       this.identity.getPatientCore(memberId), this.identity.getIdentity(memberId),
       this.alarms.countConnectedDevices(memberId), this.vitals.getLastSyncAt(memberId),
-      this.pool.query('SELECT health_consent_version AS v, terms_accepted_at AS t FROM members WHERE id = $1', [memberId]),
+      this.identity.getConsentInfo(memberId),
     ]);
     if (!core) throw new ApplicationError('User not found', 404, 'user_not_found');
     const prefs = { ...DEFAULT_PREFS, ...(stored?.preferences ?? {}) };
@@ -45,7 +44,7 @@ export class SettingsService {
         passkey: { available: false, enabled: false },
       },
       notifications: { medicationChimes: prefs.medicationChimes, morningBriefing: prefs.morningBriefing, microNudges: prefs.microNudges },
-      data: { exports: ['fhir'], termsAcceptedAt: consent.rows[0]?.t ?? null, consentVersion: consent.rows[0]?.v ?? null },
+      data: { exports: ['fhir'], termsAcceptedAt: consent?.t ?? null, consentVersion: consent?.v ?? null },
       app: { version: this.appVersion },
       preferences: prefs,
     };
@@ -65,13 +64,8 @@ export class SettingsService {
     const [core, conditions, allergies, meds, labs, readings] = await Promise.all([
       this.identity.getPatientCore(memberId), this.records.listActiveConditions(memberId), this.records.listActiveAllergies(memberId),
       this.careRepo.listMedications(memberId, at),
-      this.pool.query(
-        `SELECT id, name, code, value_num, value_text, unit, start_at FROM clinical_records
-          WHERE patient_id = $1 AND record_type = 'lab_result' AND deleted_at IS NULL ORDER BY start_at DESC LIMIT 500`, [memberId]),
-      this.pool.query(
-        `SELECT metric_type, value, unit, recorded_at FROM timeseries
-          WHERE member_id = $1 AND metric_type IN ('blood_glucose','blood_pressure_systolic','blood_pressure_diastolic','heart_rate','weight','spo2')
-            AND recorded_at > $2 ORDER BY recorded_at DESC LIMIT 1000`, [memberId, new Date(at.getTime() - 90 * 86_400_000)]),
+      this.records.listLabResultsForExport(memberId),
+      this.vitals.listFhirReadings(memberId, new Date(at.getTime() - 90 * 86_400_000)),
     ]);
     if (!core) throw new ApplicationError('User not found', 404, 'user_not_found');
     const subject = { reference: `Patient/${memberId}` };
@@ -83,12 +77,12 @@ export class SettingsService {
       ...conditions.map((c) => ({ resourceType: 'Condition', id: c.id, subject, code: { text: c.name }, clinicalStatus: fhirCoding('http://terminology.hl7.org/CodeSystem/condition-clinical', 'active', 'Active'), onsetDateTime: c.startAt })),
       ...allergies.map((a) => ({ resourceType: 'AllergyIntolerance', id: a.id, patient: subject, code: { text: a.name }, ...(a.severity && ['mild', 'moderate', 'severe'].includes(a.severity) ? { reaction: [{ manifestation: [{ text: a.name }], severity: a.severity }] } : {}) })),
       ...meds.map((m) => ({ resourceType: 'MedicationStatement', id: m.id, status: 'active', subject, medicationCodeableConcept: { text: m.name }, dosage: [{ text: [m.dose, m.frequency].filter(Boolean).join(' ') }], effectiveDateTime: m.startAt })),
-      ...labs.rows.map((l) => ({
+      ...labs.map((l) => ({
         resourceType: 'Observation', id: l.id, status: 'final', category: [fhirCoding('http://terminology.hl7.org/CodeSystem/observation-category', 'laboratory', 'Laboratory')],
         code: l.code ? fhirCoding(LOINC, l.code, l.name) : { text: l.name }, subject, effectiveDateTime: l.start_at,
         ...(l.value_num != null ? { valueQuantity: { value: l.value_num, unit: l.unit ?? undefined } } : { valueString: l.value_text ?? undefined }),
       })),
-      ...readings.rows.map((r, i) => ({
+      ...readings.map((r, i) => ({
         resourceType: 'Observation', id: `vital-${i}`, status: 'final', category: [fhirCoding('http://terminology.hl7.org/CodeSystem/observation-category', 'vital-signs', 'Vital Signs')],
         code: fhirCoding(LOINC, loincFor[r.metric_type][0], loincFor[r.metric_type][1]), subject, effectiveDateTime: r.recorded_at, valueQuantity: { value: r.value, unit: r.unit },
       })),

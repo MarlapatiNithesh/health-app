@@ -21,10 +21,11 @@ const minutesNow = (at, timeZone) => {
 const invalid = (field, message) => new ApplicationError('Validation failed', 422, 'validation_error', [{ field, message }]);
 
 export class AlarmService {
-  constructor({ alarmRepo, careRepo, vitalsRepo, settingsService, now = () => new Date() }) {
+  constructor({ alarmRepo, careRepo, vitalsRepo, nutritionRepo, settingsService, now = () => new Date() }) {
     this.repo = alarmRepo;
     this.careRepo = careRepo;
     this.vitalsRepo = vitalsRepo;
+    this.nutritionRepo = nutritionRepo;
     this.settings = settingsService;
     this.now = now;
   }
@@ -37,8 +38,8 @@ export class AlarmService {
       this.repo.getAlarmSettings(memberId),
       this.careRepo.listMedications(memberId, at),
       this.vitalsRepo.getDayTotalsForMetrics(memberId, date, ['hydration']),
-      this.repo.pool.query('SELECT water_target_glasses AS g FROM nutrition_profiles WHERE member_id = $1', [memberId]),
-      this.repo.pool.query(`SELECT id, name FROM care_contacts WHERE member_id = $1 AND id = $2`, [memberId, settings.missedDose.caregiverContactId ?? null]),
+      this.nutritionRepo.getWaterTargetGlasses(memberId),
+      this.repo.findContactName(memberId, settings.missedDose.caregiverContactId),
     ]);
 
     const { fastingStartsAt: savedFasting, ...savedWindows } = stored?.mealWindows ?? {};
@@ -53,7 +54,7 @@ export class AlarmService {
     const nowMin = minutesNow(at, timeZone);
     const nextUp = this.#nextUp(nowMin, medicationAlarms, mealWindows);
     const hydration = { ...DEFAULT_HYDRATION, ...(stored?.hydration ?? {}) };
-    const caregiver = contacts.rows[0] ?? null;
+    const caregiver = contacts;
 
     return {
       smartChimes: stored?.smartChimes ?? true,
@@ -67,7 +68,7 @@ export class AlarmService {
       },
       hydration: {
         ...hydration, glassesToday: Math.round(((totals.hydration ?? 0) / ML_PER_GLASS) * 10) / 10,
-        targetGlasses: nutritionTarget.rows[0]?.g ?? 8, isDefault: !stored?.hydration,
+        targetGlasses: nutritionTarget ?? 8, isDefault: !stored?.hydration,
       },
       glucoseAlarm: { ...DEFAULT_GLUCOSE_ALARM, ...(stored?.glucoseAlarm ?? {}), isDefault: !stored?.glucoseAlarm },
       escalation: {

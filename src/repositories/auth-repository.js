@@ -302,4 +302,25 @@ export class AuthRepository {
       [memberId],
     );
   }
+
+  async saveSignupIdentity(memberId, { avatarUrl, identity }) {
+    await this.pool.query(
+      `UPDATE members
+          SET avatar_url = COALESCE(avatar_url, $1),
+              identity = COALESCE(identity, '{}'::jsonb) || $2::jsonb
+        WHERE id = $3`,
+      [avatarUrl, JSON.stringify(identity), memberId]);
+  }
+
+  async linkOAuthAccount(memberId, { provider, fullName, avatarUrl, identity, account }) {
+    await this.pool.query(
+      `UPDATE members
+          SET full_name = COALESCE(full_name, $1),
+              avatar_url = COALESCE($2, avatar_url),
+              identity = COALESCE(identity, '{}'::jsonb) || $3::jsonb,
+              oauth_accounts = jsonb_set(COALESCE(oauth_accounts, '{}'::jsonb), ARRAY[$4], $5::jsonb, true),
+              updated_at = now()
+        WHERE id = $6`,
+      [fullName, avatarUrl, JSON.stringify(identity), provider, JSON.stringify(account), memberId]);
+  }
 }

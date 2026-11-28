@@ -97,4 +97,9 @@ export class IdentityRepository {
     );
     return rows[0] ?? null;
   }
+
+  async getConsentInfo(memberId) {
+    const { rows } = await this.pool.query('SELECT health_consent_version AS v, terms_accepted_at AS t FROM members WHERE id = $1', [memberId]);
+    return rows[0] ?? null;
+  }
 }

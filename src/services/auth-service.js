@@ -139,13 +139,7 @@ export class AuthService {
     if (!member) throw new ApplicationError('Email already registered', 409, 'email_taken');
 
     try {
-      await this.repo.pool.query(
-        `UPDATE members
-         SET avatar_url = COALESCE(avatar_url, $1),
-             identity = COALESCE(identity, '{}'::jsonb) || $2::jsonb
-         WHERE id = $3`,
-        [defaultAvatar, JSON.stringify({ phone, goal, signupMethod: 'email' }), member.id]
-      );
+      await this.repo.saveSignupIdentity(member.id, { avatarUrl: defaultAvatar, identity: { phone, goal, signupMethod: 'email' } });
     } catch (e) {
       logger.warn('[auth] failed to persist signup identity metadata', { err: e.message });
     }
@@ -528,23 +522,13 @@ export class AuthService {
     }
 
     try {
-      await this.repo.pool.query(
-        `UPDATE members
-         SET full_name = COALESCE(full_name, $1),
-             avatar_url = COALESCE($2, avatar_url),
-             identity = COALESCE(identity, '{}'::jsonb) || $3::jsonb,
-             oauth_accounts = jsonb_set(COALESCE(oauth_accounts, '{}'::jsonb), ARRAY[$4], $5::jsonb, true),
-             updated_at = now()
-         WHERE id = $6`,
-        [
-          verifiedName,
-          verifiedAvatar,
-          JSON.stringify({ goal, provider: normalizedProvider, signupMethod: 'social' }),
-          normalizedProvider,
-          JSON.stringify(oauthProfile),
-          member.id,
-        ],
-      );
+      await this.repo.linkOAuthAccount(member.id, {
+        provider: normalizedProvider,
+        fullName: verifiedName,
+        avatarUrl: verifiedAvatar,
+        identity: { goal, provider: normalizedProvider, signupMethod: 'social' },
+        account: oauthProfile,
+      });
     } catch (err) {
       logger.warn('[auth] failed to update member social metadata', { err: err.message });
     }

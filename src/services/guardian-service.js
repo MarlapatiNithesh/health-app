@@ -96,9 +96,7 @@ export class GuardianService {
       this.vitalsRepo.getDayTotalsForMetrics(memberId, date, ['hydration']),
       this.nutritionRepo.listMealsForDate(memberId, date),
       this.careRepo.listTasksForDate(memberId, date),
-      this.repo.pool.query(
-        `SELECT max(recorded_at) AS at FROM timeseries WHERE member_id = $1 AND metric_type = 'steps' AND value > 0 AND recorded_at > $2`,
-        [memberId, new Date(at.getTime() - 24 * 3_600_000)]),
+      this.vitalsRepo.getLastStepsAt(memberId, new Date(at.getTime() - 24 * 3_600_000)),
     ]);
     const by = Object.fromEntries(triggers.map((t) => [t.key, t]));
     const breached = [];
@@ -118,7 +116,7 @@ export class GuardianService {
     const sugar = meals.reduce((sum, meal) => sum + meal.sugarG, 0);
     if (sugar > by.excess_sugar.threshold) flag('excess_sugar', `${Math.round(sugar)} g of sugar logged today`);
 
-    const moved = lastMove.rows[0]?.at ? new Date(lastMove.rows[0].at) : null;
+    const moved = lastMove ? new Date(lastMove) : null;
     if (moved && (at - moved) / 3_600_000 >= by.inactivity.threshold) flag('inactivity', `No movement since ${localTime(moved, timeZone)}`);
 
     return { checkedAt: at, breached, ok: breached.length === 0 };

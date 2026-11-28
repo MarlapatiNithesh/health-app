@@ -107,4 +107,9 @@ export class NutritionRepository {
     );
     return this.getProfile(memberId, client);
   }
+
+  async getWaterTargetGlasses(memberId) {
+    const { rows } = await this.pool.query('SELECT water_target_glasses AS g FROM nutrition_profiles WHERE member_id = $1', [memberId]);
+    return rows[0]?.g ?? null;
+  }
 }
