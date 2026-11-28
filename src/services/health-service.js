@@ -1,171 +1,19 @@
+import crypto from 'node:crypto';
 import { reconcileDailyMetrics, extractLocalDate } from '../domain/reconciliation.js';
 import { ApplicationError } from '../errors/application-error.js';
-import { validateHealthBatch, validateIdempotencyKey, validatePhoneConnection } from '../validation/input.js';
+import { validateHealthBatch, validatePhoneConnection } from '../validation/input.js';
 import { withTransaction } from '../database/pool.js';
 import { logger } from '../logger.js';
 import { HealthSampleMapper } from '../mappers/health-sample-mapper.js';
 
 export class HealthService {
   constructor(repos, { batchLimit = 200, notificationDispatchService = null } = {}) {
-    this.phoneHealthRepo = repos.phoneHealthRepo ?? repos;
     this.healthSampleRepo = repos.healthSampleRepo ?? repos;
     this.memberRepo = repos.memberRepo ?? repos;
     this.wearableRepo = repos.wearableRepo ?? repos;
     this.openWearablesRepo = repos.openWearablesRepo ?? repos.owRepo;
     this.batchLimit = batchLimit;
     this.notificationDispatchService = notificationDispatchService;
-  }
-
-  async savePhoneConnection(memberId, input) {
-    await this.requireMember(memberId);
-    const validated = validatePhoneConnection(input);
-    const conn = await this.phoneHealthRepo.upsertPhoneConnection(memberId, validated);
-    return HealthSampleMapper.toPhoneConnectionDto(conn);
-  }
-
-  async getPhoneConnection(memberId) {
-    await this.requireMember(memberId);
-    const conn = await this.phoneHealthRepo.getPhoneConnection(memberId);
-    return HealthSampleMapper.toPhoneConnectionDto(conn);
-  }
-
-  async ingestHealthData(memberId, input, idempotencyHeader) {
-    await this.requireMember(memberId);
-
-    const { samples } = validateHealthBatch(input, this.batchLimit);
-    const idempotencyKey = validateIdempotencyKey(idempotencyHeader);
-
-    const connection = await this.phoneHealthRepo.getPhoneConnection(memberId);
-    if (!connection || !['connected', 'syncing'].includes(connection.status)) {
-      throw new ApplicationError(
-        'Connect phone health before uploading data.',
-        409,
-        'phone_health_not_connected',
-      );
-    }
-
-    const seenKeys = new Set();
-    const uniqueSamples = samples.filter((sample) => {
-      const key = `${sample.provider}:${sample.externalId}`;
-      if (seenKeys.has(key)) return false;
-      seenKeys.add(key);
-      return true;
-    });
-
-    const intraBatchDuplicates = samples.length - uniqueSamples.length;
-
-    const isPhoneProviderMatch = (prov) => {
-      if (!connection.provider) return true;
-      if (prov === connection.provider) return true;
-      if (prov === 'phone_pedometer' && ['health_connect', 'apple_health'].includes(connection.provider)) return true;
-      if (connection.provider === 'phone_pedometer' && ['health_connect', 'apple_health'].includes(prov)) return true;
-      return false;
-    };
-
-    const connectionErrors = uniqueSamples.flatMap((sample, index) => {
-      const errors = [];
-      if (!isPhoneProviderMatch(sample.provider)) {
-        errors.push({ field: `samples[${index}].provider`, message: `The active phone connection is ${connection.provider}.` });
-      }
-      if (Array.isArray(connection.permissions) && connection.permissions.length > 0 && !connection.permissions.includes(sample.metric) && sample.provider !== 'phone_pedometer') {
-        errors.push({ field: `samples[${index}].metric`, message: `Metric '${sample.metric}' is not granted by phone permissions.` });
-      }
-      return errors;
-    });
-
-    if (connectionErrors.length) {
-      throw new ApplicationError(
-        'Some samples are outside the connected phone permissions.',
-        422,
-        'validation_error',
-        connectionErrors,
-      );
-    }
-
-    const pool = this.phoneHealthRepo?.pool || this.healthSampleRepo?.pool;
-    const runInTransaction = async (client) => {
-      if (idempotencyKey) {
-        const cached = await this.phoneHealthRepo.getSyncResponse(memberId, idempotencyKey, client);
-        if (cached) return cached;
-
-        const claimed = await this.phoneHealthRepo.claimSync(
-          memberId,
-          idempotencyKey,
-          samples.length,
-          samples.length === 0,
-          client,
-        );
-        if (!claimed) {
-          const retry = await this.phoneHealthRepo.getSyncResponse(memberId, idempotencyKey, client);
-          if (retry) return retry;
-          throw new Error('Idempotent sync was claimed but has no completed response.');
-        }
-      }
-
-      try {
-        const { accepted, duplicates } = await this.healthSampleRepo.insertBatch(
-          memberId,
-          uniqueSamples,
-          client,
-        );
-
-        const syncedAt = await this.phoneHealthRepo.updateSyncTimestamp(
-          memberId,
-          connection.provider,
-          input.syncCursor ?? null,
-          client,
-        );
-
-        const response = {
-          accepted,
-          duplicates: intraBatchDuplicates + duplicates,
-          received: samples.length,
-          noData: samples.length === 0,
-          syncedAt,
-        };
-
-        if (idempotencyKey) {
-          await this.phoneHealthRepo.completeSync(
-            memberId,
-            idempotencyKey,
-            accepted,
-            response.duplicates,
-            response,
-            client,
-          );
-        }
-
-        return response;
-      } catch (err) {
-        if (idempotencyKey && this.phoneHealthRepo.failSync) {
-          try {
-            await this.phoneHealthRepo.failSync(memberId, idempotencyKey, err.message, client);
-          } catch (failErr) {
-            logger.warn('Failed to record failSync status in sync_logs', { err: failErr.message, memberId, idempotencyKey });
-          }
-        }
-        throw err;
-      }
-    };
-
-    let response;
-    if (pool) {
-      response = await withTransaction(pool, runInTransaction);
-    } else {
-      response = await runInTransaction(pool);
-    }
-
-    if (this.notificationDispatchService && uniqueSamples.length > 0) {
-      this.notificationDispatchService.onHealthDataIngested(memberId, {
-        samples: uniqueSamples,
-      }).catch((err) => {
-        logger.error('Failed to dispatch health data notifications', { err: err.message, memberId });
-      });
-    }
-
-    await this.triggerDebouncedWellness(memberId);
-
-    return HealthSampleMapper.toSyncResponseDto(response);
   }
 
   async triggerDebouncedWellness(memberId) {
@@ -190,6 +38,7 @@ export class HealthService {
     const deviceId = await this.wearableRepo.getOrCreateDeviceForBrand(memberId, provider);
 
     const pool = this.wearableRepo?.pool || this.healthSampleRepo?.pool;
+    let uniqueSamples = samples;
     const runInTransaction = async (client) => {
       if (idempotencyKey) {
         const cached = await this.wearableRepo.getWearableSyncResponse(memberId, idempotencyKey, client);
@@ -212,123 +61,309 @@ export class HealthService {
 
       try {
         const seenKeys = new Set();
-        const uniqueSamples = samples.filter((sample) => {
-          const key = `${sample.provider}:${sample.externalId}`;
-          if (seenKeys.has(key)) return false;
-          seenKeys.add(key);
-          return true;
-        });
+          uniqueSamples = samples.filter((sample) => {
+            const key = `${sample.provider}:${sample.externalId}`;
+            if (seenKeys.has(key)) return false;
+            seenKeys.add(key);
+            return true;
+          });
 
-        const intraBatchDuplicates = samples.length - uniqueSamples.length;
+          const intraBatchDuplicates = samples.length - uniqueSamples.length;
 
-        const { accepted, duplicates } = await this.healthSampleRepo.insertBatch(
-          memberId,
-          uniqueSamples,
-          client,
-        );
-
-        const syncedAt = new Date().toISOString();
-        await this.wearableRepo.updateWearableDevice(memberId, deviceId, {
-          lastSyncAt: syncedAt,
-        }, client);
-
-        const response = {
-          accepted,
-          duplicates: intraBatchDuplicates + duplicates,
-          received: samples.length,
-          noData: samples.length === 0,
-          syncedAt,
-        };
-
-        if (idempotencyKey) {
-          await this.wearableRepo.completeWearableSync(
+          const { accepted, duplicates } = await this.healthSampleRepo.insertBatch(
             memberId,
-            idempotencyKey,
-            accepted,
-            response.duplicates,
-            response,
+            uniqueSamples,
+            {},
             client,
           );
-        }
 
-        return response;
-      } catch (err) {
-        if (idempotencyKey && this.wearableRepo.failWearableSync) {
-          try {
-            await this.wearableRepo.failWearableSync(memberId, idempotencyKey, err.message, client);
-          } catch (failErr) {
-            logger.warn('Failed to record failWearableSync status in sync_logs', { err: failErr.message, memberId, idempotencyKey });
+          const syncedAt = new Date().toISOString();
+          await this.wearableRepo.updateWearableDevice(memberId, deviceId, {
+            lastSyncAt: syncedAt,
+          }, client);
+
+          const response = {
+            accepted,
+            duplicates: intraBatchDuplicates + duplicates,
+            received: samples.length,
+            noData: samples.length === 0,
+            syncedAt,
+          };
+
+          if (idempotencyKey) {
+            await this.wearableRepo.completeWearableSync(
+              memberId,
+              idempotencyKey,
+              accepted,
+              response.duplicates,
+              response,
+              client,
+            );
           }
-        }
-        throw err;
-      }
-    };
 
-    let response;
-    if (pool) {
-      response = await withTransaction(pool, runInTransaction);
-    } else {
-      response = await runInTransaction(pool);
+          return response;
+        } catch (err) {
+          if (idempotencyKey && this.wearableRepo.failWearableSync) {
+            try {
+              await this.wearableRepo.failWearableSync(memberId, idempotencyKey, err.message, client);
+            } catch (failErr) {
+              logger.warn('Failed to record failWearableSync status in sync_logs', { err: failErr.message, memberId, idempotencyKey });
+            }
+          }
+          throw err;
+        }
+      };
+
+      let response;
+      if (pool) {
+        response = await withTransaction(pool, runInTransaction);
+      } else {
+        response = await runInTransaction(pool);
+      }
+
+      if (this.notificationDispatchService && uniqueSamples.length > 0) {
+        this.notificationDispatchService.onHealthDataIngested(memberId, {
+          samples: uniqueSamples,
+        }).catch((err) => {
+          logger.error('Failed to dispatch webhook health data notifications', { err: err.message, memberId });
+        });
+      }
+
+      await this.triggerDebouncedWellness(memberId);
+
+      return HealthSampleMapper.toSyncResponseDto(response);
     }
 
-    if (this.notificationDispatchService && uniqueSamples.length > 0) {
-      this.notificationDispatchService.onHealthDataIngested(memberId, {
-        samples: uniqueSamples,
-      }).catch((err) => {
-        logger.error('Failed to dispatch webhook health data notifications', { err: err.message, memberId });
+  async getPhoneHealthConnection(memberId, provider = null) {
+      await this.requireMember(memberId);
+      if (!this.wearableRepo?.getPhoneHealthConnection) return null;
+      const conn = await this.wearableRepo.getPhoneHealthConnection(memberId, provider);
+      return HealthSampleMapper.toPhoneConnectionDto(conn);
+    }
+
+  async updatePhoneHealthConnection(memberId, input = {}) {
+      await this.requireMember(memberId);
+      const conn = validatePhoneConnection(input);
+      const link = await this.wearableRepo.upsertWearableLink(memberId, {
+        provider: conn.provider,
+        connectionType: 'phone_sdk',
+        status: conn.status,
+        model: conn.deviceId || null,
+        metricsProvided: conn.permissions,
+        metadata: {
+          platform: conn.platform,
+          deviceId: conn.deviceId,
+          hardwareId: conn.hardwareId,
+        },
+        errorDetail: conn.error,
+        force: true,
+      });
+      return HealthSampleMapper.toPhoneConnectionDto({
+        ...link,
+        platform: link.metadata?.platform ?? conn.platform,
+        deviceId: link.metadata?.deviceId ?? conn.deviceId,
+        hardwareId: link.metadata?.hardwareId ?? conn.hardwareId,
+        permissions: link.metricsProvided ?? conn.permissions,
       });
     }
 
-    await this.triggerDebouncedWellness(memberId);
+  async syncPhoneHealth(memberId, body = {}, idempotencyHeader = null, { source = 'phone', defaultProvider = 'phone_pedometer' } = {}) {
+      await this.requireMember(memberId);
 
-    return HealthSampleMapper.toSyncResponseDto(response);
-  }
+      const rawList = Array.isArray(body)
+        ? body
+        : Array.isArray(body?.samples)
+          ? body.samples
+          : (body && typeof body === 'object' && body.metric)
+            ? [body]
+            : null;
 
-  async getDailySummary(memberId, from, to) {
-    await this.requireMember(memberId);
-    validateDateRange(from, to);
-    const samples = await this.healthSampleRepo.listSamples(memberId, from, to);
-    const reconciled = reconcileDailyMetrics(samples);
-
-    // If querying general summary without strict date bounds, attach daily history for charting
-    if (!from && !to && Array.isArray(samples) && samples.length > 0) {
-      const samplesByDay = new Map();
-      for (const s of samples) {
-        const day = extractLocalDate(s);
-        const list = samplesByDay.get(day) || [];
-        list.push(s);
-        samplesByDay.set(day, list);
+      if (!rawList) {
+        throw new ApplicationError('samples must be an array', 422, 'validation_error', [
+          { field: 'samples', message: 'Expected an array of health samples.' },
+        ]);
       }
-      const sortedDays = Array.from(samplesByDay.keys()).sort().reverse();
-      const history = [];
-      for (const day of sortedDays) {
-        const daySamples = samplesByDay.get(day);
-        const recDay = reconcileDailyMetrics(daySamples);
-        history.push({
-          date: day,
-          steps: recDay.steps?.value || 0,
-          calories: recDay.calories?.value || 0,
-          distance: recDay.distance?.value || 0,
-          heartRate: recDay.heart_rate?.value || null,
-          spo2: recDay.spo2?.value || null,
-          sleep: recDay.sleep?.value || null,
+
+      const normalizedRaw = rawList.map((sample, idx) => {
+        if (!sample || typeof sample !== 'object') return sample;
+        const prov = (sample.provider || defaultProvider).toLowerCase();
+        const recAt = sample.recordedAt || new Date().toISOString();
+        const extId = sample.externalId || `${prov}-${sample.metric || 'sample'}-${recAt}-${idx}-${crypto.randomUUID().slice(0, 8)}`;
+        return {
+          ...sample,
+          provider: prov,
+          recordedAt: recAt,
+          externalId: extId,
+        };
+      });
+
+      const { samples } = validateHealthBatch({ samples: normalizedRaw }, this.batchLimit);
+      const idempotencyKey = typeof idempotencyHeader === 'string' && idempotencyHeader.trim()
+        ? idempotencyHeader.trim()
+        : null;
+
+      const primaryProvider = samples[0]?.provider || defaultProvider;
+      const deviceId = this.wearableRepo?.getOrCreateDeviceForBrand
+        ? await this.wearableRepo.getOrCreateDeviceForBrand(memberId, primaryProvider)
+        : null;
+
+      const pool = this.wearableRepo?.pool || this.healthSampleRepo?.pool;
+      let uniqueSamples = samples;
+      const startedAt = Date.now();
+
+      const runInTransaction = async (client) => {
+        if (idempotencyKey && this.wearableRepo?.getWearableSyncResponse) {
+          const cached = await this.wearableRepo.getWearableSyncResponse(memberId, idempotencyKey, client);
+          if (cached) return cached;
+
+          const claimed = await this.wearableRepo.claimWearableSync(
+            memberId,
+            deviceId,
+            idempotencyKey,
+            samples.length,
+            samples.length === 0,
+            client,
+          );
+          if (!claimed) {
+            const retry = await this.wearableRepo.getWearableSyncResponse(memberId, idempotencyKey, client);
+            if (retry) return retry;
+          }
+        }
+
+        try {
+          const seenKeys = new Set();
+          uniqueSamples = samples.filter((s) => {
+            const k = `${s.provider}:${s.externalId}`;
+            if (seenKeys.has(k)) return false;
+            seenKeys.add(k);
+            return true;
+          });
+
+          const intraBatchDuplicates = samples.length - uniqueSamples.length;
+          const { accepted = 0, duplicates = 0 } = await this.healthSampleRepo.insertBatch(
+            memberId,
+            uniqueSamples,
+            {},
+            client,
+          );
+
+          const syncedAt = new Date().toISOString();
+          const touchedProviders = [...new Set(uniqueSamples.map((s) => s.provider))];
+          for (const prov of touchedProviders) {
+            await this.wearableRepo?.touchLastData?.(memberId, prov, client);
+          }
+          if (deviceId && this.wearableRepo?.updateWearableDevice) {
+            await this.wearableRepo.updateWearableDevice(memberId, deviceId, { lastSyncAt: syncedAt }, client);
+          }
+
+          const response = {
+            accepted,
+            duplicates: intraBatchDuplicates + duplicates,
+            received: samples.length,
+            noData: samples.length === 0,
+            syncedAt,
+          };
+
+          if (idempotencyKey && this.wearableRepo?.completeWearableSync) {
+            await this.wearableRepo.completeWearableSync(
+              memberId,
+              idempotencyKey,
+              accepted,
+              response.duplicates,
+              response,
+              client,
+            );
+          } else if (this.wearableRepo?.logSync) {
+            await this.wearableRepo.logSync(memberId, {
+              provider: primaryProvider,
+              dataType: 'timeseries',
+              source,
+              recordsRead: samples.length,
+              recordsSaved: accepted,
+              status: 'success',
+              durationMs: Date.now() - startedAt,
+              response,
+            }, client);
+          }
+
+          return response;
+        } catch (err) {
+          if (idempotencyKey && this.wearableRepo?.failWearableSync) {
+            await this.wearableRepo.failWearableSync(memberId, idempotencyKey, err.message, client).catch(() => { });
+          }
+          throw err;
+        }
+      };
+
+      const response = pool
+        ? await withTransaction(pool, runInTransaction)
+        : await runInTransaction(pool);
+
+      if (this.notificationDispatchService && uniqueSamples.length > 0) {
+        this.notificationDispatchService.onHealthDataIngested(memberId, {
+          samples: uniqueSamples,
+        }).catch((err) => {
+          logger.error('Failed to dispatch phone health notifications', { err: err.message, memberId });
         });
       }
-      reconciled.history = history;
+
+      await this.triggerDebouncedWellness(memberId);
+
+      return HealthSampleMapper.toSyncResponseDto(response);
     }
 
-    return HealthSampleMapper.toDailySummaryDto(reconciled);
-  }
+  async logManualHealth(memberId, body = {}, idempotencyHeader = null) {
+      return this.syncPhoneHealth(memberId, body, idempotencyHeader, {
+        source: 'manual',
+        defaultProvider: 'manual',
+      });
+    }
+
+  async getDailySummary(memberId, from, to) {
+      await this.requireMember(memberId);
+      validateDateRange(from, to);
+      const samples = await this.healthSampleRepo.listSamples(memberId, from, to);
+      const reconciled = reconcileDailyMetrics(samples);
+
+      // If querying general summary without strict date bounds, attach daily history for charting
+      if (!from && !to && Array.isArray(samples) && samples.length > 0) {
+        const samplesByDay = new Map();
+        for (const s of samples) {
+          const day = extractLocalDate(s);
+          const list = samplesByDay.get(day) || [];
+          list.push(s);
+          samplesByDay.set(day, list);
+        }
+        const sortedDays = Array.from(samplesByDay.keys()).sort().reverse();
+        const history = [];
+        for (const day of sortedDays) {
+          const daySamples = samplesByDay.get(day);
+          const recDay = reconcileDailyMetrics(daySamples);
+          history.push({
+            date: day,
+            steps: recDay.steps?.value || 0,
+            calories: recDay.calories?.value || 0,
+            distance: recDay.distance?.value || 0,
+            heartRate: recDay.heart_rate?.value || null,
+            spo2: recDay.spo2?.value || null,
+            sleep: recDay.sleep?.value || null,
+          });
+        }
+        reconciled.history = history;
+      }
+
+      return HealthSampleMapper.toDailySummaryDto(reconciled);
+    }
 
   async requireMember(memberId) {
-    const member = await this.memberRepo.findMemberById(memberId);
-    if (!member) throw new ApplicationError('User not found', 404, 'user_not_found');
-    if (['deleted', 'suspended', 'deletion_requested'].includes(member.status)) {
-      throw new ApplicationError(`Member account is ${member.status}`, 403, 'member_inactive');
+      const member = await this.memberRepo.findMemberById(memberId);
+      if (!member) throw new ApplicationError('User not found', 404, 'user_not_found');
+      if (['deleted', 'suspended', 'deletion_requested'].includes(member.status)) {
+        throw new ApplicationError(`Member account is ${member.status}`, 403, 'member_inactive');
+      }
+      return member;
     }
-    return member;
   }
-}
 
 function validateDateRange(from, to) {
   if (from && Number.isNaN(Date.parse(from))) {

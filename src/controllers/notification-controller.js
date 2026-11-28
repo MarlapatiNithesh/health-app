@@ -1,6 +1,7 @@
 import { ApplicationError } from '../errors/application-error.js';
 import { logger } from '../logger.js';
 import { NOTIFICATION_CATEGORIES, NOTIFICATION_STREAMS } from '../services/notification-service.js';
+import { clampInt } from '../util/paging.js';
 
 const VALID_PLATFORMS = ['ios', 'android', 'web'];
 const VALID_ENGAGEMENT_TYPES = ['read', 'dismissed', 'tapped'];
@@ -124,7 +125,7 @@ export class NotificationController {
     if (this.dispatch?.evaluateRealMemberTelemetry) {
       await this.dispatch.evaluateRealMemberTelemetry(memberId).catch(() => {});
     }
-    const days = parseInt(req.query.days, 10) || 7;
+    const days = clampInt(req.query.days, { min: 1, max: 90, fallback: 7 });
     const stats = await this.repo.getDeliveryStats(memberId, days);
     res.json({ stats, periodDays: days });
   };

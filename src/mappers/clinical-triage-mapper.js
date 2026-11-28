@@ -14,6 +14,9 @@ export class ClinicalTriageMapper {
     emergencyFlag = false,
     trigger = null,
     riskAssessment = null,
+    interactiveQuestion = null,
+    interactiveQuestions = [],
+    isComplete = false,
   }) {
     const dto = {
       encounterId,
@@ -23,6 +26,9 @@ export class ClinicalTriageMapper {
       status,
       messageId,
       latencyMs,
+      interactiveQuestion: interactiveQuestion || (interactiveQuestions?.[0] ?? null),
+      interactiveQuestions: Array.isArray(interactiveQuestions) ? interactiveQuestions : (interactiveQuestion ? [interactiveQuestion] : []),
+      isComplete: Boolean(isComplete || assessmentComplete),
     };
 
     // Only include symptom assessment metadata if an assessment is active

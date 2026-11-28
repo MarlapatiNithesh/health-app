@@ -112,6 +112,68 @@ export class GeminiClient {
   }
 
   /**
+   * Analyze food photo using Gemini Vision to recognize dishes, portion sizes, and calculate nutritional macros.
+   *
+   * @param {Buffer} buffer   - Raw image bytes of food
+   * @param {string} [mimeType='image/jpeg'] - MIME type
+   * @returns {Promise<object|null>} - Parsed nutrition & dish breakdown
+   */
+  async analyzeFoodImage(buffer, mimeType = 'image/jpeg') {
+    if (!this.apiKey || !buffer?.length) return null;
+
+    const b64 = buffer.toString('base64');
+    const prompt = `You are an expert clinical nutrition AI and computer vision model.
+Analyze this photo of a food plate, dish, or meal.
+1. Identify the dish name and the individual foods/ingredients visible on the plate.
+2. Estimate the serving size and weight of each component in grams.
+3. Calculate total calories (kcal), protein (g), carbohydrates (g), fat (g), fiber (g), sugar (g), sodium (mg), and glycemic index (0-110).
+4. Identify any common allergens present (e.g. dairy, gluten, peanuts, shellfish, soy, eggs, tree nuts).
+5. Output ONLY a valid JSON object in this exact schema with NO markdown fences:
+{
+  "productName": "Grilled Chicken & Quinoa Plate",
+  "calories": 580,
+  "proteinG": 46,
+  "carbsG": 32,
+  "fatG": 20,
+  "fiberG": 6,
+  "sugarG": 2,
+  "sodiumMg": 360,
+  "glycemicIndex": 32,
+  "confidence": 0.95,
+  "items": [
+    { "name": "Grilled Chicken Breast", "grams": 180 },
+    { "name": "Cooked Quinoa", "grams": 120 },
+    { "name": "Steamed Asparagus", "grams": 80 }
+  ],
+  "allergens": []
+}`;
+
+    const contents = [{
+      parts: [
+        { inline_data: { mime_type: mimeType, data: b64 } },
+        { text: prompt },
+      ],
+    }];
+
+    try {
+      const raw = await this.generateContent(contents, '', {
+        temperature: 0.1,
+        maxOutputTokens: 1024,
+      });
+      if (!raw) return null;
+      const clean = raw.replace(/```json/gi, '').replace(/```/g, '').trim();
+      const parsed = JSON.parse(clean);
+      if (parsed && typeof parsed.calories === 'number') {
+        return parsed;
+      }
+      return null;
+    } catch (err) {
+      logger.warn('GeminiClient.analyzeFoodImage failed, falling back', { error: err.message });
+      return null;
+    }
+  }
+
+  /**
    * Generate vector embedding for text using Google Gemini text-embedding-004.
    * Returns array of 768 floats.
    */

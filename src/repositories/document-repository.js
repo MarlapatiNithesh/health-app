@@ -27,6 +27,8 @@ export class DocumentRepository {
     diffSummary = {},
     summary = null,
     provenanceId = null,
+    title = null,
+    documentDate = null,
   }) {
     return withTransaction(this.pool, async (client) => {
       await client.query(
@@ -49,11 +51,11 @@ export class DocumentRepository {
           patient_id, doc_type, original_filename, storage_key, mime_type,
           size_bytes, sha256, document_family_id, version_number, visual_hash,
           content_text_hash, content_fingerprint, revision_of, change_classification,
-          diff_summary, summary, extraction_status, provenance_id
+          diff_summary, summary, extraction_status, provenance_id, title, document_date
         ) VALUES (
           $1, $2, $3, $4, $5, $6, $7,
           COALESCE($8, gen_random_uuid()), $9, $10, $11, $12, $13, $14,
-          $15, $16, 'pending', $17
+          $15, $16, 'pending', $17, $18, $19::date
         )
         RETURNING id, patient_id AS "patientId", doc_type AS "docType",
                   original_filename AS "originalFilename", storage_key AS "storageKey",
@@ -81,6 +83,8 @@ export class DocumentRepository {
           JSON.stringify(diffSummary || {}),
           summary,
           provenanceId,
+          title,
+          documentDate,
         ]
       );
       globalCache.invalidatePrefix(`documents:${patientId}`);
@@ -156,6 +160,16 @@ export class DocumentRepository {
       [patientId, documentFamilyId]
     );
     return res.rows.map(DocumentMapper.toDto);
+  }
+
+  /** The title and date the member sees in the timeline: what the report says, not the file name or the upload day. */
+  async setDocumentMeta(documentId, { title = null, documentDate = null }) {
+    await this.pool.query(
+      `UPDATE health_documents
+          SET title = COALESCE($2, title), document_date = COALESCE($3::date, document_date), updated_at = now()
+        WHERE id = $1`,
+      [documentId, title, documentDate],
+    );
   }
 
   async updateContentTextHash(documentId, textHash) {
@@ -304,40 +318,48 @@ export class DocumentRepository {
   async saveExtractedFields(documentId, patientId, fields, provenanceId = null) {
     if (!fields || fields.length === 0) return [];
 
-    return withTransaction(this.pool, async (client) => {
-      const inserted = [];
-      for (const f of fields) {
-        const res = await client.query(
-          `INSERT INTO extracted_fields (
-            document_id, patient_id, provenance_id, field_name, raw_value,
-            normalized_value, rxnorm_code, loinc_code, icd_code, confidence,
-            page_number, section, status, confirmed_at
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-          RETURNING id, field_name AS "fieldName", raw_value AS "rawValue",
-                    normalized_value AS "normalizedValue", confidence,
-                    page_number AS "pageNumber", section, status`,
-          [
-            documentId,
-            patientId,
-            provenanceId,
-            f.fieldName,
-            f.rawValue,
-            f.normalizedValue ?? f.rawValue,
-            f.rxnormCode ?? null,
-            f.loincCode ?? null,
-            f.icdCode ?? null,
-            f.confidence ?? 0.85,
-            f.pageNumber ?? 1,
-            f.section ?? null,
-            f.status ?? 'pending',
-            (f.status ?? 'pending') === 'confirmed' ? (f.confirmedAt ?? new Date()) : null,
-          ]
-        );
-        inserted.push(DocumentMapper.toExtractionDto(res.rows[0]));
-      }
-      globalCache.invalidatePrefix(`document:`);
-      return inserted;
-    });
+    // One set-based statement instead of one round trip per field; a single
+    // statement is already atomic, so no explicit transaction is needed.
+    const column = (pick) => fields.map(pick);
+    const { rows } = await this.pool.query(
+      `INSERT INTO extracted_fields (
+         document_id, patient_id, provenance_id, field_name, raw_value,
+         normalized_value, rxnorm_code, loinc_code, icd_code, confidence,
+         page_number, section, status, confirmed_at
+       )
+       SELECT $1, $2, $3, t.field_name, t.raw_value, t.normalized_value,
+              t.rxnorm_code, t.loinc_code, t.icd_code, t.confidence,
+              t.page_number, t.section, t.status, t.confirmed_at
+         FROM unnest(
+                $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[],
+                $10::numeric[], $11::int[], $12::text[], $13::text[], $14::timestamptz[]
+              ) WITH ORDINALITY AS t(
+                field_name, raw_value, normalized_value, rxnorm_code, loinc_code, icd_code,
+                confidence, page_number, section, status, confirmed_at, ord
+              )
+        ORDER BY t.ord
+       RETURNING id, field_name AS "fieldName", raw_value AS "rawValue",
+                 normalized_value AS "normalizedValue", confidence,
+                 page_number AS "pageNumber", section, status`,
+      [
+        documentId,
+        patientId,
+        provenanceId,
+        column((f) => f.fieldName),
+        column((f) => f.rawValue),
+        column((f) => f.normalizedValue ?? f.rawValue),
+        column((f) => f.rxnormCode ?? null),
+        column((f) => f.loincCode ?? null),
+        column((f) => f.icdCode ?? null),
+        column((f) => f.confidence ?? 0.85),
+        column((f) => f.pageNumber ?? 1),
+        column((f) => f.section ?? null),
+        column((f) => f.status ?? 'pending'),
+        column((f) => ((f.status ?? 'pending') === 'confirmed' ? (f.confirmedAt ?? new Date()) : null)),
+      ],
+    );
+    globalCache.invalidatePrefix(`document:`);
+    return rows.map((row) => DocumentMapper.toExtractionDto(row));
   }
 
   async updateFieldStatus(fieldId, status) {

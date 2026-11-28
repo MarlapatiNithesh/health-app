@@ -27,10 +27,8 @@ export class MemberMapper {
 
     return {
       id: member.id,
-      phone: member.phoneE164 || member.phone,
-      phoneE164: member.phoneE164 || member.phone,
-      phoneVerified: member.phoneVerified ?? true,
-      phoneVerifiedAt: member.phoneVerifiedAt ?? null,
+      email: member.email ?? null,
+      emailVerified: member.emailVerified ?? false,
       status: member.status || 'active',
       fullName,
       firstName,

@@ -6,7 +6,7 @@ export class PatientMapper {
       fullName: row.fullName || row.full_name || null,
       dob: row.dob ? new Date(row.dob).toISOString().split('T')[0] : null,
       gender: row.gender || null,
-      phone: row.phone || row.phone_e164 || null,
+      email: row.email || null,
       abhaId: row.abhaId || row.abha_id || null,
       mrn: row.mrn || null,
       bloodGroup: row.bloodGroup || row.blood_group || null,
@@ -40,7 +40,7 @@ export class PatientMapper {
       fullName: row.fullName || row.full_name || null,
       gender: row.gender || null,
       bloodGroup: row.bloodGroup || row.blood_group || null,
-      phone: row.phone || row.phone_e164 || null,
+      email: row.email || null,
     };
   }
 

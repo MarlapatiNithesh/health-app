@@ -2,7 +2,13 @@ import { ApplicationError } from '../errors/application-error.js';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-const PHONE_PROVIDERS = new Set(['apple_health', 'health_connect', 'phone_pedometer']);
+const PHONE_PROVIDERS = new Set([
+  'apple_health',
+  'health_connect',
+  'phone_pedometer',
+  'samsung_health',
+  'apple_watch',
+]);
 
 const ALL_PROVIDERS = new Set([
   'apple_health',
@@ -22,27 +28,41 @@ const ALL_PROVIDERS = new Set([
   'ultrahuman',
   'inbody',
   'glucobase_cgm',
+  'manual',
 ]);
 
+const METRIC_ALIASES = new Map([
+  ['glucose', 'blood_glucose'],
+  ['active_calories', 'calories'],
+  ['active_energy_burned', 'calories'],
+  ['blood_oxygen', 'spo2'],
+  ['body_weight', 'weight'],
+]);
+
+function normalizeMetricName(metric) {
+  const key = String(metric || '').trim().toLowerCase();
+  return METRIC_ALIASES.get(key) || key;
+}
+
 const HEALTH_METRICS = new Map([
-  ['steps',                    { units: ['count'],             minimum: 0,   maximum: 1_000_000 }],
-  ['heart_rate',               { units: ['count/min', 'bpm'],  minimum: 20,  maximum: 300 }],
-  ['resting_heart_rate',       { units: ['count/min', 'bpm'],  minimum: 20,  maximum: 200 }],
-  ['hrv',                      { units: ['ms'],                minimum: 1,   maximum: 1_000 }],
-  ['spo2',                     { units: ['%', 'percent'],      minimum: 50,  maximum: 100 }],
-  ['weight',                   { units: ['kg'],                minimum: 1,   maximum: 500 }],
-  ['height',                   { units: ['cm'],                minimum: 30,  maximum: 300 }],
-  ['sleep',                    { units: ['minutes', 'min'],    minimum: 0,   maximum: 1_440 }],
-  ['workout',                  { units: ['minutes', 'min'],    minimum: 0,   maximum: 1_440 }],
-  ['respiratory_rate',         { units: ['count/min', 'br/min'], minimum: 1, maximum: 120 }],
-  ['temperature',              { units: ['°C', 'degC'],        minimum: -10, maximum: 50 }],
-  ['blood_glucose',            { units: ['mg/dL', 'mmol/L'],   minimum: 20,  maximum: 1_000 }],
-  ['blood_pressure_systolic',  { units: ['mmHg'],              minimum: 40,  maximum: 300 }],
-  ['blood_pressure_diastolic', { units: ['mmHg'],              minimum: 30,  maximum: 200 }],
-  ['vo2_max',                  { units: ['mL/kg/min'],         minimum: 10,  maximum: 100 }],
-  ['calories',                 { units: ['kcal', 'calories'],  minimum: 0,   maximum: 50_000 }],
-  ['distance',                 { units: ['m', 'km'],           minimum: 0,   maximum: 500_000 }],
-  ['hydration',                { units: ['mL', 'L'],           minimum: 0,   maximum: 50_000 }],
+  ['steps', { units: ['count'], minimum: 0, maximum: 1_000_000 }],
+  ['heart_rate', { units: ['count/min', 'bpm'], minimum: 20, maximum: 300 }],
+  ['resting_heart_rate', { units: ['count/min', 'bpm'], minimum: 20, maximum: 200 }],
+  ['hrv', { units: ['ms'], minimum: 1, maximum: 1_000 }],
+  ['spo2', { units: ['%', 'percent'], minimum: 50, maximum: 100 }],
+  ['weight', { units: ['kg'], minimum: 1, maximum: 500 }],
+  ['height', { units: ['cm'], minimum: 30, maximum: 300 }],
+  ['sleep', { units: ['minutes', 'min'], minimum: 0, maximum: 1_440 }],
+  ['workout', { units: ['minutes', 'min'], minimum: 0, maximum: 1_440 }],
+  ['respiratory_rate', { units: ['count/min', 'br/min'], minimum: 1, maximum: 120 }],
+  ['temperature', { units: ['°C', 'degC'], minimum: -10, maximum: 50 }],
+  ['blood_glucose', { units: ['mg/dL', 'mmol/L'], minimum: 20, maximum: 1_000 }],
+  ['blood_pressure_systolic', { units: ['mmHg'], minimum: 40, maximum: 300 }],
+  ['blood_pressure_diastolic', { units: ['mmHg'], minimum: 30, maximum: 200 }],
+  ['vo2_max', { units: ['mL/kg/min'], minimum: 10, maximum: 100 }],
+  ['calories', { units: ['kcal', 'calories'], minimum: 0, maximum: 50_000 }],
+  ['distance', { units: ['m', 'km'], minimum: 0, maximum: 500_000 }],
+  ['hydration', { units: ['mL', 'L'], minimum: 0, maximum: 50_000 }],
 ]);
 
 
@@ -163,8 +183,8 @@ export function validatePhoneConnection(connection = {}) {
   const provider = requireText(connection.provider, 'provider', { maxLength: 50 }).toLowerCase();
 
   if (!PHONE_PROVIDERS.has(provider)) {
-    validationError('provider must be apple_health, health_connect, or phone_pedometer',
-      [{ field: 'provider', message: 'Only local phone health stores and sensors are supported.' }]);
+      validationError('provider must be apple_health, health_connect, samsung_health, apple_watch, or phone_pedometer',
+        [{ field: 'provider', message: 'Only local phone health stores and sensors are supported.' }]);
   }
   if (!Array.isArray(connection.permissions)) {
     validationError('permissions must be an array',
@@ -172,7 +192,7 @@ export function validatePhoneConnection(connection = {}) {
   }
 
   const permissions = [...new Set(
-    connection.permissions.map((p) => requireText(p, 'permissions[]', { maxLength: 50 })),
+    connection.permissions.map((p) => normalizeMetricName(requireText(p, 'permissions[]', { maxLength: 50 }))),
   )];
   const invalidPermissions = permissions.filter((p) => !HEALTH_METRICS.has(p));
 
@@ -192,7 +212,7 @@ export function validatePhoneConnection(connection = {}) {
   const platform = connection.platform === 'ios' ? 'ios' : 'android';
   const status = connection.status === 'error' ? 'error'
     : connection.status === 'disconnected' ? 'disconnected'
-    : 'connected';
+      : 'connected';
 
   const error = connection.error
     ? requireText(connection.error, 'error', { maxLength: 500 })
@@ -224,11 +244,14 @@ export function validateHealthSample(sample = {}, index = 0) {
     validationError('Each sample must be an object', [{ field: fieldPrefix, message: 'Expected an object.' }]);
   }
 
-  const provider   = requireText(sample.provider,   `${fieldPrefix}.provider`,   { maxLength: 50 }).toLowerCase();
-  const metric     = requireText(sample.metric,     `${fieldPrefix}.metric`,     { maxLength: 50 });
+  const provider = requireText(sample.provider, `${fieldPrefix}.provider`, { maxLength: 50 }).toLowerCase();
+  const metric = normalizeMetricName(requireText(sample.metric, `${fieldPrefix}.metric`, { maxLength: 50 }));
   const externalId = requireText(sample.externalId, `${fieldPrefix}.externalId`, { maxLength: 255 });
   const recordedAt = requireText(sample.recordedAt, `${fieldPrefix}.recordedAt`, { maxLength: 64 });
-  const unit       = requireText(sample.unit,       `${fieldPrefix}.unit`,       { maxLength: 30 });
+  let unit = requireText(sample.unit, `${fieldPrefix}.unit`, { maxLength: 30 });
+  if (metric === 'hydration' && unit.toLowerCase() === 'ml') {
+    unit = 'mL';
+  }
 
   const rule = HEALTH_METRICS.get(metric);
   if (!ALL_PROVIDERS.has(provider) || !rule) {
@@ -237,7 +260,7 @@ export function validateHealthSample(sample = {}, index = 0) {
   }
 
   if (typeof sample.value !== 'number' || !Number.isFinite(sample.value)
-      || sample.value < rule.minimum || sample.value > rule.maximum) {
+    || sample.value < rule.minimum || sample.value > rule.maximum) {
     validationError('sample value is outside the accepted range',
       [{ field: `${fieldPrefix}.value`, message: `Use a number from ${rule.minimum} to ${rule.maximum}.` }]);
   }

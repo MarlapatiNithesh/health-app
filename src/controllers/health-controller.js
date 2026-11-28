@@ -26,29 +26,35 @@ export class HealthController {
     return this.webhookService.resolveMemberId(rawId);
   }
 
-  async savePhoneConnection(request, response) {
-    const connection = await this.service.savePhoneConnection(request.memberId, request.body);
-    response.json(connection);
-  }
-
-  async getPhoneConnection(request, response) {
-    const connection = await this.service.getPhoneConnection(request.memberId);
-    response.json({ data: connection });
-  }
-
-  async ingestHealthData(request, response) {
-    const result = await this.service.ingestHealthData(
-      request.memberId,
-      request.body,
-      request.get('idempotency-key'),
-    );
-    response.status(202).json(result);
-  }
-
   async getDailySummary(request, response) {
     const { from, to } = request.query;
     const summary = await this.service.getDailySummary(request.memberId, from, to);
     response.json({ data: summary });
+  }
+
+  async getPhoneHealthConnection(request, response) {
+    const connection = await this.service.getPhoneHealthConnection(
+      request.memberId,
+      request.query?.provider || null,
+    );
+    response.json({ data: connection, connection });
+  }
+
+  async updatePhoneHealthConnection(request, response) {
+    const connection = await this.service.updatePhoneHealthConnection(request.memberId, request.body);
+    response.json({ status: 'ok', data: connection, connection });
+  }
+
+  async syncPhoneHealth(request, response) {
+    const idempotencyKey = request.get('Idempotency-Key') || request.headers['idempotency-key'];
+    const result = await this.service.syncPhoneHealth(request.memberId, request.body, idempotencyKey);
+    response.status(200).json(result);
+  }
+
+  async logManualHealth(request, response) {
+    const idempotencyKey = request.get('Idempotency-Key') || request.headers['idempotency-key'];
+    const result = await this.service.logManualHealth(request.memberId, request.body, idempotencyKey);
+    response.status(201).json(result);
   }
 
   async processProviderWebhook(request, response) {

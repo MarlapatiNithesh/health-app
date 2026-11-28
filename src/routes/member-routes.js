@@ -22,6 +22,9 @@ export function createMemberRouter(controller, jwtSecret, memberRepo = null) {
   router.post('/consents', asyncHandler((request, response) =>
     controller.consent(request, response)));
 
+  router.get('/consents/:scope', asyncHandler((request, response) =>
+    controller.getConsent(request, response)));
+
   router.delete('/', asyncHandler((request, response) =>
     controller.deleteAccount(request, response)));
 

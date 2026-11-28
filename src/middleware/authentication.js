@@ -11,11 +11,12 @@ export function requireAuthentication(jwtSecret, memberRepo = null) {
       return next(new ApplicationError('Authentication required', 401, 'unauthorized'));
     }
 
-    if (memberRepo?.findMemberById) {
+    if (memberRepo?.getStatus) {
       try {
-        const member = await memberRepo.findMemberById(claims.sub);
-        if (member && ['deleted', 'suspended', 'deletion_requested'].includes(member.status)) {
-          return next(new ApplicationError(`Member account is ${member.status}`, 403, 'member_inactive'));
+        const status = await memberRepo.getStatus(claims.sub);
+        if (!status) return next(new ApplicationError('Authentication required', 401, 'unauthorized'));
+        if (['deleted', 'suspended', 'deletion_requested'].includes(status)) {
+          return next(new ApplicationError(`Member account is ${status}`, 403, 'member_inactive'));
         }
       } catch (err) {
         return next(err);
@@ -23,8 +24,6 @@ export function requireAuthentication(jwtSecret, memberRepo = null) {
     }
 
     request.memberId = claims.sub;
-    request.phone = claims.phone || claims.phoneE164 || null;
-    request.phoneE164 = claims.phone || claims.phoneE164 || null;
     return next();
   };
 }

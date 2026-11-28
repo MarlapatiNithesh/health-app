@@ -1,0 +1,181 @@
+import { ApplicationError } from '../errors/application-error.js';
+import { logger } from '../logger.js';
+import { resolveProtocols } from '../domain/care-settings.js';
+import { sentenceJoin } from '../util/text.js';
+import { firstName, localDate, relativeDayLabel } from '../util/time.js';
+
+const VITAL_METRICS = ['blood_pressure_systolic', 'blood_pressure_diastolic', 'blood_glucose'];
+const WATCH_METRICS = ['resting_heart_rate', 'spo2'];
+
+function ageInYears(dob, now, timeZone) {
+  if (!dob) return null;
+  const [y, m, d] = localDate(timeZone, new Date(dob)).split('-').map(Number);
+  const [ny, nm, nd] = localDate(timeZone, now).split('-').map(Number);
+  return ny - y - (nm < m || (nm === m && nd < d) ? 1 : 0);
+}
+
+const contactLabel = (contact) => (contact.role === 'caregiver' ? `${contact.name} (caregiver)` : contact.name);
+
+export class EmergencyService {
+  constructor({ emergencyRepo, settingsService, shareRepo, careRepo, recordsRepo, vitalsRepo, emailService, now = () => new Date() }) {
+    this.emergencyRepo = emergencyRepo;
+    this.settings = settingsService;
+    this.shareRepo = shareRepo;
+    this.careRepo = careRepo;
+    this.recordsRepo = recordsRepo;
+    this.vitalsRepo = vitalsRepo;
+    this.email = emailService;
+    this.now = now;
+  }
+
+  /** Everything the SOS screen shows, in one call: protocols, medical ID, who can be alerted. */
+  async getOverview(memberId) {
+    const { member, settings, timeZone, conditions } = await this.settings.load(memberId);
+    const now = this.now();
+    const [contacts, medications, allergies] = await Promise.all([
+      this.shareRepo.listContacts(memberId),
+      this.careRepo.listMedications(memberId, now),
+      this.recordsRepo.listActiveAllergies(memberId),
+    ]);
+    const doctor = contacts.find((c) => c.role === 'doctor') ?? null;
+    const first = firstName(member.fullName);
+    const age = ageInYears(member.dob, now, timeZone);
+    const conditionNames = conditions.map((c) => c.name);
+
+    return {
+      call: {
+        number: settings.emergencyNumber,
+        label: 'Call emergency services',
+        hint: 'for chest pain, fainting, trouble breathing',
+      },
+      protocols: resolveProtocols(settings, doctor?.name ?? null),
+      medicalId: {
+        patient: {
+          name: member.fullName,
+          firstName: first,
+          age,
+          ageLabel: age != null ? `${age} yrs` : null,
+          bloodGroup: member.bloodGroup ?? null,
+          summary: [first, sentenceJoin(conditionNames)].filter(Boolean).join(' · '),
+        },
+        conditions: conditionNames,
+        medications: [...new Set(medications.map((m) => m.name))],
+        allergies: allergies.map((a) => a.name),
+        contacts: contacts
+          .filter((c) => c.role !== 'other')
+          .sort((a, b) => (a.role === b.role ? 0 : a.role === 'caregiver' ? -1 : 1))
+          .map((c) => ({ id: c.id, name: c.name, role: c.role, label: contactLabel(c) })),
+      },
+      alertTargets: contacts
+        .filter((c) => c.role === 'caregiver' || c.role === 'doctor')
+        .map((c) => ({ id: c.id, name: c.name, role: c.role, canEmail: Boolean(c.email) })),
+    };
+  }
+
+  async createAlert(memberId, input) {
+    const { member, timeZone, conditions } = await this.settings.load(memberId);
+    const now = this.now();
+    const contacts = await this.shareRepo.listContacts(memberId);
+
+    let targets;
+    if (input.contactIds) {
+      const chosen = new Map(contacts.map((c) => [c.id, c]));
+      targets = input.contactIds.map((id) => {
+        const contact = chosen.get(id);
+        if (!contact) throw new ApplicationError('Contact not found', 404, 'not_found');
+        return contact;
+      });
+    } else if (input.kind === 'caregiver_alert') {
+      targets = contacts.filter((c) => c.role === 'caregiver');
+    } else {
+      targets = contacts.filter((c) => c.role === 'caregiver' || c.role === 'doctor');
+    }
+
+    const vitals = await this.#vitalsSnapshot(memberId, now, timeZone);
+    // Persist first: the record must exist even if every email fails.
+    const event = await this.emergencyRepo.createEvent(memberId, {
+      kind: input.kind,
+      symptom: input.symptom,
+      location: input.location,
+      vitals: vitals.data,
+    });
+
+    const medicalSummary = [
+      conditions.map((c) => c.name).join(', ') || null,
+      member.bloodGroup ? `Blood group ${member.bloodGroup}` : null,
+    ].filter(Boolean).join('. ');
+    const mapsUrl = input.location ? `https://www.google.com/maps?q=${input.location.lat},${input.location.lng}` : null;
+    const symptomLabel = input.symptom ? input.symptom.replaceAll('_', ' ') : 'Emergency SOS';
+
+    const notified = await Promise.all(targets.map(async (contact) => {
+      const base = { contactId: contact.id, name: contact.name, role: contact.role, channel: 'email' };
+      if (!contact.email) return { ...base, status: 'no_email' };
+      try {
+        const result = await this.email.sendEmergencyAlert(contact.email, {
+          recipientName: contact.name,
+          patientName: member.fullName,
+          symptom: symptomLabel,
+          mapsUrl,
+          vitalsSummary: vitals.summary,
+          medicalSummary,
+          occurredAt: relativeDayLabel(now, now, timeZone),
+        });
+        return { ...base, status: result?.delivered ? 'sent' : 'not_configured' };
+      } catch (err) {
+        logger.error('[emergency] alert email failed', { err: err.message, eventId: event.id });
+        return { ...base, status: 'failed' };
+      }
+    }));
+
+    const saved = await this.emergencyRepo.setNotified(event.id, notified);
+    logger.warn('[emergency] alert raised', { memberId, eventId: event.id, kind: input.kind, recipients: notified.length });
+
+    return {
+      event: {
+        id: saved.id,
+        kind: saved.kind,
+        symptom: saved.symptom,
+        location: saved.location,
+        createdAt: saved.createdAt,
+      },
+      notified,
+      reachedAnyone: notified.some((n) => n.status === 'sent'),
+      warning: notified.length === 0 ? 'no_contacts' : null,
+    };
+  }
+
+  async listAlerts(memberId, { limit }) {
+    const rows = await this.emergencyRepo.listEvents(memberId, limit);
+    return {
+      items: rows.map((row) => ({
+        id: row.id, kind: row.kind, symptom: row.symptom, location: row.location,
+        notified: row.notified, createdAt: row.createdAt,
+      })),
+    };
+  }
+
+  async #vitalsSnapshot(memberId, now, timeZone) {
+    const [manual, watch] = await Promise.all([
+      this.vitalsRepo.getLatest(memberId, VITAL_METRICS, { source: 'manual' }),
+      this.vitalsRepo.getLatest(memberId, WATCH_METRICS, { source: 'watch' }),
+    ]);
+    const data = {};
+    const parts = [];
+    const sys = manual.get('blood_pressure_systolic');
+    const dia = manual.get('blood_pressure_diastolic');
+    if (sys && dia) {
+      data.bloodPressure = { systolic: sys.value, diastolic: dia.value, recordedAt: sys.recordedAt };
+      parts.push(`BP ${Math.round(sys.value)}/${Math.round(dia.value)} mmHg (${relativeDayLabel(sys.recordedAt, now, timeZone)})`);
+    }
+    const glucose = manual.get('blood_glucose');
+    if (glucose) {
+      data.glucose = { value: glucose.value, unit: 'mg/dL', recordedAt: glucose.recordedAt };
+      parts.push(`glucose ${Math.round(glucose.value)} mg/dL (${relativeDayLabel(glucose.recordedAt, now, timeZone)})`);
+    }
+    const hr = watch.get('resting_heart_rate');
+    if (hr) { data.restingHeartRate = hr.value; parts.push(`resting HR ${Math.round(hr.value)} bpm`); }
+    const spo2 = watch.get('spo2');
+    if (spo2) { data.spo2 = spo2.value; parts.push(`SpO2 ${Math.round(spo2.value)} %`); }
+    return { data, summary: parts.length ? parts.join(', ') : 'No recent readings' };
+  }
+}

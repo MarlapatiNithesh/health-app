@@ -1,5 +1,16 @@
 import { asyncHandler } from '../middleware/async-handler.js';
+import { ApplicationError } from '../errors/application-error.js';
 import { EncounterService } from '../services/encounter-service.js';
+import { encounterCreateBody, parse } from '../validation/schemas.js';
+import { clampInt } from '../util/paging.js';
+
+/** A caller may name themselves explicitly, but never anybody else. */
+function ownPatientId(requested, memberId) {
+  if (requested !== undefined && requested !== null && requested !== '' && requested !== memberId) {
+    throw new ApplicationError('Forbidden: Cannot access another patient record', 403, 'forbidden');
+  }
+  return memberId;
+}
 
 export class EncounterController {
   constructor(encounterServiceOrRepo) {
@@ -11,8 +22,9 @@ export class EncounterController {
   }
 
   createEncounter = asyncHandler(async (req, res) => {
-    const patientId = req.body?.patientId || req.memberId;
-    const encounter = await this.encounterService.createEncounter(patientId, req.body || {});
+    const body = parse(encounterCreateBody, req.body ?? {});
+    const patientId = ownPatientId(body.patientId, req.memberId);
+    const encounter = await this.encounterService.createEncounter(patientId, body);
     res.status(201).json(encounter);
   });
 
@@ -23,8 +35,8 @@ export class EncounterController {
   });
 
   listEncounters = asyncHandler(async (req, res) => {
-    const patientId = req.query.patientId || req.memberId;
-    const limit = parseInt(req.query.limit || '20', 10);
+    const patientId = ownPatientId(req.query.patientId, req.memberId);
+    const limit = clampInt(req.query.limit, { min: 1, max: 100, fallback: 20 });
     const encounters = await this.encounterService.listEncounters(patientId, limit);
     res.json({ encounters });
   });

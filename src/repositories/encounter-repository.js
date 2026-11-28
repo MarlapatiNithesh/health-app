@@ -74,7 +74,7 @@ export class EncounterRepository {
     const encounter = sessionRes.rows[0];
     if (!encounter) return null;
 
-    const [messagesRes, symptomRes, toolCallsRes, modelRunsRes] = await Promise.all([
+    const [messagesRes, toolCallsRes, modelRunsRes] = await Promise.all([
       this.pool.query(
         `SELECT id, session_id AS "sessionId", role, content, meta, latency_ms AS "latencyMs", created_at AS "createdAt"
            FROM chat_messages
@@ -82,16 +82,6 @@ export class EncounterRepository {
           ORDER BY created_at ASC`,
         [encounterId]
       ),
-      this.pool.query(
-        `SELECT id, session_id AS "sessionId", primary_symptom AS "primarySymptom",
-                onset, duration, severity, character, location, radiation,
-                aggravating_factors AS "aggravatingFactors", relieving_factors AS "relievingFactors",
-                associated_symptoms AS "associatedSymptoms", extraction_confidence AS "extractionConfidence",
-                is_complete AS "isComplete", completed_at AS "completedAt"
-           FROM symptom_states
-          WHERE session_id = $1`,
-        [encounterId]
-      ).catch(() => ({ rows: [] })),
       this.pool.query(
         `SELECT id, session_id AS "sessionId", tool_name AS "toolName", arguments, result, status, latency_ms AS "latencyMs", created_at AS "createdAt"
            FROM tool_calls
@@ -111,7 +101,7 @@ export class EncounterRepository {
     ]);
 
     encounter.messages = messagesRes.rows;
-    encounter.symptomState = symptomRes.rows[0] ?? encounter.symptomState ?? null;
+    encounter.symptomState = encounter.symptomState ?? null;
     encounter.toolCalls = toolCallsRes.rows;
     encounter.modelRuns = modelRunsRes.rows;
 

@@ -46,11 +46,21 @@ function updateEnvFile(filePath, key, value) {
 const localIp = getLocalIp();
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
-const expoEnv = path.join(rootDir, 'expo-mobile', '.env');
 
-try {
-  updateEnvFile(expoEnv, 'EXPO_PUBLIC_DEV_MACHINE_IP', localIp);
-  console.log(`[sync-dev-ip] Updated expo-mobile/.env with EXPO_PUBLIC_DEV_MACHINE_IP=${localIp}`);
-} catch (err) {
-  console.warn(`[sync-dev-ip] Notice: Could not update expo-mobile/.env: ${err.message}`);
+// Check possible expo-mobile locations
+const targetDirs = [
+  path.join(rootDir, 'expo-mobile'),
+  path.join(rootDir, 'fitsure-app', 'expo-mobile')
+];
+
+for (const dir of targetDirs) {
+  if (fs.existsSync(dir)) {
+    const expoEnv = path.join(dir, '.env');
+    try {
+      updateEnvFile(expoEnv, 'EXPO_PUBLIC_DEV_MACHINE_IP', localIp);
+      console.log(`[sync-dev-ip] Updated ${expoEnv} with EXPO_PUBLIC_DEV_MACHINE_IP=${localIp}`);
+    } catch (err) {
+      console.warn(`[sync-dev-ip] Notice: Could not update ${expoEnv}: ${err.message}`);
+    }
+  }
 }

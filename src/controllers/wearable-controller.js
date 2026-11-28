@@ -28,6 +28,41 @@ export class WearableController {
     response.status(204).end();
   }
 
+  async connectProvider(request, response) {
+    const result = await this.service.connectProvider(
+      request.memberId,
+      request.params.provider,
+      request.body || {},
+    );
+    response.status(200).json(result);
+  }
+
+  async disconnectAllConnections(request, response) {
+    const result = await this.service.disconnectAllProviders(request.memberId);
+    response.status(200).json(result);
+  }
+
+  async createSdkSession(request, response) {
+    const result = await this.service.createSdkSession(request.memberId, request.body || {});
+    response.status(200).json(result);
+  }
+
+  async syncSdk(request, response) {
+    const result = await this.service.syncSdk(request.memberId, request.body || {});
+    response.status(200).json(result);
+  }
+
+  async listWomensHealth(request, response) {
+    const data = await this.service.listWomensHealth(request.memberId, request.query);
+    response.json({ data });
+  }
+
+  async importAppleXml(request, response) {
+    const filename = request.query?.filename || request.get('X-Filename') || 'export.xml';
+    const result = await this.service.importAppleXml(request.memberId, request.body, filename);
+    response.status(200).json(result);
+  }
+
   async syncProvider(request, response) {
     const result = await this.service.triggerRemoteSync(
       request.memberId,
@@ -54,7 +89,16 @@ export class WearableController {
 
   async addDevice(request, response) {
     const device = await this.service.addDevice(request.memberId, request.body);
-    response.status(201).json(device);
+    response.status(201).json({ status: 'ok', device, ...device });
+  }
+
+  async calibrateDevice(request, response) {
+    const result = await this.service.calibrateDevice(
+      request.memberId,
+      request.params.deviceId,
+      request.body,
+    );
+    response.json(result);
   }
 
   async updateDevice(request, response) {

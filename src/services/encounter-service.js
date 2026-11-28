@@ -15,7 +15,7 @@ export class EncounterService {
   }
 
   async getEncounter(patientId, encounterId) {
-    const cacheKey = `encounter:${encounterId}`;
+    const cacheKey = `encounter:${patientId}:${encounterId}`;
     return globalCache.coalesce(cacheKey, async () => {
       const encounter = await this.encounterRepo.findEncounterById(encounterId);
       if (!encounter) {
@@ -42,7 +42,7 @@ export class EncounterService {
       throw new ApplicationError('Forbidden', 403, 'forbidden');
     }
     const updated = await this.encounterRepo.updateEncounterStatus(encounterId, updates);
-    globalCache.invalidatePrefix(`encounter:${encounterId}`);
+    globalCache.invalidatePrefix(`encounter:${patientId}:${encounterId}`);
     globalCache.invalidatePrefix('api:');
     return EncounterMapper.toDto(updated);
   }
@@ -52,6 +52,12 @@ export class EncounterService {
     if (!messageContent) {
       throw new ApplicationError('Message content is required', 400, 'validation_error');
     }
+    if (typeof messageContent !== 'string' || messageContent.length > 8000) {
+      throw new ApplicationError('Message must be text of at most 8000 characters', 422, 'validation_error');
+    }
+    if (!['user', 'assistant'].includes(role)) {
+      throw new ApplicationError('Invalid message role', 422, 'validation_error');
+    }
     const existing = await this.encounterRepo.findEncounterById(encounterId);
     if (!existing) {
       throw new ApplicationError('Encounter not found', 404, 'not_found');
@@ -60,7 +66,7 @@ export class EncounterService {
       throw new ApplicationError('Forbidden', 403, 'forbidden');
     }
     const msg = await this.encounterRepo.appendMessage(encounterId, patientId, { role, content: messageContent, meta });
-    globalCache.invalidatePrefix(`encounter:${encounterId}`);
+    globalCache.invalidatePrefix(`encounter:${patientId}:${encounterId}`);
     globalCache.invalidatePrefix('api:');
     return EncounterMapper.toMessageDto(msg);
   }
@@ -86,7 +92,7 @@ export class EncounterService {
       throw new ApplicationError('Forbidden', 403, 'forbidden');
     }
     const updated = await this.encounterRepo.upsertSymptomState(encounterId, patientId, data);
-    globalCache.invalidatePrefix(`encounter:${encounterId}`);
+    globalCache.invalidatePrefix(`encounter:${patientId}:${encounterId}`);
     globalCache.invalidatePrefix('api:');
     return EncounterMapper.toSymptomStateDto(updated);
   }

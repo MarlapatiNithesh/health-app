@@ -28,3 +28,12 @@ Thumbs.db
 dist/
 build/
 
+
+# OCR language data downloaded at runtime by tesseract.js
+*.traineddata
+
+.x/
+
+# Stray build output
+target/
+fitsure-app/*/dist/

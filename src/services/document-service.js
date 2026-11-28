@@ -1,3 +1,6 @@
+import { parseReferenceRange, parseReportDate, reportTitle } from '../util/report-meta.js';
+import path from 'node:path';
+import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { logger } from '../logger.js';
 import { DocumentMapper } from '../mappers/document-mapper.js';
@@ -41,11 +44,13 @@ export class DocumentService {
 
     const visualHash = this.#computeVisualHash(file.buffer);
 
+    const docType = file.docType || this.#inferDocType(file.originalname);
+
     if (this.documentRepo?.findDocumentByHash) {
       const existing = await this.documentRepo.findDocumentByHash(patientId, sha256);
       if (existing) {
         try {
-          await this.#runExtractionPipeline(patientId, existing.id, file.buffer, file.mimetype || 'application/pdf', visualHash);
+          await this.#runExtractionPipeline(patientId, existing.id, file.buffer, file.mimetype || 'application/pdf', visualHash, docType);
         } catch (err) {
           logger.error('Document extraction re-run error', { documentId: existing.id, error: err.message });
         }
@@ -68,7 +73,6 @@ export class DocumentService {
     });
 
     const storageKey = uploadMeta.storageKey;
-    const docType = file.docType || this.#inferDocType(file.originalname);
 
     const document = await this.documentRepo.createDocument(patientId, {
       docType,
@@ -80,10 +84,12 @@ export class DocumentService {
       sha256,
       visualHash,
       changeClassification: 'ORIGINAL',
+      title: file.title,
+      documentDate: file.documentDate,
     });
 
     try {
-      await this.#runExtractionPipeline(patientId, document.id, file.buffer, file.mimetype || 'application/pdf', visualHash);
+      await this.#runExtractionPipeline(patientId, document.id, file.buffer, file.mimetype || 'application/pdf', visualHash, docType);
     } catch (err) {
       logger.error('Document extraction pipeline error', { documentId: document.id, error: err.message });
       if (typeof this.documentRepo?.updateExtractionStatus === 'function') {
@@ -97,6 +103,18 @@ export class DocumentService {
       compressedSizeBytes: uploadMeta.compressedSizeBytes,
       compression: 'gzip',
     });
+  }
+
+  async getOriginalFile(patientId, documentId) {
+    const document = await this.documentRepo.findDocumentById(patientId, documentId);
+    if (!document) throw new ApplicationError('Document not found', 404, 'not_found');
+    try {
+      const buffer = await this.s3Storage.getDocumentBuffer(document.storageKey);
+      return { buffer, mimeType: document.mimeType, filename: document.originalFilename };
+    } catch (err) {
+      logger.error('Original file unavailable', { documentId, error: err.message });
+      throw new ApplicationError('The original file is not available right now', 503, 'storage_unavailable');
+    }
   }
 
   #inferDocType(filename = '') {
@@ -215,7 +233,7 @@ export class DocumentService {
     return chunks;
   }
 
-  async #runExtractionPipeline(patientId, documentId, buffer, mimeType, visualHash) {
+  async #runExtractionPipeline(patientId, documentId, buffer, mimeType, visualHash, docType = 'lab_report') {
     if (typeof this.documentRepo?.updateExtractionStatus === 'function') {
       await this.documentRepo.updateExtractionStatus(documentId, 'processing');
     }
@@ -243,12 +261,17 @@ export class DocumentService {
           try {
             const { createWorker } = await import('tesseract.js');
             const worker = await createWorker('eng', 1, {
+              cachePath: path.join(os.tmpdir(), 'fitsure-tessdata'),
               errorHandler: (err) => logger.warn('Tesseract worker error', { error: err?.message }),
             });
-            const ret = await worker.recognize(buffer);
-            extractedText = ret?.data?.text || '';
-            await worker.terminate().catch(() => { });
-            ocrEngine = 'tesseract.js';
+            try {
+              const ret = await worker.recognize(buffer);
+              extractedText = ret?.data?.text || '';
+              ocrEngine = 'tesseract.js';
+            } finally {
+              // Always release the worker thread, including when recognition fails on a corrupt image.
+              await worker.terminate().catch(() => { });
+            }
           } catch (tessErr) {
             logger.warn('Tesseract OCR fallback failed', { error: tessErr.message });
             extractedText = buffer.toString('utf8');
@@ -374,8 +397,18 @@ export class DocumentService {
     }
 
     const autoCommitFields = fields.filter((f) => f.confidence >= this.confidenceAutoCommit);
+    // Show the report under the date printed on it, with a readable title, not the upload day and file name.
+    const printedDate = parseReportDate(fields.find((f) => f.fieldName === 'date')?.rawValue, new Date());
+    const provider = fields.find((f) => f.fieldName === 'hospital_name')?.rawValue ?? null;
+    const doctor = fields.find((f) => f.fieldName === 'doctor_name')?.rawValue ?? null;
+    if (typeof this.documentRepo?.setDocumentMeta === 'function') {
+      await this.documentRepo.setDocumentMeta(documentId, {
+        title: reportTitle({ docType, provider, doctor }),
+        documentDate: printedDate ? printedDate.toISOString().slice(0, 10) : null,
+      }).catch((err) => logger.warn('Document title skipped', { error: err.message }));
+    }
     for (const f of autoCommitFields) {
-      await this.#commitFieldToClinicalRecords(patientId, documentId, f, provenance?.id, fields);
+      await this.#commitFieldToClinicalRecords(patientId, documentId, f, provenance?.id, fields, printedDate);
     }
 
     const chunks = this.#chunkText(extractedText);
@@ -690,7 +723,7 @@ ${text}`
     return entities;
   }
 
-  async #commitFieldToClinicalRecords(patientId, documentId, field, provenanceId, allFields = []) {
+  async #commitFieldToClinicalRecords(patientId, documentId, field, provenanceId, allFields = [], printedDate = null) {
     if (!this.clinicalRepo?.createClinicalRecord) return;
 
     if (field.fieldName === 'medication_name') {
@@ -701,6 +734,7 @@ ${text}`
         name: field.normalizedValue || field.rawValue,
         dose: doseField?.normalizedValue || doseField?.rawValue || null,
         frequency: freqField?.normalizedValue || freqField?.rawValue || null,
+        startAt: printedDate || new Date(),
         source: 'document',
         documentId,
         sourcePage: field.pageNumber || 1,
@@ -709,34 +743,30 @@ ${text}`
         verificationStatus: 'patient_confirmed',
       });
     } else if (field.fieldName === 'lab_test') {
+      const testName = (field.normalizedValue || field.rawValue || '').trim();
+      const isVitalSign = /^(?:pulse(?:\s+rate)?|heart\s+rate|spo2|oxygen\s+saturation|temperature|body\s+temp(?:erature)?|weight|body\s+weight|height|blood\s+pressure|bp)$/i.test(testName);
+      const recordType = isVitalSign ? 'observation' : 'lab_result';
       const idx = allFields.indexOf(field);
       const valField = allFields.find((f, i) => f.fieldName === 'lab_value' && (idx === -1 || (i >= idx && i <= idx + 4)));
       const unitField = allFields.find((f, i) => f.fieldName === 'lab_unit' && (idx === -1 || (i >= idx && i <= idx + 5)));
       const refField = allFields.find((f, i) => f.fieldName === 'lab_reference' && (idx === -1 || (i >= idx && i <= idx + 6)));
       const valNum = valField?.normalizedValue ? parseFloat(valField.normalizedValue) : null;
-      let refLow = null;
-      let refHigh = null;
-      if (refField?.rawValue) {
-        const parts = refField.rawValue.split(/[-–—]/).map((s) => parseFloat(s.trim())).filter((n) => !isNaN(n));
-        if (parts.length === 2) {
-          refLow = parts[0];
-          refHigh = parts[1];
-        }
-      }
+      const { low: refLow, high: refHigh } = parseReferenceRange(refField?.rawValue);
       let interpretation = 'normal';
-      if (valNum != null && refLow != null && refHigh != null) {
-        if (valNum < refLow) interpretation = 'low';
-        else if (valNum > refHigh) interpretation = 'high';
+      if (valNum != null) {
+        if (refHigh != null && valNum > refHigh) interpretation = 'high';
+        else if (refLow != null && valNum < refLow) interpretation = 'low';
       }
       await this.clinicalRepo.createClinicalRecord(patientId, {
-        recordType: 'lab_result',
-        name: field.normalizedValue || field.rawValue,
+        recordType,
+        name: testName,
         valueNum: valNum,
         valueText: valField?.rawValue || (valNum != null ? String(valNum) : 'Recorded'),
         unit: unitField?.normalizedValue || unitField?.rawValue || null,
         refLow,
         refHigh,
         interpretation,
+        startAt: printedDate || new Date(),
         source: 'document',
         documentId,
         sourcePage: field.pageNumber || 1,
@@ -748,6 +778,7 @@ ${text}`
       await this.clinicalRepo.createClinicalRecord(patientId, {
         recordType: 'condition',
         name: field.normalizedValue || field.rawValue,
+        startAt: printedDate || new Date(),
         source: 'document',
         documentId,
         sourcePage: field.pageNumber || 1,

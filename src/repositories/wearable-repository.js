@@ -1,4 +1,5 @@
 import { DEVICE_TIERS } from '../domain/reconciliation.js';
+import { getProviderConfig } from '../domain/providers.js';
 import {
   mapWorkout,
   mapSleepSession,
@@ -177,17 +178,71 @@ export class WearableRepository {
 
   async getOrCreateDeviceForBrand(memberId, brand, client = this.pool) {
     const provider = String(brand).toLowerCase();
+    const connectionType = getProviderConfig(provider)?.connectionType || 'oauth';
     const result = await client.query(
       `INSERT INTO wearable_links (member_id, provider, connection_type, status, connected_at, last_sync_at)
-       VALUES ($1, $2, 'oauth', 'connected', now(), now())
+       VALUES ($1, $2, $3, 'connected', now(), now())
        ON CONFLICT (member_id, provider) DO UPDATE SET
-         status       = CASE WHEN wearable_links.status = 'disconnected' THEN wearable_links.status ELSE 'connected' END,
-         last_sync_at = now(),
-         updated_at   = now()
+         connection_type = COALESCE(wearable_links.connection_type, $3),
+         status          = CASE WHEN wearable_links.status = 'disconnected' THEN wearable_links.status ELSE 'connected' END,
+         last_sync_at    = now(),
+         updated_at      = now()
        RETURNING id`,
-      [memberId, provider],
+      [memberId, provider, connectionType],
     );
     return result.rows[0].id;
+  }
+
+  async getPhoneHealthConnection(memberId, provider = null, client = this.pool) {
+    const providers = provider
+      ? [String(provider).toLowerCase()]
+      : ['apple_health', 'health_connect', 'phone_pedometer', 'samsung_health', 'apple_watch'];
+    const result = await client.query(
+      `SELECT
+         id,
+         member_id        AS "memberId",
+         provider,
+         connection_type  AS "connectionType",
+         status,
+         model,
+         metrics_provided AS "metricsProvided",
+         metadata,
+         sync_cursor      AS "syncCursor",
+         connected_at     AS "connectedAt",
+         disconnected_at  AS "disconnectedAt",
+         last_sync_at     AS "lastSyncAt",
+         last_data_at     AS "lastDataAt",
+         error_detail     AS "errorDetail",
+         created_at       AS "createdAt",
+         updated_at       AS "updatedAt"
+       FROM wearable_links
+       WHERE member_id = $1 AND provider = ANY($2)
+       ORDER BY (status = 'connected') DESC, updated_at DESC
+       LIMIT 1`,
+      [memberId, providers],
+    );
+    const row = result.rows[0];
+    if (!row) return null;
+    return {
+      ...row,
+      deviceId: row.metadata?.deviceId ?? row.model ?? null,
+      hardwareId: row.metadata?.hardwareId ?? null,
+      platform: row.metadata?.platform ?? (row.provider === 'apple_health' || row.provider === 'apple_watch' ? 'ios' : 'android'),
+      permissions: row.metricsProvided ?? [],
+    };
+  }
+
+  async disconnectAllWearableLinks(memberId, client = this.pool) {
+    const result = await client.query(
+      `UPDATE wearable_links
+       SET status = 'disconnected',
+           disconnected_at = now(),
+           updated_at = now()
+       WHERE member_id = $1 AND status != 'disconnected'
+       RETURNING provider`,
+      [memberId],
+    );
+    return result.rows.map((r) => r.provider);
   }
 
   async updateWearableDevice(memberId, deviceId, patch, client = this.pool) {
@@ -609,7 +664,7 @@ export class WearableRepository {
          SET last_data_at = now()
          WHERE member_id = $1 AND provider = $2 AND status != 'disconnected'`,
         [memberId, provider],
-      ).catch(() => {});
+      ).catch(() => { });
     }
 
     return result.rowCount;
@@ -668,7 +723,7 @@ export class WearableRepository {
          SET last_data_at = now()
          WHERE member_id = $1 AND provider = $2 AND status != 'disconnected'`,
         [memberId, provider],
-      ).catch(() => {});
+      ).catch(() => { });
     }
 
     return result.rowCount;
@@ -740,7 +795,7 @@ export class WearableRepository {
          SET last_data_at = now()
          WHERE member_id = $1 AND provider = $2 AND status != 'disconnected'`,
         [memberId, provider],
-      ).catch(() => {});
+      ).catch(() => { });
     }
 
     return result.rowCount;
@@ -781,7 +836,7 @@ export class WearableRepository {
          SET last_data_at = now()
          WHERE member_id = $1 AND provider = $2 AND status != 'disconnected'`,
         [memberId, provider],
-      ).catch(() => {});
+      ).catch(() => { });
     }
 
     return result.rowCount;

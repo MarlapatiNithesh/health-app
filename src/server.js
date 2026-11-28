@@ -30,7 +30,7 @@ async function start() {
   });
 
   const server = app.listen(config.port, '0.0.0.0', () => {
-    logger.info('Wellness App API started', {
+    logger.info('FitSure API started', {
       port: config.port,
       url: `http://localhost:${config.port}`,
     });

@@ -1,6 +1,4 @@
 import { MemberRepository } from './member-repository.js';
-import { PhoneVerificationRepository } from './phone-verification-repository.js';
-import { PhoneHealthRepository } from './phone-health-repository.js';
 import { WearableRepository } from './wearable-repository.js';
 import { HealthSampleRepository } from './health-sample-repository.js';
 import { TimeseriesRepository } from './timeseries-repository.js';
@@ -24,8 +22,6 @@ export function createRepositories(pool) {
     wearableRepo,
     openWearablesRepo: wearableRepo,
     owRepo: wearableRepo,
-    phoneVerificationRepo: new PhoneVerificationRepository(pool),
-    phoneHealthRepo: new PhoneHealthRepository(pool),
     healthSampleRepo,
     timeseriesRepo,
     syncLogRepo,
@@ -41,8 +37,6 @@ export {
   WearableRepository,
   WearableRepository as OpenWearablesRepository,
   WearableRepository as OWRepository,
-  PhoneVerificationRepository,
-  PhoneHealthRepository,
   HealthSampleRepository,
   TimeseriesRepository,
   SyncLogRepository,

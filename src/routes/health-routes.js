@@ -7,20 +7,22 @@ export function createHealthRouter(controller, jwtSecret) {
 
   router.use(requireAuthentication(jwtSecret));
 
-  router.put('/phone-health/connection', asyncHandler((request, response) =>
-    controller.savePhoneConnection(request, response)));
-
-  router.get('/phone-health/connection', asyncHandler((request, response) =>
-    controller.getPhoneConnection(request, response)));
-
-  router.post('/phone-health/sync', asyncHandler((request, response) =>
-    controller.ingestHealthData(request, response)));
-
   router.get('/daily-summary', asyncHandler((request, response) =>
     controller.getDailySummary(request, response)));
+
+  router.get('/phone-health/connection', asyncHandler((request, response) =>
+    controller.getPhoneHealthConnection(request, response)));
+
+  router.put('/phone-health/connection', asyncHandler((request, response) =>
+    controller.updatePhoneHealthConnection(request, response)));
+
+  router.post(['/phone-health/sync', '/sync'], asyncHandler((request, response) =>
+    controller.syncPhoneHealth(request, response)));
+
+  router.post('/health/manual', asyncHandler((request, response) =>
+    controller.logManualHealth(request, response)));
 
   return router;
 }
 
-export const createPhoneHealthRouter = createHealthRouter;
 export default createHealthRouter;

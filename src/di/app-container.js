@@ -1,7 +1,6 @@
 import { Container } from './container.js';
 import { globalCache } from '../cache/cache-manager.js';
 import { MemberRepository } from '../repositories/member-repository.js';
-import { PhoneHealthRepository } from '../repositories/phone-health-repository.js';
 import { HealthSampleRepository } from '../repositories/health-sample-repository.js';
 import { ClinicalRecordRepository } from '../repositories/clinical-record-repository.js';
 import { EncounterRepository } from '../repositories/encounter-repository.js';
@@ -9,7 +8,6 @@ import { DocumentRepository } from '../repositories/document-repository.js';
 import { WearableRepository } from '../repositories/wearable-repository.js';
 import { TimeseriesRepository } from '../repositories/timeseries-repository.js';
 import { SyncLogRepository } from '../repositories/sync-log-repository.js';
-import { PhoneVerificationRepository } from '../repositories/phone-verification-repository.js';
 
 import { ClinicalService, ClinicalRulesService } from '../services/clinical-service.js';
 import { EncounterService } from '../services/encounter-service.js';
@@ -43,9 +41,6 @@ export function createAppContainer(config = {}) {
   if (repos.memberRepo || config.memberRepo) container.registerInstance('memberRepo', repos.memberRepo || config.memberRepo);
   else container.registerClass('memberRepo', MemberRepository, ['pool']);
 
-  if (repos.phoneHealthRepo || config.phoneHealthRepo) container.registerInstance('phoneHealthRepo', repos.phoneHealthRepo || config.phoneHealthRepo);
-  else container.registerClass('phoneHealthRepo', PhoneHealthRepository, ['pool']);
-
   if (repos.healthSampleRepo || config.healthSampleRepo) container.registerInstance('healthSampleRepo', repos.healthSampleRepo || config.healthSampleRepo);
   else container.registerClass('healthSampleRepo', HealthSampleRepository, ['pool']);
 
@@ -67,12 +62,8 @@ export function createAppContainer(config = {}) {
   if (repos.syncLogRepo || config.syncLogRepo) container.registerInstance('syncLogRepo', repos.syncLogRepo || config.syncLogRepo);
   else container.registerClass('syncLogRepo', SyncLogRepository, ['pool']);
 
-  if (repos.phoneVerificationRepo || config.phoneVerificationRepo) container.registerInstance('phoneVerificationRepo', repos.phoneVerificationRepo || config.phoneVerificationRepo);
-  else container.registerClass('phoneVerificationRepo', PhoneVerificationRepository, ['pool']);
-
   container.register('repos', (c) => ({
     memberRepo: c.resolve('memberRepo'),
-    phoneHealthRepo: c.resolve('phoneHealthRepo'),
     healthSampleRepo: c.resolve('healthSampleRepo'),
     wearableRepo: c.resolve('wearableRepo'),
     openWearablesRepo: config.openWearablesRepo,

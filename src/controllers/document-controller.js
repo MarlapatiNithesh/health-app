@@ -1,6 +1,10 @@
 import path from 'node:path';
 import { asyncHandler } from '../middleware/async-handler.js';
 import { ApplicationError } from '../errors/application-error.js';
+import { documentMetaBody, parse } from '../validation/schemas.js';
+import { detectFileType, safeFilename } from '../util/file-type.js';
+import { fetchPublicFile } from '../util/safe-fetch.js';
+import { clampInt } from '../util/paging.js';
 
 export class DocumentController {
   constructor(documentService, documentRepo) {
@@ -12,61 +16,33 @@ export class DocumentController {
   upload = asyncHandler(async (req, res) => {
     let file = req.file;
 
-    // Support frontend uploading via document/image URL
-    if (!file && req.body?.url) {
-      const docUrl = req.body.url;
-      try {
-        const fetchRes = await fetch(docUrl);
-        if (!fetchRes.ok) {
-          throw new ApplicationError(`Failed to fetch document from URL (${fetchRes.status})`, 400, 'validation_error');
-        }
-        const arrayBuf = await fetchRes.arrayBuffer();
-        const buffer = Buffer.from(arrayBuf);
-        const contentType = (fetchRes.headers.get('content-type') || 'image/jpeg').split(';')[0];
-        let originalname = req.body.filename;
-        if (!originalname) {
-          try {
-            const parsed = new URL(docUrl);
-            const base = path.basename(parsed.pathname);
-            originalname = base && base !== '/' ? base : 'document.jpg';
-          } catch {
-            originalname = 'document.jpg';
-          }
-        }
-        file = {
-          originalname,
-          mimetype: contentType,
-          size: buffer.length,
-          buffer,
-        };
-      } catch (err) {
-        if (err instanceof ApplicationError) throw err;
-        throw new ApplicationError(`Error downloading document from URL: ${err.message}`, 400, 'validation_error');
-      }
+    // Support frontend uploading via document/image URL (public https only; see safe-fetch)
+    if (!file && typeof req.body?.url === 'string') {
+      const { buffer } = await fetchPublicFile(req.body.url);
+      let fallbackName = 'document';
+      try { fallbackName = path.basename(new URL(req.body.url).pathname) || 'document'; } catch { /* validated above */ }
+      file = { originalname: typeof req.body.filename === 'string' ? req.body.filename : fallbackName, size: buffer.length, buffer };
     }
 
     if (!file) {
       throw new ApplicationError('No document file or URL provided', 400, 'validation_error');
     }
-
-    let mimeType = file.mimetype || 'application/pdf';
-    if (mimeType === 'image/jpg' || mimeType === 'image/pjpeg') {
-      mimeType = 'image/jpeg';
+    if (!file.buffer?.length) {
+      throw new ApplicationError('The file is empty', 400, 'empty_file');
     }
-    const allowedMimes = ['application/pdf', 'image/png', 'image/jpeg', 'image/tiff'];
-    if (!allowedMimes.includes(mimeType)) {
-      const ext = path.extname(file.originalname || '').toLowerCase();
-      if (ext === '.pdf') mimeType = 'application/pdf';
-      else if (ext === '.png') mimeType = 'image/png';
-      else if (ext === '.jpg' || ext === '.jpeg') mimeType = 'image/jpeg';
-      else if (ext === '.tif' || ext === '.tiff') mimeType = 'image/tiff';
-      else mimeType = 'application/pdf';
+    // Trust the bytes, not the claimed type or extension.
+    const detected = detectFileType(file.buffer);
+    if (!detected) {
+      throw new ApplicationError('Unsupported file. Upload a PDF, PNG, JPEG or TIFF.', 415, 'unsupported_media_type');
     }
+    const mimeType = detected.mime;
+    file.originalname = safeFilename(file.originalname, detected.ext);
 
-    const validDocTypes = ['prescription', 'lab_report', 'discharge_summary', 'imaging', 'other'];
+    const validDocTypes = ['prescription', 'lab_report', 'discharge_summary', 'imaging', 'doctor_note', 'other'];
     const docType = req.body?.docType && validDocTypes.includes(req.body.docType)
       ? req.body.docType
       : undefined;
+    const { title, documentDate } = parse(documentMetaBody, req.body);
 
     const document = await this.documentService.uploadAndProcess(req.memberId, {
       originalname: file.originalname,
@@ -74,6 +50,8 @@ export class DocumentController {
       size: file.size,
       buffer: file.buffer,
       docType,
+      title,
+      documentDate,
     });
 
     res.status(201).json({
@@ -90,7 +68,7 @@ export class DocumentController {
   });
 
   listDocuments = asyncHandler(async (req, res) => {
-    const limit = parseInt(req.query.limit || '20', 10);
+    const limit = clampInt(req.query.limit, { min: 1, max: 100, fallback: 20 });
     const documents = await this.documentRepo.listDocuments(req.memberId, limit);
     res.json({ documents });
   });

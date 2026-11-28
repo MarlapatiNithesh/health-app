@@ -1,6 +1,8 @@
 import { ApplicationError } from '../errors/application-error.js';
 import { ClinicalRecordMapper, PatientMapper, HealthEventMapper, ClinicalTriageMapper } from '../mappers/index.js';
 
+const asDetails = (value) => (value && typeof value === 'object' && !Array.isArray(value) ? value : undefined);
+
 const NSAID_SET = new Set([
   'ibuprofen', 'naproxen', 'diclofenac', 'aspirin', 'nsaid', 'meloxicam',
   'celecoxib', 'ketorolac', 'indomethacin', 'piroxicam', 'etodolac',
@@ -87,7 +89,7 @@ export class ClinicalService {
     return ClinicalRecordMapper.toDtoList(records);
   }
 
-  async addCondition(patientId, { name, code, status, severity, onsetDate } = {}) {
+  async addCondition(patientId, { name, code, status, severity, onsetDate, details } = {}) {
     if (!name) {
       throw new ApplicationError('Condition name is required', 400, 'validation_error');
     }
@@ -104,6 +106,7 @@ export class ClinicalService {
       codeSystem: 'icd10',
       status: status || 'active',
       severity,
+      details: asDetails(details),
       startAt: onsetDate ? new Date(onsetDate) : new Date(),
       provenanceId: provenance.id,
       source: 'manual',
@@ -124,7 +127,7 @@ export class ClinicalService {
     return ClinicalRecordMapper.toDtoList(records);
   }
 
-  async addMedication(patientId, { name, rxnormCode, dose, frequency, route, startedAt } = {}) {
+  async addMedication(patientId, { name, rxnormCode, dose, frequency, route, startedAt, details } = {}) {
     if (!name) {
       throw new ApplicationError('Medication name is required', 400, 'validation_error');
     }
@@ -142,6 +145,7 @@ export class ClinicalService {
       dose,
       frequency,
       route,
+      details: asDetails(details),
       status: 'active',
       startAt: startedAt ? new Date(startedAt) : new Date(),
       provenanceId: provenance.id,
@@ -200,7 +204,10 @@ export class ClinicalService {
     return ClinicalRecordMapper.toDtoList(records);
   }
 
-  async addLab(patientId, { testName, name, loincCode, value, unit, interpretation, collectedAt } = {}) {
+  async addLab(patientId, {
+    testName, name, loincCode, value, unit, interpretation, collectedAt,
+    refLow, refHigh, documentId, details,
+  } = {}) {
     const test = testName || name;
     if (!test) {
       throw new ApplicationError('Lab test name is required', 400, 'validation_error');
@@ -220,6 +227,10 @@ export class ClinicalService {
       valueText: typeof value === 'string' ? value : String(value ?? ''),
       unit,
       interpretation,
+      refLow: refLow ?? null,
+      refHigh: refHigh ?? null,
+      documentId: documentId ?? null,
+      details: asDetails(details),
       startAt: collectedAt ? new Date(collectedAt) : new Date(),
       provenanceId: provenance.id,
       source: 'manual',

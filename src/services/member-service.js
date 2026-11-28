@@ -29,6 +29,16 @@ export class MemberService {
     return MemberMapper.toConsentDto(recorded);
   }
 
+  async getConsent(memberId, scope = 'health_data') {
+    const member = await this.requireMember(memberId);
+    if (scope === 'terms') {
+      const at = member.termsAcceptedAt ?? member.terms_accepted_at ?? null;
+      return { scope, granted: Boolean(at), grantedAt: at };
+    }
+    const at = member.healthConsentAt ?? member.health_consent_at ?? null;
+    return { scope, granted: Boolean(at), grantedAt: at };
+  }
+
   async getProfileHistory(memberId, options = {}) {
     await this.requireMember(memberId);
     return this.memberRepo.getProfileHistory(memberId, options);

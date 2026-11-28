@@ -17,7 +17,7 @@ export class ClinicalRecordRepository {
               p.units_system AS "unitsSystem", p.privacy_level AS "privacyLevel",
               p.emergency_contact AS "emergencyContact", p.preferences, p.lifestyle, p.goals,
               p.created_at AS "createdAt", p.updated_at AS "updatedAt",
-              m.full_name AS "fullName", m.dob, m.gender, m.phone_e164 AS "phone"
+              m.full_name AS "fullName", m.dob, m.gender, m.email
          FROM patients p
          JOIN members m ON m.id = p.id
         WHERE p.id = $1`,
@@ -160,46 +160,35 @@ export class ClinicalRecordRepository {
         );
       }
 
-      if (scope === 'global' || scope === 'all') {
-        const scopes = ['data_access', 'ai_processing', 'document_upload', 'wearable_sync'];
-        const results = [];
-        for (const s of scopes) {
-          const r = await client.query(
-            `INSERT INTO member_consents (member_id, scope, granted, granted_at, revoked_at)
-             VALUES ($1, $2, $3, CASE WHEN $3 THEN now() ELSE NULL END, CASE WHEN NOT $3 THEN now() ELSE NULL END)
-             ON CONFLICT (member_id, scope) DO UPDATE SET
-               granted = EXCLUDED.granted,
-               granted_at = CASE WHEN EXCLUDED.granted THEN now() ELSE member_consents.granted_at END,
-               revoked_at = CASE WHEN NOT EXCLUDED.granted THEN now() ELSE NULL END
-             RETURNING id, member_id AS "memberId", scope, granted,
-                       granted_at AS "grantedAt", revoked_at AS "revokedAt"`,
-            [memberId, s, Boolean(granted)]
-          );
-          results.push(r.rows[0]);
-        }
-        globalCache.invalidatePrefix(`patient:${memberId}`);
-        return {
-          memberId,
-          scope: 'global',
-          granted: Boolean(granted),
-          scopes: results,
-          grantedAt: new Date().toISOString(),
-        };
-      }
+      const isGlobal = scope === 'global' || scope === 'all';
+      const scopes = isGlobal
+        ? ['data_access', 'ai_processing', 'document_upload', 'wearable_sync']
+        : [scope];
 
-      const res = await client.query(
+      const { rows } = await client.query(
         `INSERT INTO member_consents (member_id, scope, granted, granted_at, revoked_at)
-         VALUES ($1, $2, $3, CASE WHEN $3 THEN now() ELSE NULL END, CASE WHEN NOT $3 THEN now() ELSE NULL END)
+         SELECT $1, s, $3::boolean,
+                CASE WHEN $3::boolean THEN now() END,
+                CASE WHEN NOT $3::boolean THEN now() END
+           FROM unnest($2::text[]) AS s
          ON CONFLICT (member_id, scope) DO UPDATE SET
-           granted = EXCLUDED.granted,
+           granted    = EXCLUDED.granted,
            granted_at = CASE WHEN EXCLUDED.granted THEN now() ELSE member_consents.granted_at END,
            revoked_at = CASE WHEN NOT EXCLUDED.granted THEN now() ELSE NULL END
          RETURNING id, member_id AS "memberId", scope, granted,
                    granted_at AS "grantedAt", revoked_at AS "revokedAt"`,
-        [memberId, scope, Boolean(granted)]
+        [memberId, scopes, Boolean(granted)]
       );
       globalCache.invalidatePrefix(`patient:${memberId}`);
-      return res.rows[0];
+
+      if (!isGlobal) return rows[0];
+      return {
+        memberId,
+        scope: 'global',
+        granted: Boolean(granted),
+        scopes: rows,
+        grantedAt: new Date().toISOString(),
+      };
     });
   }
 

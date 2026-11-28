@@ -63,6 +63,9 @@ export class ChatService {
     encounterId = null,
     message,
     intent = null,
+    answers = null,
+    field = null,
+    answerValue = null,
     onProgress = null,
   }) {
     const startTime = Date.now();
@@ -145,9 +148,26 @@ export class ChatService {
 
     let updatedSymptomState = currentSymptomState;
 
+    if (answers && typeof answers === 'object') {
+      for (const [k, v] of Object.entries(answers)) {
+        if (v !== null && v !== undefined && v !== '') {
+          updatedSymptomState[k] = v;
+        }
+      }
+      await this.encounterRepo.upsertSymptomState(encounterId, patientId, updatedSymptomState).catch(() => {});
+    }
+
+    if (field && answerValue !== null && answerValue !== undefined) {
+      updatedSymptomState = {
+        ...updatedSymptomState,
+        [field]: answerValue,
+      };
+      await this.encounterRepo.upsertSymptomState(encounterId, patientId, updatedSymptomState).catch(() => {});
+    }
+
     if (isSymptomIntent) {
       updatedSymptomState = await this.#extractAndMergeSymptoms(
-        encounterId, patientId, message, currentSymptomState
+        encounterId, patientId, message, updatedSymptomState
       );
     }
 
@@ -311,6 +331,19 @@ Do not wait. This is not a diagnosis, but your symptoms require professional cli
       finalContent = 'I\'m sorry, I wasn\'t able to generate an appropriate response for that. Please consult your healthcare provider for specific medical guidance.';
     }
 
+    // ── Step 12.5: Parse structured response & interactive follow-up ──────────
+    const { messageText, interactiveQuestion, interactiveQuestions, isComplete: parsedComplete } = this.#parseLlmResponseAndFollowUp(
+      finalContent,
+      {
+        nextField,
+        isSymptomIntent,
+        assessmentComplete,
+        symptomState: updatedSymptomState,
+      }
+    );
+    finalContent = messageText;
+    const isAssessmentDone = Boolean(parsedComplete || assessmentComplete);
+
     // ── Step 13: Persist assistant message + model run ─────────────────────────
     const [, assistantMsg] = await Promise.all([
       this.encounterRepo.logModelRun(encounterId, patientId, {
@@ -329,13 +362,16 @@ Do not wait. This is not a diagnosis, but your symptoms require professional cli
           model: llmResult.modelName,
           safetyStatus: validationResult.status,
           nextField: nextField || null,
-          assessmentComplete,
+          assessmentComplete: isAssessmentDone,
+          interactiveQuestion: interactiveQuestion || null,
+          interactiveQuestions: interactiveQuestions || [],
+          isComplete: isAssessmentDone,
         },
       }),
     ]);
 
     // ── Step 14: Auto-summarise if assessment just completed ───────────────────
-    if (assessmentComplete && !currentSymptomState?.riskAssessed) {
+    if (isAssessmentDone && !currentSymptomState?.riskAssessed) {
       this.#summariseAndPersistEncounter(encounterId, patientId, refreshedEncounter?.messages || [])
         .catch((err) => logger.warn('ChatService: background summarisation failed', { error: err.message }));
     }
@@ -350,7 +386,10 @@ Do not wait. This is not a diagnosis, but your symptoms require professional cli
       latencyMs: Date.now() - startTime,
       symptomState: updatedSymptomState,
       nextField,
-      assessmentComplete,
+      assessmentComplete: isAssessmentDone,
+      interactiveQuestion: interactiveQuestion || null,
+      interactiveQuestions: interactiveQuestions || [],
+      isComplete: isAssessmentDone,
     });
   }
 
@@ -707,28 +746,231 @@ CORE BEHAVIOURAL RULES (follow always):
 ${isSymptomIntent && !assessmentComplete 
   ? `--- ACTIVE DIAGNOSTIC MODE ---
 You are currently investigating a symptom. You must act like an expert diagnostician.
-BEFORE asking your next question, you MUST generate a hidden thought block detailing your Differential Diagnosis (DDx).
-Format your response EXACTLY like this:
-
-<thought_process>
-1. Top 3 possible conditions based on current data: [List them]
-2. What critical piece of information is missing to prove/disprove condition #1?
-3. Formulate the single most distinguishing question to get that information.
-</thought_process>
-
-[Your empathetic, human-facing question here. Ask ONLY ONE question.]`
+Ask the single most distinguishing question for "${nextField || 'the symptom'}".
+Respond in structured JSON format with this schema:
+{
+  "message": "[Empathetic, clear clinical message and question context. Never show raw thoughts or internal reasoning.]",
+  "followUp": {
+    "type": "single_choice" | "multi_choice" | "yes_no" | "scale" | "text" | "number" | "date",
+    "field": "${nextField || 'symptom'}",
+    "question": "[Concise question to the patient]",
+    "options": ["Option 1", "Option 2"]
+  },
+  "isComplete": false
+}`
   : `--- ASSESSMENT COMPLETE: FINAL CLINICAL RESPONSE ---
 You have gathered enough information. You must deliver your final assessment using the "Clinical Triad" format.
-Format your response exactly like this:
+Respond in structured JSON format with this schema:
+{
+  "message": "[Your complete Clinical Triad response with **1. The Synthesis**, **2. Clinical Assessment & Confidence**, and **3. Evidence-Based Plan & Medication Suggestion**. Remind them to consult a doctor.]",
+  "followUp": null,
+  "isComplete": true
+}`}
+════════════════════════════════════════════════════════════════════════════════`;
+  }
 
-**1. The Synthesis**
-[Briefly summarize what you heard: e.g., "Based on our chat, you have 8/10 burning foot pain at night, and your HbA1c is currently elevated at 8.4%."]
+  // ── Helper: Parse LLM Response and Construct Dynamic Question ────────────
+  #parseLlmResponseAndFollowUp(content = '', { nextField, isSymptomIntent, assessmentComplete, symptomState = {} } = {}) {
+    let cleaned = String(content || '')
+      .replace(/<thought_process>[\s\S]*?<\/thought_process>/gi, '')
+      .replace(/<think>[\s\S]*?<\/think>/gi, '')
+      .trim();
 
-**2. Clinical Assessment & Confidence**
-[State the most likely condition and your confidence score: e.g., "This presentation is highly consistent (90% confidence) with Diabetic Peripheral Neuropathy."]
+    let parsedJson = null;
+    const jsonMatch = cleaned.match(/```(?:json)?\s*([\s\S]*?)\s*```/);
+    const candidate = jsonMatch ? jsonMatch[1].trim() : (cleaned.startsWith('{') && cleaned.endsWith('}') ? cleaned : null);
+    if (candidate) {
+      try {
+        parsedJson = JSON.parse(candidate);
+      } catch {}
+    }
 
-**3. Evidence-Based Plan & Medication Suggestion**
-[Cite the retrieved guidelines. Suggest potential medication adjustments or new therapeutic options (e.g. "Guidelines suggest starting Duloxetine..."). You MUST explicitly state that this is a suggestion for them to discuss with their prescribing doctor, and NOT a direct prescription. Remind them to consult a healthcare professional.]`}`;
+    let messageText = cleaned;
+    let interactiveQuestion = null;
+    let isComplete = assessmentComplete;
+
+    if (parsedJson && typeof parsedJson === 'object') {
+      messageText = parsedJson.message || parsedJson.text || cleaned;
+      if (parsedJson.followUp && typeof parsedJson.followUp === 'object' && parsedJson.followUp.question) {
+        interactiveQuestion = {
+          id: parsedJson.followUp.id || `q-${parsedJson.followUp.field || nextField || Date.now()}`,
+          type: parsedJson.followUp.type || 'single_choice',
+          field: parsedJson.followUp.field || nextField,
+          question: parsedJson.followUp.question,
+          options: Array.isArray(parsedJson.followUp.options) ? parsedJson.followUp.options : [],
+          scale: parsedJson.followUp.scale || null,
+          placeholder: parsedJson.followUp.placeholder || '',
+        };
+      }
+      if (parsedJson.isComplete !== undefined) {
+        isComplete = Boolean(parsedJson.isComplete);
+      }
+    }
+
+    // Strip any residual json block from messageText if raw JSON was printed as text
+    if (messageText.includes('```json') || (messageText.startsWith('{') && messageText.endsWith('}'))) {
+      messageText = messageText.replace(/```(?:json)?[\s\S]*?```/gi, '').trim() || cleaned;
+    }
+
+    // If assessment is not complete and no interactiveQuestion was parsed, dynamically build one for nextField
+    let interactiveQuestions = [];
+    if (!isComplete && isSymptomIntent) {
+      interactiveQuestions = this.#buildSymptomQuestionsBatch(symptomState);
+      if (!interactiveQuestion && interactiveQuestions.length > 0) {
+        interactiveQuestion = interactiveQuestions[0];
+      }
+    } else if (isComplete) {
+      interactiveQuestion = null;
+      interactiveQuestions = [];
+    }
+
+    return {
+      messageText: messageText || 'Could you please describe how you are feeling?',
+      interactiveQuestion,
+      interactiveQuestions,
+      isComplete: Boolean(isComplete),
+    };
+  }
+
+  // ── Helper: Build All Diagnostic Questions At Once (Elder-Friendly) ───────
+  #buildSymptomQuestionsBatch(symptomState = {}) {
+    const symptom = symptomState?.primarySymptom || 'your symptom';
+    return [
+      {
+        id: `q-severity-${Date.now()}`,
+        type: 'scale',
+        field: 'severity',
+        step: 1,
+        title: 'Step 1: How bad is the discomfort right now?',
+        question: `Rate your ${symptom} from 1 (Mild) to 10 (Severe / Unbearable):`,
+        scale: { min: 1, max: 10, minLabel: '1 (Mild)', maxLabel: '10 (Severe)' },
+        options: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+      },
+      {
+        id: `q-onset-${Date.now()}`,
+        type: 'single_choice',
+        field: 'onset',
+        step: 2,
+        title: 'Step 2: How did it start?',
+        question: `Did the ${symptom} start suddenly or gradually?`,
+        options: ['Suddenly (within minutes)', 'Gradually (over hours or days)'],
+      },
+      {
+        id: `q-character-${Date.now()}`,
+        type: 'single_choice',
+        field: 'character',
+        step: 3,
+        title: 'Step 3: What does it feel like?',
+        question: 'Choose the best description for the feeling:',
+        options: ['Dull ache / Heavy', 'Sharp / Stabbing', 'Burning / Hot', 'Throbbing / Pounding', 'Tightness / Pressure'],
+      },
+      {
+        id: `q-duration-${Date.now()}`,
+        type: 'single_choice',
+        field: 'duration',
+        step: 4,
+        title: 'Step 4: How long have you felt this way?',
+        question: 'Select how long it has lasted:',
+        options: ['Started today (few hours)', '1 to 2 days', 'About a week', 'More than a week'],
+      },
+      {
+        id: `q-associated-${Date.now()}`,
+        type: 'multi_choice',
+        field: 'associatedSymptoms',
+        step: 5,
+        title: 'Step 5: Any other symptoms with it?',
+        question: 'Check any that apply (or choose None):',
+        options: ['Fever / Chills', 'Nausea / Sick stomach', 'Dizziness / Lightheaded', 'Shortness of breath', 'None of these'],
+      },
+    ];
+  }
+
+  // ── Helper: Build Fallback Dynamic Interactive Component ──────────────────
+  #buildInteractiveQuestionForField(field, symptomState = {}) {
+    const symptom = symptomState?.primarySymptom || 'your symptom';
+    switch (field) {
+      case 'severity':
+        return {
+          id: `q-severity-${Date.now()}`,
+          type: 'scale',
+          field: 'severity',
+          question: `On a scale of 1 to 10, how severe is ${symptom} right now?`,
+          scale: { min: 1, max: 10, minLabel: '1 (Mild)', maxLabel: '10 (Severe / Unbearable)' },
+          options: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+        };
+      case 'onset':
+        return {
+          id: `q-onset-${Date.now()}`,
+          type: 'single_choice',
+          field: 'onset',
+          question: `Did ${symptom} start suddenly or develop gradually?`,
+          options: ['Suddenly (within minutes)', 'Gradually (over hours or days)'],
+        };
+      case 'duration':
+        return {
+          id: `q-duration-${Date.now()}`,
+          type: 'single_choice',
+          field: 'duration',
+          question: `How long have you had ${symptom}?`,
+          options: ['Less than 2 hours', 'A few hours (today)', '1 to 2 days', '3 to 7 days', 'More than a week'],
+        };
+      case 'character':
+        return {
+          id: `q-character-${Date.now()}`,
+          type: 'single_choice',
+          field: 'character',
+          question: 'How would you describe the feeling or sensation?',
+          options: ['Sharp / Stabbing', 'Dull ache / Throbbing', 'Burning / Tingling', 'Tightness / Pressure', 'Cramping / Spasm'],
+        };
+      case 'radiation':
+        return {
+          id: `q-radiation-${Date.now()}`,
+          type: 'yes_no',
+          field: 'radiation',
+          question: 'Does the discomfort spread or radiate to any other part of your body?',
+          options: ['Yes', 'No'],
+        };
+      case 'associatedSymptoms':
+        return {
+          id: `q-associated-${Date.now()}`,
+          type: 'multi_choice',
+          field: 'associatedSymptoms',
+          question: 'Are you experiencing any other symptoms alongside this?',
+          options: ['Fever or chills', 'Nausea or vomiting', 'Shortness of breath', 'Dizziness or lightheadedness', 'Sweating or clamminess', 'None of these'],
+        };
+      case 'aggravatingFactors':
+        return {
+          id: `q-aggravating-${Date.now()}`,
+          type: 'multi_choice',
+          field: 'aggravatingFactors',
+          question: 'Does anything make it feel worse?',
+          options: ['Physical movement / walking', 'Deep breathing / coughing', 'Eating or drinking', 'Lying flat / bending', 'Stress', 'Nothing specific'],
+        };
+      case 'relievingFactors':
+        return {
+          id: `q-relieving-${Date.now()}`,
+          type: 'multi_choice',
+          field: 'relievingFactors',
+          question: 'Does anything make it feel better or provide relief?',
+          options: ['Resting / sitting still', 'Pain medication / antacids', 'Certain posture / position', 'Warm compress or cold pack', 'Nothing helps'],
+        };
+      case 'location':
+        return {
+          id: `q-location-${Date.now()}`,
+          type: 'text',
+          field: 'location',
+          question: 'Where exactly in your body do you feel this?',
+          placeholder: 'e.g. Left chest, lower right abdomen, right temple...',
+        };
+      default:
+        return {
+          id: `q-${field}-${Date.now()}`,
+          type: 'text',
+          field,
+          question: `Could you tell me more about ${field}?`,
+          placeholder: 'Type your answer here...',
+        };
+    }
   }
 }
 

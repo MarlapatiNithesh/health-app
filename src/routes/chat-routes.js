@@ -47,5 +47,19 @@ export function createChatRouter({
     orchestratorController.validateDrug
   );
 
+  router.post(
+    '/chat/feedback',
+    auth,
+    tagLogger('TAG: CLINICAL_TRIAGE_AI'),
+    orchestratorController.submitFeedback
+  );
+
+  router.post(
+    '/chat/summarize',
+    auth,
+    tagLogger('TAG: CLINICAL_TRIAGE_AI'),
+    orchestratorController.summarizeSession
+  );
+
   return router;
 }

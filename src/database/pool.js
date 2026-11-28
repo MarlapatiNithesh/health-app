@@ -7,7 +7,14 @@ export function createDatabasePool(databaseUrl) {
     throw new Error('DATABASE_URL is required for PostgreSQL connection pool');
   }
 
-  const pool = new Pool({ connectionString: databaseUrl });
+  const pool = new Pool({
+    connectionString: databaseUrl,
+    max: Number(process.env.PG_POOL_MAX || 40),
+    idleTimeoutMillis: Number(process.env.PG_IDLE_TIMEOUT_MS || 30_000),
+    connectionTimeoutMillis: Number(process.env.PG_CONNECT_TIMEOUT_MS || 5_000),
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 10_000,
+  });
 
   pool.on('error', (error) => {
     console.error('[postgres-pool] Idle client error:', error.message);

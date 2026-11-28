@@ -1,0 +1,76 @@
+import { logger } from '../logger.js';
+
+export const ALERT_COOLDOWN_MS = 6 * 3_600_000;
+const BATCH = 200;
+
+/**
+ * Background sweep: for every member with guardians, alerts them by email when a trigger is breached.
+ * Missed medication is left to the dose-escalation worker so a guardian is not told twice.
+ * Each member+trigger is claimed atomically, so two server instances never send the same alert.
+ */
+export class GuardianAlertService {
+  constructor({ alarmRepo, guardianService, emailService, now = () => new Date() }) {
+    this.repo = alarmRepo;
+    this.guardians = guardianService;
+    this.email = emailService;
+    this.now = now;
+  }
+
+  async sweep() {
+    const stats = { reminders: 0, caregiverAlerts: 0, failures: 0, members: 0 };
+    let after = null;
+    for (;;) {
+      const ids = await this.repo.listMemberIdsWithGuardians(BATCH, after);
+      if (ids.length === 0) break;
+      for (const memberId of ids) {
+        stats.members += 1;
+        try {
+          stats.caregiverAlerts += await this.#checkMember(memberId);
+        } catch (err) {
+          stats.failures += 1;
+          logger.error('[GuardianAlerts] member check failed', { memberId, err: err.message });
+        }
+      }
+      after = ids.at(-1);
+      if (ids.length < BATCH) break;
+    }
+    return stats;
+  }
+
+  async #checkMember(memberId) {
+    const status = await this.guardians.getStatus(memberId);
+    const breaches = status.breached.filter((b) => b.key !== 'missed_medication');
+    if (breaches.length === 0) return 0;
+
+    const [guardians, member] = await Promise.all([this.repo.listGuardians(memberId), this.repo.pool.query('SELECT full_name FROM members WHERE id = $1', [memberId])]);
+    const patientName = member.rows[0]?.full_name ?? 'A FitSure member';
+    const reachable = guardians.filter((g) => g.email && g.alertChannels.includes('email'));
+    if (reachable.length === 0) return 0; // nobody to tell yet: do not use up the cool-down
+    let sent = 0;
+
+    for (const breach of breaches) {
+      const claim = await this.repo.claimGuardianAlert(memberId, breach.key, breach.detail, this.now(), ALERT_COOLDOWN_MS);
+      if (!claim) continue;
+      const outcomes = [];
+      for (const guardian of reachable) {
+        try {
+          const result = await this.email.sendEmergencyAlert(guardian.email, {
+            recipientName: guardian.name, patientName, symptom: `Safety alert: ${breach.title}`, mapsUrl: null,
+            vitalsSummary: breach.detail, medicalSummary: '', occurredAt: 'Just now',
+          });
+          outcomes.push({ guardianId: guardian.id, channel: 'email', status: result?.delivered ? 'sent' : 'not_configured' });
+        } catch (err) {
+          outcomes.push({ guardianId: guardian.id, channel: 'email', status: 'failed' });
+          logger.error('[GuardianAlerts] email failed', { memberId, err: err.message });
+        }
+      }
+      if (outcomes.length > 0 && outcomes.every((o) => o.status === 'failed')) {
+        await this.repo.releaseGuardianAlert(claim); // nothing got through: allow a retry on the next sweep
+      } else {
+        await this.repo.recordGuardianAlertRecipients(claim, outcomes);
+        sent += outcomes.filter((o) => o.status === 'sent').length;
+      }
+    }
+    return sent;
+  }
+}

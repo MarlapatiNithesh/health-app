@@ -110,8 +110,11 @@ export class TimeseriesRepository {
       const sql = `
         INSERT INTO timeseries
           (member_id, provider, device_key, source_record_id, metric_type,
-           aggregation, recorded_at, ended_at, value, unit, quality_flag, metadata)
-        SELECT * FROM unnest(
+           aggregation, recorded_at, ended_at, local_date, value, unit, quality_flag, metadata)
+        SELECT member_id, provider, device_key, source_record_id, metric_type,
+               aggregation, recorded_at, ended_at, (recorded_at::date) AS local_date,
+               value, unit, quality_flag, metadata
+        FROM unnest(
           $1::uuid[],
           $2::text[],
           $3::text[],
@@ -124,10 +127,12 @@ export class TimeseriesRepository {
           $10::text[],
           $11::text[],
           $12::jsonb[]
-        )
+        ) AS t(member_id, provider, device_key, source_record_id, metric_type,
+               aggregation, recorded_at, ended_at, value, unit, quality_flag, metadata)
         ON CONFLICT (member_id, provider, device_key, metric_type, aggregation, recorded_at)
         DO UPDATE SET
           ended_at     = EXCLUDED.ended_at,
+          local_date   = COALESCE(EXCLUDED.local_date, timeseries.local_date),
           value        = EXCLUDED.value,
           unit         = EXCLUDED.unit,
           quality_flag = EXCLUDED.quality_flag,
@@ -190,5 +195,31 @@ export class TimeseriesRepository {
       [memberId, from ?? null, to ?? null],
     );
     return result.rows;
+  }
+
+  async getMetricPresence(memberId, metricTypes, sinceDate, client = this.pool) {
+    const { rows } = await client.query(
+      `SELECT DISTINCT metric_type AS metric
+         FROM timeseries
+        WHERE member_id = $1 AND local_date >= $2::date AND metric_type = ANY($3::text[])`,
+      [memberId, sinceDate, metricTypes],
+    );
+    return new Set(rows.map((row) => row.metric));
+  }
+
+  // Sum of each metric's values for a given local day (for the Today dashboard).
+  async getDailyTotals(memberId, date, metricTypes = [], client = this.pool) {
+    const { rows } = await client.query(
+      `SELECT metric_type AS metric, SUM(value) AS total
+         FROM timeseries
+        WHERE member_id = $1
+          AND local_date = $2
+          AND metric_type = ANY($3::text[])
+        GROUP BY metric_type`,
+      [memberId, date, metricTypes],
+    );
+    const out = {};
+    for (const r of rows) out[r.metric] = Number(r.total) || 0;
+    return out;
   }
 }

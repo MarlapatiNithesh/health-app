@@ -3,19 +3,19 @@ services:
     image: postgres:16
     restart: unless-stopped
     environment:
-      POSTGRES_DB: wellness_db
-      POSTGRES_USER: wellness_app
-      POSTGRES_PASSWORD: wellness_app
+      POSTGRES_DB: fitsure_db
+      POSTGRES_USER: fitsure_user
+      POSTGRES_PASSWORD: fitsure_pass
     ports:
-      - "5431:5432"
+      - "5432:5432"
     volumes:
-      - wellness-postgres:/var/lib/postgresql/data
+      - fitsure-postgres:/var/lib/postgresql/data
     healthcheck:
-      test: [ "CMD-SHELL", "pg_isready -U wellness_app -d wellness_db" ]
+      test: [ "CMD-SHELL", "pg_isready -U fitsure_user -d fitsure_db" ]
       interval: 5s
       timeout: 5s
       retries: 10
       start_period: 10s
 
 volumes:
-  wellness-postgres:
+  fitsure-postgres:

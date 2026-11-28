@@ -1,4 +1,4 @@
-# Wellness & MediBot Health Platform
+# FitSure Health Platform
 
 A comprehensive health, wearable, and clinical AI platform consisting of:
 - **Backend API**: Node.js (v20+) + Express + PostgreSQL with Swagger docs and clinical MediBot AI engine.
@@ -46,7 +46,7 @@ cp .env.example .env
 Verify your `.env` contains the default local database URL:
 ```env
 PORT=4000
-DATABASE_URL=postgres://wellness_app:wellness_app@127.0.0.1:5433/wellness_db
+DATABASE_URL=postgres://fitsure_user:fitsure_pass@127.0.0.1:5432/fitsure_db
 JWT_SECRET=c2VjdXJlLXdlbGxuZXNzLWFwcC1qd3Qtc2VjcmV0LWtleS0yMDI2
 ALLOW_DEV_OTP=true
 DEV_OTP_CODE=123456
@@ -57,7 +57,7 @@ Start the PostgreSQL container defined in `docker-compose.yml`:
 ```bash
 docker compose up -d
 ```
-> **Note**: This spins up PostgreSQL on port `5433` (mapped to `5432` internally) with credentials `wellness_app / wellness_app` and database `wellness_db`.
+> **Note**: This spins up PostgreSQL on port `5432` with credentials `fitsure_user / fitsure_pass` and database `fitsure_db`.
 
 ### 3. Run Database Migrations
 Create all the necessary tables and clinical schemas:
