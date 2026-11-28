@@ -1,3 +1,4 @@
+import { tierFor } from '../domain/wellness-score.js';
 const HISTORY_SELECT = `
   id, kind, title, detail, relation, occurred_on::text AS "occurredOn", occurred_year AS "occurredYear"
 `;
@@ -91,11 +92,12 @@ export class IdentityRepository {
     const { rows } = await client.query(
       `SELECT m.full_name AS "fullName", m.dob::text AS dob, m.gender, m.blood_group AS "bloodGroup",
               m.height_cm::float8 AS "heightCm", m.weight_kg::float8 AS "weightKg", m.email, m.created_at AS "enrolledAt",
-              m.insurance_tier AS "tier", p.mrn
+              m.wellness_score::float8 AS "wellnessScore", p.mrn
          FROM members m LEFT JOIN patients p ON p.id = m.id WHERE m.id = $1`,
       [memberId],
     );
-    return rows[0] ?? null;
+    const { wellnessScore, ...core } = rows[0] ?? {};
+    return rows[0] ? { ...core, tier: tierFor(wellnessScore ?? 50) } : null;
   }
 
   async getConsentInfo(memberId) {

@@ -1028,7 +1028,7 @@ export class WearableRepository {
     );
     if (result.rows.length === 0) {
       const mem = await client.query(
-        `SELECT wellness_score AS score, insurance_tier AS qualifier, wellness_updated_at AS "calculatedAt"
+        `SELECT wellness_score AS score, wellness_updated_at AS "calculatedAt"
          FROM members WHERE id = $1`,
         [memberId],
       );

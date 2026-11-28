@@ -130,7 +130,7 @@ export class AuthRepository {
   async markEmailVerified(memberId, client = this.pool) {
     const { rows } = await client.query(
       `UPDATE members
-       SET email_verified = true, email_verified_at = now(), updated_at = now()
+       SET email_verified = true, updated_at = now()
        WHERE id = $1
        RETURNING id, email_verified AS "emailVerified"`,
       [memberId],
@@ -178,7 +178,7 @@ export class AuthRepository {
     if (type === 'email_verification') {
       const { rows } = await client.query(
         `UPDATE members
-            SET verification_token = NULL, email_verified = true, email_verified_at = now(), updated_at = now()
+            SET verification_token = NULL, email_verified = true, updated_at = now()
           WHERE verification_token = $1
         RETURNING id AS "memberId"`,
         [tokenHash],

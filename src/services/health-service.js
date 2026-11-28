@@ -18,9 +18,9 @@ export class HealthService {
   }
 
   async triggerDebouncedWellness(memberId) {
-    if (!this.wellnessService || !this.memberRepo?.updateWellnessScoreAndTier) return;
-    const { score, tier } = await this.wellnessService.calculateWellnessMetrics(memberId);
-    await this.memberRepo.updateWellnessScoreAndTier(memberId, score, tier);
+    if (!this.wellnessService || !this.memberRepo?.updateWellnessScore) return;
+    const { score } = await this.wellnessService.calculateWellnessMetrics(memberId);
+    await this.memberRepo.updateWellnessScore(memberId, score);
   }
 
   async ingestWebhookData(memberId, provider, rawSamples, idempotencyHeader) {

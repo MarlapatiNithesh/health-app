@@ -1,5 +1,8 @@
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
 
+/** Membership tier shown in the app, derived from the 0-100 wellness score. */
+export const tierFor = (score) => (score >= 85 ? 'platinum' : score >= 70 ? 'gold' : score >= 50 ? 'silver' : 'bronze');
+
 function activityPoints({ steps, activeCalories, workoutMins }) {
   if (!(steps > 0 || activeCalories > 0 || workoutMins > 0)) return null;
   const stepPoints = Math.min(30, Math.round((steps / 10000) * 30));
@@ -61,7 +64,7 @@ export function scoreWellness({ steps, activeCalories, workoutMins, sleepMinutes
   return {
     score,
     overallScore: score,
-    tier: score >= 85 ? 'platinum' : score >= 70 ? 'gold' : score >= 50 ? 'silver' : 'bronze',
+    tier: tierFor(score),
     categoryScores: {
       activity: possible > 0 ? Math.round(((activity ?? 0) / 35) * 100) : 50,
       sleep: sleepMinutes > 0 ? Math.round(((sleep ?? 0) / 30) * 100) : 75,

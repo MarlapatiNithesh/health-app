@@ -1,4 +1,5 @@
 import { withTransaction } from '../database/pool.js';
+import { tierFor } from '../domain/wellness-score.js';
 
 const MEMBER_SELECT = `
   id,
@@ -13,7 +14,6 @@ const MEMBER_SELECT = `
   height_cm              AS "heightCm",
   weight_kg              AS "weightKg",
   wellness_score         AS "wellnessScore",
-  insurance_tier         AS "insuranceTier",
   ow_user_id             AS "owUserId",
   timezone,
   health_consent_at      AS "healthConsentAt",
@@ -35,7 +35,7 @@ export class MemberRepository {
   #formatMember(row) {
     if (!row) return null;
     const wellnessScore = Number(row.wellnessScore ?? 50);
-    const insuranceTier = row.insuranceTier ?? 'bronze';
+    const insuranceTier = tierFor(wellnessScore);
     return {
       id: row.id,
       email: row.email ?? null,
@@ -140,7 +140,7 @@ export class MemberRepository {
           WHERE id = $1
           RETURNING full_name AS "fullName", avatar_url AS "avatarUrl", dob, gender,
                     height_cm AS "heightCm", weight_kg AS "weightKg", timezone,
-                    insurance_tier AS "insuranceTier", wellness_score AS "wellnessScore"`,
+                    wellness_score AS "wellnessScore"`,
         [
           memberId,
           profileData.fullName ?? null,
@@ -233,25 +233,15 @@ export class MemberRepository {
     return rows[0] ?? null;
   }
 
-  async updateWellnessScoreAndTier(memberId, score, tier = null, client = this.pool) {
+  async updateWellnessScore(memberId, score, client = this.pool) {
     const { rows } = await client.query(
       `UPDATE members
-          SET wellness_score      = $2,
-              insurance_tier      = COALESCE($3, insurance_tier),
-              wellness_updated_at = now(),
-              updated_at          = now()
+          SET wellness_score = $2, wellness_updated_at = now(), updated_at = now()
         WHERE id = $1
-        RETURNING id,
-                  wellness_score      AS "wellnessScore",
-                  insurance_tier      AS "insuranceTier",
-                  wellness_updated_at AS "wellnessUpdatedAt"`,
-      [memberId, score, tier],
+        RETURNING id, wellness_score AS "wellnessScore", wellness_updated_at AS "wellnessUpdatedAt"`,
+      [memberId, score],
     );
     return rows[0] ?? null;
-  }
-
-  updateWellnessScore(memberId, score, tier, client = this.pool) {
-    return this.updateWellnessScoreAndTier(memberId, score, tier, client);
   }
 
   async getOwUserId(memberId, client = this.pool) {
@@ -288,13 +278,13 @@ export class MemberRepository {
     return rows[0] ?? { id: memberId, version, granted: Boolean(granted) };
   }
 
-  async deleteMember(memberId, reason = null, client = this.pool) {
+  async deleteMember(memberId, client = this.pool) {
     const { rows } = await client.query(
       `UPDATE members
-          SET status = 'deleted', deletion_reason = $2, deletion_at = now(), updated_at = now()
+          SET status = 'deleted', deletion_at = now(), updated_at = now()
         WHERE id = $1
         RETURNING id, status, deletion_at AS "deletionAt"`,
-      [memberId, reason],
+      [memberId],
     );
     return rows[0] ?? null;
   }
