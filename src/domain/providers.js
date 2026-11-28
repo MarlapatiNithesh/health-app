@@ -87,11 +87,6 @@ export function isManualProvider(provider) {
   return cfg?.type === 'manual';
 }
 
-export function isPhoneSdkProvider(provider) {
-  const cfg = getProviderConfig(provider);
-  return cfg?.type === 'phone_sdk';
-}
-
 export function listSupportedProviders() {
   return Object.entries(PROVIDER_CAPABILITIES).map(([key, val]) => ({
     provider: key,

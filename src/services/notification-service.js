@@ -1395,31 +1395,4 @@ export class NotificationService {
   }
 }
 
-// ─────────────────────────────────────────────────────────────
-// Compatibility Aliases (Seamlessly export all singletons/classes)
-// ─────────────────────────────────────────────────────────────
-
-export class NotificationRulesService {
-  constructor({ notificationRepo }) {
-    this.service = new NotificationService({ notificationRepo });
-  }
-  evaluate(notification) {
-    return this.service.evaluate(notification);
-  }
-}
-
-export class NotificationPushService {
-  constructor({ notificationRepo, fcmClient = null, apnsClient = null, queue = null }) {
-    this.service = new NotificationService({ notificationRepo, fcmClient, apnsClient, queue });
-  }
-  enqueue(notificationId) {
-    return this.service.enqueue(notificationId);
-  }
-  sendById(notificationId) {
-    return this.service.sendById(notificationId);
-  }
-}
-
-export class NotificationDispatchService extends NotificationService {}
-
 export default NotificationService;

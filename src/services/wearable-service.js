@@ -11,25 +11,6 @@ import {
 } from '../domain/providers.js';
 import { METRIC_DEFINITIONS } from '../domain/metrics.js';
 
-export const WEARABLE_BRANDS = Object.keys(PROVIDER_CAPABILITIES);
-
-export const WEARABLE_METRICS = [
-  'steps',
-  'heart_rate',
-  'hrv',
-  'spo2',
-  'sleep',
-  'stress',
-  'temperature',
-  'workout',
-  'weight',
-  'respiratory_rate',
-  'blood_glucose',
-  'calories',
-];
-
-export const OPEN_WEARABLES_DATA_TYPES = ['timeseries', 'workout', 'sleep', 'womens_health', 'health_scores'];
-
 function validateRedirectUrl(url) {
   if (!url) return null;
   try {

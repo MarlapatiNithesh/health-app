@@ -296,13 +296,4 @@ export function validateHealthSample(sample = {}, index = 0) {
   };
 }
 
-export function validateIdempotencyKey(value) {
-  if (value === undefined) return null;
-  if (typeof value !== 'string' || !UUID_PATTERN.test(value)) {
-    validationError('Idempotency-Key must be a UUID',
-      [{ field: 'Idempotency-Key', message: 'Use a UUID v4 or omit the header.' }]);
-  }
-  return value;
-}
-
 export { HEALTH_METRICS, PHONE_PROVIDERS, ALL_PROVIDERS, FUTURE_TOLERANCE_MS };

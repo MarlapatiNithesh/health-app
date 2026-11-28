@@ -16,7 +16,6 @@ import { createMemberRouter } from './routes/member-routes.js';
 import { createWearableRouter } from './routes/wearable-routes.js';
 import { createWebhookRouter } from './routes/webhook-routes.js';
 import { OpenWearablesClient } from './integrations/open-wearables-client.js';
-import { globalGeminiClient } from './integrations/gemini-client.js';
 import { ApplicationError } from './errors/application-error.js';
 import { requestContext } from './middleware/request-context.js';
 import { logger } from './logger.js';
@@ -39,7 +38,6 @@ import { NutritionController, SetupController, AlarmController, GuardianControll
 import { createNutritionRouter, createSetupRouter, createAlarmRouter, createGuardianRouter } from './routes/wellbeing-routes.js';
 import { createMedicationsRouter } from './routes/medications-routes.js';
 import { createWellnessRouter } from './routes/wellness-routes.js';
-import { createApiDomainRouter } from './routes/api-domain-routes.js';
 import { WellnessService } from './services/wellness-service.js';
 import { WellnessRepository } from './repositories/wellness-repository.js';
 import { WellnessController } from './controllers/wellness-controller.js';
@@ -446,17 +444,6 @@ export function createApp(config = loadConfig()) {
   app.use('/v1/medibot', medibotRouter);
   app.use('/v1', medibotRouter);
   logger.info('MediBot clinical routes registered');
-
-  // ── FITsure Domain REST APIs ────────────────────────────────────
-  const apiDomainRouter = createApiDomainRouter({
-    pool,
-    jwtSecret: config.jwtSecret,
-    memberRepo,
-    geminiClient: config.geminiClient ?? globalGeminiClient,
-    foodVision: config.foodVision ?? new FoodVisionClient(),
-  });
-  app.use('/api', apiDomainRouter);
-  logger.info('FITsure /api domain routes registered');
 
   // ── Notification System ─────────────────────────────────────────
   const notificationRepo = config.notificationRepo ?? (pool ? new NotificationRepository(pool) : null);

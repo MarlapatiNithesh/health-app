@@ -62,6 +62,3 @@ export function verifyWebhookSignature(headers = {}, rawBody, secret, { toleranc
   return false;
 }
 
-export function verifySvixSignature(rawBody, headers, secret, options) {
-  return verifyWebhookSignature(headers, rawBody, secret, options);
-}

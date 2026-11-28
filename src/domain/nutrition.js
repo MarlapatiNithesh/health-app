@@ -1,4 +1,3 @@
-export const MEAL_TYPES = ['breakfast', 'lunch', 'dinner', 'snack'];
 export const ML_PER_GLASS = 250;
 const NUMBER = String.raw`(\d{1,5}(?:[.,]\d{1,2})?)`;
 
