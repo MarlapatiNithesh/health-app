@@ -307,4 +307,9 @@ export class MemberRepository {
       return work(client);
     });
   }
+
+  async getMemberName(memberId) {
+    const { rows } = await this.pool.query('SELECT full_name FROM members WHERE id = $1', [memberId]);
+    return rows[0]?.full_name ?? null;
+  }
 }

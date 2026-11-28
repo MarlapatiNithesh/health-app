@@ -12,9 +12,9 @@ const BATCH = 500;
  * several app instances never double-send.
  */
 export class DoseEscalationService {
-  constructor({ careRepo, shareRepo, notificationRepo, emailService, now = () => new Date() }) {
-    this.careRepo = careRepo;
-    this.shareRepo = shareRepo;
+  constructor({ medicationRepo, caregiverRepo, notificationRepo, emailService, now = () => new Date() }) {
+    this.medicationRepo = medicationRepo;
+    this.caregiverRepo = caregiverRepo;
     this.notificationRepo = notificationRepo;
     this.email = emailService;
     this.now = now;
@@ -22,7 +22,7 @@ export class DoseEscalationService {
 
   async sweep() {
     const now = this.now();
-    const doses = await this.careRepo.listOverdueDoses(now, { maxAgeMinutes: MAX_AGE_MINUTES, limit: BATCH });
+    const doses = await this.medicationRepo.listOverdueDoses(now, { maxAgeMinutes: MAX_AGE_MINUTES, limit: BATCH });
     const stats = { scanned: doses.length, reminders: 0, caregiverAlerts: 0, failures: 0 };
 
     for (const dose of doses) {
@@ -67,9 +67,9 @@ export class DoseEscalationService {
 
   async #alertCaregiver(dose, protocol, minutesOverdue, now) {
     if (protocol.notifyCaregiverAfterMinutes == null || minutesOverdue < protocol.notifyCaregiverAfterMinutes) return false;
-    if (!(await this.careRepo.claimCaregiverAlert(dose.id, now))) return false;
+    if (!(await this.medicationRepo.claimCaregiverAlert(dose.id, now))) return false;
 
-    const contacts = await this.shareRepo.listContacts(dose.memberId);
+    const contacts = await this.caregiverRepo.listContacts(dose.memberId);
     const caregiver = contacts.find((c) => c.id === protocol.caregiverContactId && c.email)
       ?? contacts.find((c) => c.role === 'caregiver' && c.email);
     if (!caregiver) {
@@ -88,7 +88,7 @@ export class DoseEscalationService {
       return true;
     } catch (err) {
       // Release the claim so the next sweep retries instead of silently dropping the alert.
-      await this.careRepo.releaseCaregiverAlert(dose.id);
+      await this.medicationRepo.releaseCaregiverAlert(dose.id);
       throw err;
     }
   }

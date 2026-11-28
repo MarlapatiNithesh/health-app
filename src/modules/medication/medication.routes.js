@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { asyncHandler } from '../../middleware/async-handler.js';
 import { requireAuthentication } from '../../middleware/authentication.js';
 
-export function createCareRouter(controller, { jwtSecret, memberRepo, consentGate }) {
+export function createMedicationRouter(controller, { jwtSecret, memberRepo, consentGate }) {
   const router = Router();
   router.use(requireAuthentication(jwtSecret, memberRepo), consentGate);
 
@@ -23,14 +23,6 @@ export function createCareRouter(controller, { jwtSecret, memberRepo, consentGat
   router.patch('/medications/:id', asyncHandler(controller.updateMedication));
   router.post('/medications/:id/refill', asyncHandler(controller.requestRefill));
 
-  router.get('/appointments', asyncHandler(controller.listAppointments));
-  router.post('/appointments', asyncHandler(controller.createAppointment));
-  router.patch('/appointments/:id', asyncHandler(controller.updateAppointment));
-  router.delete('/appointments/:id', asyncHandler(controller.cancelAppointment));
-
-  router.get('/contacts', asyncHandler(controller.listContacts));
-  router.post('/contacts', asyncHandler(controller.createContact));
-  router.delete('/contacts/:id', asyncHandler(controller.deleteContact));
 
   return router;
 }

@@ -13,12 +13,12 @@ const memberCode = (id) => `FIT-${id.slice(0, 8).toUpperCase()}`;
 
 /** Profile hub, identity details, history entries and the physician dossier. */
 export class IdentityService {
-  constructor({ identityRepo, recordsRepo, careRepo, shareRepo, alarmRepo, settingsService, now = () => new Date() }) {
+  constructor({ identityRepo, recordsRepo, medicationRepo, caregiverRepo, deviceRepo, settingsService, now = () => new Date() }) {
     this.repo = identityRepo;
     this.records = recordsRepo;
-    this.careRepo = careRepo;
-    this.shareRepo = shareRepo;
-    this.alarms = alarmRepo;
+    this.medicationRepo = medicationRepo;
+    this.caregiverRepo = caregiverRepo;
+    this.deviceRepo = deviceRepo;
     this.settings = settingsService;
     this.now = now;
   }
@@ -39,7 +39,7 @@ export class IdentityService {
   }
 
   async #adherence(memberId, today, at, days) {
-    const { taken, total } = await this.careRepo.getAdherence(memberId, addDays(today, -days), at);
+    const { taken, total } = await this.medicationRepo.getAdherence(memberId, addDays(today, -days), at);
     return total > 0 ? { percent: Math.round((taken / total) * 100), taken, total, days } : null;
   }
 
@@ -47,7 +47,7 @@ export class IdentityService {
     const { today, at } = await this.#base(memberId);
     const [core, identity, allergies, contacts, devices, guardians, vitals, hba1c, adherence] = await Promise.all([
       this.repo.getPatientCore(memberId), this.repo.getIdentity(memberId), this.records.listActiveAllergies(memberId),
-      this.shareRepo.listContacts(memberId), this.alarms.countConnectedDevices(memberId), this.alarms.listGuardians(memberId),
+      this.caregiverRepo.listContacts(memberId), this.deviceRepo.countConnectedDevices(memberId), this.caregiverRepo.listGuardians(memberId),
       this.repo.getVitalAverages(memberId, addDays(today, -30), today), this.#hba1c(memberId), this.#adherence(memberId, today, at, 30),
     ]);
     if (!core) throw new ApplicationError('User not found', 404, 'user_not_found');
@@ -109,7 +109,7 @@ export class IdentityService {
     const { today, at } = await this.#base(memberId);
     const [core, identity, allergies, conditions, meds, contacts, history, vitals, hba1c, adherence] = await Promise.all([
       this.repo.getPatientCore(memberId), this.repo.getIdentity(memberId), this.records.listActiveAllergies(memberId),
-      this.records.listActiveConditions(memberId), this.careRepo.listMedications(memberId, at), this.shareRepo.listContacts(memberId),
+      this.records.listActiveConditions(memberId), this.medicationRepo.listMedications(memberId, at), this.caregiverRepo.listContacts(memberId),
       this.repo.listHistory(memberId), this.repo.getVitalAverages(memberId, addDays(today, -30), today),
       this.#hba1c(memberId), this.#adherence(memberId, today, at, 90),
     ]);

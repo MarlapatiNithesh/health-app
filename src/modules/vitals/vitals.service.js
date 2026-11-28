@@ -37,9 +37,9 @@ export function assessReading(reading) {
 }
 
 export class VitalsService {
-  constructor({ vitalsRepo, careRepo, settingsService, now = () => new Date() }) {
+  constructor({ vitalsRepo, taskRepo, settingsService, now = () => new Date() }) {
     this.vitalsRepo = vitalsRepo;
-    this.careRepo = careRepo;
+    this.taskRepo = taskRepo;
     this.settings = settingsService;
     this.now = now;
   }
@@ -92,7 +92,7 @@ export class VitalsService {
     const { timeZone, now, settings } = s;
 
     const accepted = s.insight?.suggestion
-      ? Boolean(await this.careRepo.findBySourceKey(memberId, `insight:${s.insight.suggestion.key}:${s.today}`))
+      ? Boolean(await this.taskRepo.findBySourceKey(memberId, `insight:${s.insight.suggestion.key}:${s.today}`))
       : false;
 
     const logged = [];
@@ -377,7 +377,7 @@ export class VitalsService {
       throw new ApplicationError('That suggestion is not available right now', 409, 'no_such_suggestion');
     }
     const sourceKey = `insight:${key}:${s.today}`;
-    const created = await this.careRepo.createSourcedTask(memberId, {
+    const created = await this.taskRepo.createSourcedTask(memberId, {
       kind: 'activity',
       title: suggestion.label,
       subtitle: 'Suggested by your wellbeing check',
@@ -386,7 +386,7 @@ export class VitalsService {
       progressUnit: 'min',
       metadata: { metric: 'active_minutes', insightKey: s.insight.key },
     }, sourceKey);
-    const task = created ?? await this.careRepo.findBySourceKey(memberId, sourceKey);
+    const task = created ?? await this.taskRepo.findBySourceKey(memberId, sourceKey);
     return {
       alreadyAccepted: !created,
       task: {

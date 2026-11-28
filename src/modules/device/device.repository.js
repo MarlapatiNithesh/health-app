@@ -41,4 +41,11 @@ export class DeviceRepository {
     );
     return rows[0]?.metadata?.calibration ?? null;
   }
+
+  async countConnectedDevices(memberId, client = this.pool) {
+    const { rows: [{ n }] } = await client.query(
+      `SELECT count(*)::int AS n FROM wearable_links WHERE member_id = $1 AND status IN ('connected','syncing')`, [memberId],
+    );
+    return n;
+  }
 }

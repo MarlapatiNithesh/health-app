@@ -5,8 +5,8 @@ const key = (value) => String(value ?? '').toLowerCase().replace(/[^a-z0-9]/g, '
 
 /** "Add medicine" by photo: reads the label and checks it against what the member already takes and is allergic to. */
 export class MedicineScanService {
-  constructor({ careRepo, recordsRepo, recognizeText, now = () => new Date() }) {
-    this.careRepo = careRepo;
+  constructor({ medicationRepo, recordsRepo, recognizeText, now = () => new Date() }) {
+    this.medicationRepo = medicationRepo;
     this.records = recordsRepo;
     this.recognizeText = recognizeText;
     this.now = now;
@@ -21,7 +21,7 @@ export class MedicineScanService {
       throw new ApplicationError('The photo could not be read', 422, 'unreadable_image');
     }
     const draft = parseMedicineLabel(text);
-    const [current, allergies] = await Promise.all([this.careRepo.listMedications(memberId, this.now()), this.records.listActiveAllergies(memberId)]);
+    const [current, allergies] = await Promise.all([this.medicationRepo.listMedications(memberId, this.now()), this.records.listActiveAllergies(memberId)]);
 
     const name = key(draft.name);
     const duplicate = name ? current.find((m) => key(m.name) && (key(m.name).includes(name) || name.includes(key(m.name)))) : null;

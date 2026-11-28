@@ -9,6 +9,7 @@ const ITEM_LABELS = Object.fromEntries(INCLUDE_OPTIONS.map((option) => [option.k
 export class ShareService {
   constructor({
     shareRepo,
+    caregiverRepo,
     recordsService,
     memberRepo,
     emailService,
@@ -17,6 +18,7 @@ export class ShareService {
     now = () => new Date(),
   }) {
     this.shareRepo = shareRepo;
+    this.caregiverRepo = caregiverRepo;
     this.recordsService = recordsService;
     this.memberRepo = memberRepo;
     this.email = emailService;
@@ -32,7 +34,7 @@ export class ShareService {
   async create(memberId, { recipients, include }) {
     const contactIds = recipients.filter((r) => r.contactId).map((r) => r.contactId);
     const contacts = new Map(
-      (await this.shareRepo.getContactsByIds(memberId, contactIds)).map((c) => [c.id, c]),
+      (await this.caregiverRepo.getContactsByIds(memberId, contactIds)).map((c) => [c.id, c]),
     );
 
     const resolved = recipients.map((recipient) => {

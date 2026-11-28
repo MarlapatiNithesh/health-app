@@ -1,5 +1,5 @@
 import { ApplicationError } from '../../errors/application-error.js';
-import { MAX_GUARDIANS } from '../alarm/alarm.repository.js';
+import { MAX_GUARDIANS } from './caregiver.repository.js';
 import { ML_PER_GLASS } from '../../constants/vitals.js';
 import { withTransaction } from '../../database/pool.js';
 import { TRIGGER_KEYS } from './guardian.validation.js';
@@ -38,18 +38,19 @@ const notFound = () => new ApplicationError('Guardian not found', 404, 'not_foun
 const SOURCE_TAIL = ['heart_rate', 'blood_pressure_systolic', 'blood_pressure_diastolic', 'blood_glucose'];
 
 export class GuardianService {
-  constructor({ alarmRepo, careRepo, vitalsRepo, nutritionRepo, shareRepo, settingsService, now = () => new Date() }) {
-    this.repo = alarmRepo;
-    this.careRepo = careRepo;
+  constructor({ alarmRepo, caregiverRepo, medicationRepo, taskRepo, vitalsRepo, nutritionRepo, settingsService, now = () => new Date() }) {
+    this.alarms = alarmRepo;
+    this.caregiverRepo = caregiverRepo;
+    this.medicationRepo = medicationRepo;
+    this.taskRepo = taskRepo;
     this.vitalsRepo = vitalsRepo;
     this.nutritionRepo = nutritionRepo;
-    this.shareRepo = shareRepo;
     this.settings = settingsService;
     this.now = now;
   }
 
   async #triggers(memberId) {
-    const stored = (await this.repo.getAlarmSettings(memberId))?.guardianTriggers ?? {};
+    const stored = (await this.alarms.getAlarmSettings(memberId))?.guardianTriggers ?? {};
     return TRIGGER_KEYS.map((key) => {
       const def = TRIGGER_DEFINITIONS[key];
       const threshold = stored[key]?.threshold ?? def.threshold;
@@ -61,7 +62,7 @@ export class GuardianService {
   }
 
   async get(memberId) {
-    const [guardians, triggers] = await Promise.all([this.repo.listGuardians(memberId), this.#triggers(memberId)]);
+    const [guardians, triggers] = await Promise.all([this.caregiverRepo.listGuardians(memberId), this.#triggers(memberId)]);
     return {
       guardians,
       slots: { used: guardians.length, max: MAX_GUARDIANS },
@@ -73,31 +74,31 @@ export class GuardianService {
 
   async enrol(memberId, body) {
     if (body.contactId) {
-      const [contact] = await this.shareRepo.getContactsByIds(memberId, [body.contactId]);
+      const [contact] = await this.caregiverRepo.getContactsByIds(memberId, [body.contactId]);
       if (!contact) throw new ApplicationError('Contact not found', 404, 'not_found');
       if (!contact.email && !contact.phone) throw new ApplicationError('The contact needs a phone number or email to be a guardian', 422, 'invalid_input');
     }
-    const result = await withTransaction(this.repo.pool, (client) => this.repo.enrolGuardian(memberId, body, client));
+    const result = await withTransaction(this.caregiverRepo.pool, (client) => this.caregiverRepo.enrolGuardian(memberId, body, client));
     if (result.full) throw new ApplicationError(`You can have up to ${MAX_GUARDIANS} guardians`, 409, 'guardian_limit');
     if (!result.guardian) throw new ApplicationError('Contact not found', 404, 'not_found');
     return { guardian: result.guardian };
   }
 
   async update(memberId, id, patch) {
-    const guardian = await this.repo.updateGuardian(memberId, id, patch);
+    const guardian = await this.caregiverRepo.updateGuardian(memberId, id, patch);
     if (!guardian) throw notFound();
     return { guardian };
   }
 
   async remove(memberId, id) {
-    if (!(await this.repo.unenrolGuardian(memberId, id))) throw notFound();
+    if (!(await this.caregiverRepo.unenrolGuardian(memberId, id))) throw notFound();
     return { id, removed: true };
   }
 
   /** Alerts that were sent, with who was told and whether it got through, in plain words. */
   async listAlerts(memberId, limit = 20) {
     const [{ timeZone }, rows, guardians] = await Promise.all([
-      this.settings.load(memberId), this.repo.listGuardianAlerts(memberId, limit), this.repo.listGuardians(memberId),
+      this.settings.load(memberId), this.caregiverRepo.listGuardianAlerts(memberId, limit), this.caregiverRepo.listGuardians(memberId),
     ]);
     const today = localDate(timeZone, this.now());
     const names = new Map(guardians.map((g) => [g.id, g.name]));
@@ -122,10 +123,10 @@ export class GuardianService {
   }
 
   async setTriggers(memberId, patch) {
-    const stored = (await this.repo.getAlarmSettings(memberId))?.guardianTriggers ?? {};
+    const stored = (await this.alarms.getAlarmSettings(memberId))?.guardianTriggers ?? {};
     const next = { ...stored };
     for (const [key, value] of Object.entries(patch)) next[key] = { ...(stored[key] ?? {}), ...value };
-    await this.repo.saveAlarmSettings(memberId, { guardianTriggers: next });
+    await this.alarms.saveAlarmSettings(memberId, { guardianTriggers: next });
     return { triggers: await this.#triggers(memberId) };
   }
 
@@ -134,14 +135,14 @@ export class GuardianService {
     const { timeZone } = await this.settings.load(memberId);
     const at = this.now();
     const date = localDate(timeZone, at);
-    await this.careRepo.ensureDoses(memberId, date, date, timeZone);
+    await this.medicationRepo.ensureDoses(memberId, date, date, timeZone);
     const hour = Number(new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', hourCycle: 'h23' }).format(at));
     const [triggers, latest, totals, meals, tasks, lastMove] = await Promise.all([
       this.#triggers(memberId),
       this.vitalsRepo.getLatest(memberId, SOURCE_TAIL, { source: 'any' }),
       this.vitalsRepo.getDayTotalsForMetrics(memberId, date, ['hydration']),
       this.nutritionRepo.listMealsForDate(memberId, date),
-      this.careRepo.listTasksForDate(memberId, date),
+      this.taskRepo.listTasksForDate(memberId, date),
       this.vitalsRepo.getLastStepsAt(memberId, new Date(at.getTime() - 24 * 3_600_000)),
     ]);
     const by = Object.fromEntries(triggers.map((t) => [t.key, t]));
@@ -173,9 +174,9 @@ export class GuardianService {
     const { timeZone, member } = await this.settings.load(memberId);
     const at = this.now();
     const date = localDate(timeZone, at);
-    await this.careRepo.ensureDoses(memberId, date, date, timeZone);
+    await this.medicationRepo.ensureDoses(memberId, date, date, timeZone);
     const [tasks, latest] = await Promise.all([
-      this.careRepo.listTasksForDate(memberId, date),
+      this.taskRepo.listTasksForDate(memberId, date),
       this.vitalsRepo.getLatest(memberId, SOURCE_TAIL, { source: 'any' }),
     ]);
     const dose = tasks.filter((t) => t.kind === 'medication' && t.dueAt && ['pending', 'upcoming'].includes(t.status) && new Date(t.dueAt) <= at)

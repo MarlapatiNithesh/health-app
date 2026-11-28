@@ -19,9 +19,11 @@ const agoText = (minutes) => (minutes < 60
  * Care and Vitals can never disagree.
  */
 export class DashboardService {
-  constructor({ careRepo, careService, vitalsRepo, settingsService, now = () => new Date() }) {
-    this.careRepo = careRepo;
-    this.careService = careService;
+  constructor({ taskRepo, medicationRepo, medicationService, appointmentService, vitalsRepo, settingsService, now = () => new Date() }) {
+    this.taskRepo = taskRepo;
+    this.medicationRepo = medicationRepo;
+    this.medicationService = medicationService;
+    this.appointmentService = appointmentService;
     this.vitalsRepo = vitalsRepo;
     this.settings = settingsService;
     this.now = now;
@@ -32,7 +34,7 @@ export class DashboardService {
     const now = this.now();
     const date = localDate(timeZone, now);
 
-    await this.careService.ensureDoses(memberId, date, date, timeZone);
+    await this.medicationService.ensureDoses(memberId, date, date, timeZone);
 
     const weekStart = addDays(date, -6);
     const metrics = [...new Set([...planMetrics(settings.dailyPlan), 'active_minutes'])];
@@ -51,17 +53,17 @@ export class DashboardService {
       heartRate,
       enabledMetrics,
     ] = await Promise.all([
-      this.careRepo.listTasksForDate(memberId, date),
+      this.taskRepo.listTasksForDate(memberId, date),
       this.vitalsRepo.getPlanState(memberId, metrics, date),
       this.vitalsRepo.getDayTotalsForMetrics(memberId, date, ['steps', 'hydration', 'calories', 'distance', 'sleep', 'active_minutes']),
       this.vitalsRepo.getDailyTotals(memberId, weekStart, date, 'steps'),
       this.vitalsRepo.getDailyTotals(memberId, weekStart, date, 'calories'),
       this.vitalsRepo.getDailyTotals(memberId, weekStart, date, 'distance'),
       this.vitalsRepo.getDailyTotals(memberId, weekStart, date, 'hydration'),
-      this.careService.getRefillAlerts(memberId, timeZone),
-      this.careService.getNextAppointment(memberId, timeZone),
+      this.medicationService.getRefillAlerts(memberId, timeZone),
+      this.appointmentService.getNextAppointment(memberId, timeZone),
       this.nutritionService ? this.nutritionService.getDay(memberId, date) : null,
-      this.careRepo.getAdherence(memberId, weekStart, now),
+      this.medicationRepo.getAdherence(memberId, weekStart, now),
       this.vitalsRepo.getLatest(memberId, ['heart_rate', 'resting_heart_rate'], { source: 'any' }),
       this.vitalsRepo.getPhoneHealthAccess(memberId),
     ]);
@@ -184,20 +186,20 @@ export class DashboardService {
     if (!['done', 'skipped', 'pending', 'snoozed'].includes(normStatus)) {
       throw new ApplicationError('Invalid status', 400, 'validation_error');
     }
-    const existing = await this.careRepo.getTask(memberId, taskId);
+    const existing = await this.taskRepo.getTask(memberId, taskId);
     if (!existing) throw new ApplicationError('Task not found', 404, 'not_found');
 
     if (normStatus === 'snoozed' && existing.kind === 'medication') {
-      await this.careService.snoozeDose(memberId, taskId, { minutes: 15 });
+      await this.medicationService.snoozeDose(memberId, taskId, { minutes: 15 });
       return { id: taskId, kind: 'medication', status: 'snoozed' };
     }
 
     // Marking a dose taken must also draw down the medication supply.
     if (existing.kind === 'medication' && normStatus === 'done') {
-      await this.careService.takeDose(memberId, taskId);
+      await this.medicationService.takeDose(memberId, taskId);
       return { id: taskId, kind: 'medication', status: 'done' };
     }
-    const task = await this.careRepo.markStatus(memberId, taskId, normStatus);
+    const task = await this.taskRepo.markStatus(memberId, taskId, normStatus);
     return { id: task.id, kind: task.kind, status: task.status };
   }
 

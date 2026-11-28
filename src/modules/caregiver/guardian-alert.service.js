@@ -9,8 +9,9 @@ const BATCH = 200;
  * Each member+trigger is claimed atomically, so two server instances never send the same alert.
  */
 export class GuardianAlertService {
-  constructor({ alarmRepo, guardianService, emailService, now = () => new Date() }) {
-    this.repo = alarmRepo;
+  constructor({ caregiverRepo, memberRepo, guardianService, emailService, now = () => new Date() }) {
+    this.repo = caregiverRepo;
+    this.members = memberRepo;
     this.guardians = guardianService;
     this.email = emailService;
     this.now = now;
@@ -42,7 +43,7 @@ export class GuardianAlertService {
     const breaches = status.breached.filter((b) => b.key !== 'missed_medication');
     if (breaches.length === 0) return 0;
 
-    const [guardians, member] = await Promise.all([this.repo.listGuardians(memberId), this.repo.getMemberName(memberId)]);
+    const [guardians, member] = await Promise.all([this.repo.listGuardians(memberId), this.members.getMemberName(memberId)]);
     const patientName = member ?? 'A FitSure member';
     const reachable = guardians.filter((g) => g.email && g.alertChannels.includes('email'));
     if (reachable.length === 0) return 0; // nobody to tell yet: do not use up the cool-down

@@ -1,11 +1,7 @@
 import {
   adherenceQuery,
-  appointmentCreateBody,
   batchRefillBody,
   careSettingsBody,
-  appointmentListQuery,
-  appointmentUpdateBody,
-  contactBody,
   historyDaysQuery,
   idParam,
   medicationCreateBody,
@@ -16,9 +12,9 @@ import {
   takeDoseBody,
 } from '../../validation/schemas.js';
 
-export class CareController {
-  constructor(careService, settingsService) {
-    this.care = careService;
+export class MedicationController {
+  constructor(medicationService, settingsService) {
+    this.care = medicationService;
     this.settings = settingsService;
   }
 
@@ -94,38 +90,4 @@ export class CareController {
     res.status(201).json({ status: 'ok', ...(await this.care.logMedicationSideEffect(req.memberId, id, body)) });
   };
 
-  listAppointments = async (req, res) => {
-    const query = parse(appointmentListQuery, req.query);
-    res.json({ status: 'ok', ...(await this.care.listAppointments(req.memberId, query)) });
-  };
-
-  createAppointment = async (req, res) => {
-    const body = parse(appointmentCreateBody, req.body);
-    res.status(201).json({ status: 'ok', ...(await this.care.createAppointment(req.memberId, body)) });
-  };
-
-  updateAppointment = async (req, res) => {
-    const { id } = parse(idParam, req.params);
-    const body = parse(appointmentUpdateBody, req.body);
-    res.json({ status: 'ok', ...(await this.care.updateAppointment(req.memberId, id, body)) });
-  };
-
-  cancelAppointment = async (req, res) => {
-    const { id } = parse(idParam, req.params);
-    res.json({ status: 'ok', ...(await this.care.cancelAppointment(req.memberId, id)) });
-  };
-
-  listContacts = async (req, res) => {
-    res.json({ status: 'ok', ...(await this.care.listContacts(req.memberId)) });
-  };
-
-  createContact = async (req, res) => {
-    const body = parse(contactBody, req.body);
-    res.status(201).json({ status: 'ok', ...(await this.care.createContact(req.memberId, body)) });
-  };
-
-  deleteContact = async (req, res) => {
-    const { id } = parse(idParam, req.params);
-    res.json({ status: 'ok', ...(await this.care.deleteContact(req.memberId, id)) });
-  };
 }

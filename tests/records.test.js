@@ -8,6 +8,7 @@ import { seedAnna, uploadDocument } from './helpers/seed.js';
 import { globalS3Storage } from '../src/integrations/storage/s3.storage.js';
 import { ShareService } from '../src/modules/share/share.service.js';
 import { ShareRepository } from '../src/modules/share/share.repository.js';
+import { CaregiverRepository } from '../src/modules/caregiver/caregiver.repository.js';
 import { classifyResult } from '../src/domain/lab-report.js';
 
 const UNKNOWN = '00000000-0000-4000-8000-000000000000';
@@ -244,7 +245,7 @@ describe('Health records screen', () => {
         `INSERT INTO timeseries (member_id, provider, metric_type, aggregation, recorded_at, local_date, value, unit)
          VALUES ($1,'manual','blood_pressure_systolic','instant',$2,$3,128,'mmHg'), ($1,'manual','blood_glucose','instant',$2,$3,126,'mg/dL')`,
         [anna.id, await env.instant(-1, '08:00'), new Intl.DateTimeFormat('en-CA', { timeZone: env.timeZone }).format(new Date(env.now.getTime() - 86_400_000))]);
-      await new (await import('../src/modules/medication/medication.repository.js')).CareRepository(env.pool).ensureDoses(
+      await new (await import('../src/modules/medication/medication.repository.js')).MedicationRepository(env.pool).ensureDoses(
         anna.id, new Intl.DateTimeFormat('en-CA', { timeZone: env.timeZone }).format(new Date(env.now.getTime() - 13 * 86_400_000)),
         new Intl.DateTimeFormat('en-CA', { timeZone: env.timeZone }).format(env.now), env.timeZone);
       await env.pool.query(
@@ -338,6 +339,7 @@ describe('Health records screen', () => {
     it('a failed email revokes the orphan link', async () => {
       const failing = new ShareService({
         shareRepo: new ShareRepository(env.pool),
+        caregiverRepo: new CaregiverRepository(env.pool),
         recordsService: { buildSummary: async () => ({ patientFirstName: 'Anna', madeAtLabel: 'x', lines: [] }) },
         memberRepo: null, appUrl: 'https://app.fitsure.test', now: () => env.now,
         emailService: { sendSummaryShare: async () => { throw new Error('provider down'); } },

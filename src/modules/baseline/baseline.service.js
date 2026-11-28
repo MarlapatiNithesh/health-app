@@ -25,9 +25,11 @@ const SENSOR_METRICS = ['heart_rate', 'blood_glucose'];
 
 /** The three setup screens: "Calibrate your baseline", "Connect your sensors" and "Telemetry handoff". */
 export class BaselineService {
-  constructor({ nutritionRepo, alarmRepo, vitalsRepo, memberRepo, now = () => new Date() }) {
+  constructor({ nutritionRepo, alarmRepo, deviceRepo, caregiverRepo, vitalsRepo, memberRepo, now = () => new Date() }) {
     this.nutrition = nutritionRepo;
     this.alarms = alarmRepo;
+    this.deviceRepo = deviceRepo;
+    this.caregiverRepo = caregiverRepo;
     this.vitals = vitalsRepo;
     this.members = memberRepo;
     this.now = now;
@@ -63,7 +65,7 @@ export class BaselineService {
   }
 
   async getOnboarding(memberId) {
-    const [profile, devices] = await Promise.all([this.nutrition.getProfile(memberId), this.alarms.countConnectedDevices(memberId)]);
+    const [profile, devices] = await Promise.all([this.nutrition.getProfile(memberId), this.deviceRepo.countConnectedDevices(memberId)]);
     const done = { 1: true, 2: Boolean(profile?.baselineSavedAt), 3: devices > 0, 4: Boolean(profile?.completedAt) };
     const current = STEPS.find((s) => !done[s.step])?.step ?? 4;
     return {
@@ -87,7 +89,7 @@ export class BaselineService {
       this.vitals.getLatest(memberId, SENSOR_METRICS, { source: 'device' }),
       this.#primaryGuardian(memberId),
       this.alarms.getAlarmSettings(memberId),
-      this.alarms.countConnectedDevices(memberId),
+      this.deviceRepo.countConnectedDevices(memberId),
       Promise.resolve(member.careSettings ?? {}),
     ]);
     const stream = (metric) => latest.get(metric) && { value: latest.get(metric).value, unit: latest.get(metric).unit, at: latest.get(metric).recordedAt };
@@ -107,7 +109,7 @@ export class BaselineService {
   }
 
   async #primaryGuardian(memberId) {
-    const [first] = await this.alarms.listGuardians(memberId);
+    const [first] = await this.caregiverRepo.listGuardians(memberId);
     return first ? { id: first.id, name: first.name, relationship: first.relationship, accessLevel: first.accessLevel } : null;
   }
 }

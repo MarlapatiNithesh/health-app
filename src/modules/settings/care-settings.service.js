@@ -6,10 +6,10 @@ import { conditionKeys, resolveSettings } from '../../domain/care-settings.js';
  * settings (stored values over condition-driven defaults) and active conditions.
  */
 export class CareSettingsService {
-  constructor({ memberRepo, recordsRepo, shareRepo = null }) {
+  constructor({ memberRepo, recordsRepo, caregiverRepo = null }) {
     this.memberRepo = memberRepo;
     this.recordsRepo = recordsRepo;
-    this.shareRepo = shareRepo;
+    this.caregiverRepo = caregiverRepo;
   }
 
   async load(memberId) {
@@ -48,8 +48,8 @@ export class CareSettingsService {
     }
 
     const caregiverId = next.missedDose?.caregiverContactId;
-    if (caregiverId && this.shareRepo) {
-      const [contact] = await this.shareRepo.getContactsByIds(memberId, [caregiverId]);
+    if (caregiverId && this.caregiverRepo) {
+      const [contact] = await this.caregiverRepo.getContactsByIds(memberId, [caregiverId]);
       if (!contact) throw new ApplicationError('Caregiver contact not found', 404, 'not_found');
     }
 

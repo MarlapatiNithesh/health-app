@@ -15,12 +15,12 @@ const LOINC = 'http://loinc.org';
 
 /** Settings & Security screen, preferences, and the FHIR R4 export. */
 export class SettingsService {
-  constructor({ identityRepo, alarmRepo, vitalsRepo, recordsRepo, careRepo, memberRepo, appVersion = '1.0.0', now = () => new Date() }) {
+  constructor({ identityRepo, deviceRepo, vitalsRepo, recordsRepo, medicationRepo, memberRepo, appVersion = '1.0.0', now = () => new Date() }) {
     this.identity = identityRepo;
-    this.alarms = alarmRepo;
+    this.deviceRepo = deviceRepo;
     this.vitals = vitalsRepo;
     this.records = recordsRepo;
-    this.careRepo = careRepo;
+    this.medicationRepo = medicationRepo;
     this.members = memberRepo;
     this.appVersion = appVersion;
     this.now = now;
@@ -29,7 +29,7 @@ export class SettingsService {
   async get(memberId) {
     const [core, stored, devices, syncedAt, consent] = await Promise.all([
       this.identity.getPatientCore(memberId), this.identity.getIdentity(memberId),
-      this.alarms.countConnectedDevices(memberId), this.vitals.getLastSyncAt(memberId),
+      this.deviceRepo.countConnectedDevices(memberId), this.vitals.getLastSyncAt(memberId),
       this.identity.getConsentInfo(memberId),
     ]);
     if (!core) throw new ApplicationError('User not found', 404, 'user_not_found');
@@ -63,7 +63,7 @@ export class SettingsService {
     const at = this.now();
     const [core, conditions, allergies, meds, labs, readings] = await Promise.all([
       this.identity.getPatientCore(memberId), this.records.listActiveConditions(memberId), this.records.listActiveAllergies(memberId),
-      this.careRepo.listMedications(memberId, at),
+      this.medicationRepo.listMedications(memberId, at),
       this.records.listLabResultsForExport(memberId),
       this.vitals.listFhirReadings(memberId, new Date(at.getTime() - 90 * 86_400_000)),
     ]);

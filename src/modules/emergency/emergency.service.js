@@ -17,11 +17,11 @@ function ageInYears(dob, now, timeZone) {
 const contactLabel = (contact) => (contact.role === 'caregiver' ? `${contact.name} (caregiver)` : contact.name);
 
 export class EmergencyService {
-  constructor({ emergencyRepo, settingsService, shareRepo, careRepo, recordsRepo, vitalsRepo, emailService, now = () => new Date() }) {
+  constructor({ emergencyRepo, settingsService, caregiverRepo, medicationRepo, recordsRepo, vitalsRepo, emailService, now = () => new Date() }) {
     this.emergencyRepo = emergencyRepo;
     this.settings = settingsService;
-    this.shareRepo = shareRepo;
-    this.careRepo = careRepo;
+    this.caregiverRepo = caregiverRepo;
+    this.medicationRepo = medicationRepo;
     this.recordsRepo = recordsRepo;
     this.vitalsRepo = vitalsRepo;
     this.email = emailService;
@@ -33,8 +33,8 @@ export class EmergencyService {
     const { member, settings, timeZone, conditions } = await this.settings.load(memberId);
     const now = this.now();
     const [contacts, medications, allergies] = await Promise.all([
-      this.shareRepo.listContacts(memberId),
-      this.careRepo.listMedications(memberId, now),
+      this.caregiverRepo.listContacts(memberId),
+      this.medicationRepo.listMedications(memberId, now),
       this.recordsRepo.listActiveAllergies(memberId),
     ]);
     const doctor = contacts.find((c) => c.role === 'doctor') ?? null;
@@ -75,7 +75,7 @@ export class EmergencyService {
   async createAlert(memberId, input) {
     const { member, timeZone, conditions } = await this.settings.load(memberId);
     const now = this.now();
-    const contacts = await this.shareRepo.listContacts(memberId);
+    const contacts = await this.caregiverRepo.listContacts(memberId);
 
     let targets;
     if (input.contactIds) {

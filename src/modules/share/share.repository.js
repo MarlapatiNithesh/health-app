@@ -1,6 +1,3 @@
-const CONTACT_SELECT = `
-  id, name, role, specialty, email, phone, created_at AS "createdAt"
-`;
 
 const SHARE_SELECT = `
   id,
@@ -17,46 +14,6 @@ const SHARE_SELECT = `
 export class ShareRepository {
   constructor(pool) {
     this.pool = pool;
-  }
-
-  /* ── care team ─────────────────────────────────────────────────── */
-
-  async listContacts(memberId, client = this.pool) {
-    const { rows } = await client.query(
-      `SELECT ${CONTACT_SELECT}
-         FROM care_contacts
-        WHERE member_id = $1
-        ORDER BY CASE role WHEN 'doctor' THEN 0 WHEN 'caregiver' THEN 1 ELSE 2 END, name`,
-      [memberId],
-    );
-    return rows;
-  }
-
-  async getContactsByIds(memberId, ids, client = this.pool) {
-    if (ids.length === 0) return [];
-    const { rows } = await client.query(
-      `SELECT ${CONTACT_SELECT} FROM care_contacts WHERE member_id = $1 AND id = ANY($2::uuid[])`,
-      [memberId, ids],
-    );
-    return rows;
-  }
-
-  async createContact(memberId, contact, client = this.pool) {
-    const { rows } = await client.query(
-      `INSERT INTO care_contacts (member_id, name, role, specialty, email, phone)
-       VALUES ($1, $2, $3, $4, $5, $6)
-       RETURNING ${CONTACT_SELECT}`,
-      [memberId, contact.name, contact.role, contact.specialty ?? null, contact.email ?? null, contact.phone ?? null],
-    );
-    return rows[0];
-  }
-
-  async deleteContact(memberId, contactId, client = this.pool) {
-    const { rowCount } = await client.query(
-      'DELETE FROM care_contacts WHERE member_id = $1 AND id = $2',
-      [memberId, contactId],
-    );
-    return rowCount > 0;
   }
 
   /* ── handoff links ─────────────────────────────────────────────── */

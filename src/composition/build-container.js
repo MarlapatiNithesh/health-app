@@ -24,9 +24,16 @@ import { HealthController } from '../modules/health/health.controller.js';
 import { WearableService } from '../modules/wearable/wearable.service.js';
 import { WearableController } from '../modules/wearable/wearable.controller.js';
 import { WebhookService } from '../modules/webhook/webhook.service.js';
-import { CareRepository } from '../modules/medication/medication.repository.js';
-import { CareService } from '../modules/medication/medication.service.js';
-import { CareController } from '../modules/medication/medication.controller.js';
+import { TaskRepository } from '../modules/dashboard/task.repository.js';
+import { MedicationRepository } from '../modules/medication/medication.repository.js';
+import { MedicationService } from '../modules/medication/medication.service.js';
+import { MedicationController } from '../modules/medication/medication.controller.js';
+import { AppointmentRepository } from '../modules/appointment/appointment.repository.js';
+import { AppointmentService } from '../modules/appointment/appointment.service.js';
+import { AppointmentController } from '../modules/appointment/appointment.controller.js';
+import { CaregiverRepository } from '../modules/caregiver/caregiver.repository.js';
+import { CaregiverService } from '../modules/caregiver/caregiver.service.js';
+import { CaregiverController } from '../modules/caregiver/caregiver.controller.js';
 import { CareSettingsService } from '../modules/settings/care-settings.service.js';
 import { SettingsService } from '../modules/settings/settings.service.js';
 import { DashboardService } from '../modules/dashboard/dashboard.service.js';
@@ -108,7 +115,11 @@ export function buildContainer(config) {
   const clinicalRepo = config.clinicalRepo ?? medibot.resolve('clinicalRepo');
 
   // ── repositories that belong to a single feature ────────────────
-  const careRepo = new CareRepository(pool);
+  const taskRepo = new TaskRepository(pool);
+  const medicationRepo = new MedicationRepository(pool);
+  const appointmentRepo = new AppointmentRepository(pool);
+  const caregiverRepo = new CaregiverRepository(pool);
+  const deviceRepo = new DeviceRepository(pool);
   const shareRepo = new ShareRepository(pool);
   const recordsRepo = new RecordsRepository(pool);
   const vitalsRepo = new VitalsRepository(pool);
@@ -119,7 +130,7 @@ export function buildContainer(config) {
   const notificationRepo = config.notificationRepo ?? new NotificationRepository(pool);
 
   // ── services ────────────────────────────────────────────────────
-  const settingsService = new CareSettingsService({ memberRepo, recordsRepo, shareRepo });
+  const settingsService = new CareSettingsService({ memberRepo, recordsRepo, caregiverRepo });
   const healthService = new HealthService(
     { healthSampleRepo, memberRepo, wearableRepo, openWearablesRepo },
     { batchLimit: config.healthBatchLimit },
@@ -143,30 +154,32 @@ export function buildContainer(config) {
     facebookAppSecret: config.facebookAppSecret,
   });
 
-  const careService = new CareService({
-    careRepo, memberRepo, shareRepo, clinicalService: medibot.resolve('clinicalService'),
+  const appointmentService = new AppointmentService({ appointmentRepo, caregiverRepo, memberRepo, notificationRepo, now: config.now });
+  const medicationService = new MedicationService({
+    medicationRepo, memberRepo, caregiverRepo, appointmentService, clinicalService: medibot.resolve('clinicalService'),
     settingsService, notificationRepo, now: config.now,
   });
-  const recordsService = new RecordsService({ recordsRepo, careRepo, memberRepo, shareRepo, timeseriesRepo: vitalsRepo, now: config.now });
+  const caregiverService = new CaregiverService({ caregiverRepo });
+  const recordsService = new RecordsService({ recordsRepo, medicationRepo, memberRepo, caregiverRepo, timeseriesRepo: vitalsRepo, now: config.now });
   const shareService = new ShareService({
-    shareRepo, recordsService, memberRepo, emailService, appUrl: config.appUrl, isProduction: config.isProduction, now: config.now,
+    shareRepo, caregiverRepo, recordsService, memberRepo, emailService, appUrl: config.appUrl, isProduction: config.isProduction, now: config.now,
   });
-  const vitalsService = new VitalsService({ vitalsRepo, careRepo, settingsService, now: config.now });
+  const vitalsService = new VitalsService({ vitalsRepo, taskRepo, settingsService, now: config.now });
   const emergencyService = new EmergencyService({
-    emergencyRepo, settingsService, shareRepo, careRepo, recordsRepo, vitalsRepo, emailService, now: config.now,
+    emergencyRepo, settingsService, caregiverRepo, medicationRepo, recordsRepo, vitalsRepo, emailService, now: config.now,
   });
   const nutritionService = new NutritionService({
     nutritionRepo, vitalsRepo, settingsService, recognizeText: config.recognizeText ?? recognizeImageText,
     lookupProduct: config.lookupProduct, foodVision: config.foodVision ?? new FoodVisionClient(),
     foodDatabase: config.foodDatabase ?? new UsdaFoodDatabase(), now: config.now,
   });
-  const dashboardService = new DashboardService({ careRepo, careService, vitalsRepo, settingsService, now: config.now });
+  const dashboardService = new DashboardService({ taskRepo, medicationRepo, medicationService, appointmentService, vitalsRepo, settingsService, now: config.now });
   dashboardService.nutritionService = nutritionService;
-  const baselineService = new BaselineService({ nutritionRepo, alarmRepo, vitalsRepo, memberRepo, now: config.now });
-  const alarmService = new AlarmService({ alarmRepo, careRepo, vitalsRepo, nutritionRepo, settingsService, now: config.now });
-  const guardianService = new GuardianService({ alarmRepo, careRepo, vitalsRepo, nutritionRepo, shareRepo, settingsService, now: config.now });
-  const guardianAlerts = new GuardianAlertService({ alarmRepo, guardianService, emailService, now: config.now });
-  const doseEscalation = new DoseEscalationService({ careRepo, shareRepo, notificationRepo, emailService, now: config.now });
+  const baselineService = new BaselineService({ nutritionRepo, alarmRepo, deviceRepo, caregiverRepo, vitalsRepo, memberRepo, now: config.now });
+  const alarmService = new AlarmService({ alarmRepo, caregiverRepo, medicationRepo, vitalsRepo, nutritionRepo, settingsService, now: config.now });
+  const guardianService = new GuardianService({ alarmRepo, caregiverRepo, medicationRepo, taskRepo, vitalsRepo, nutritionRepo, settingsService, now: config.now });
+  const guardianAlerts = new GuardianAlertService({ caregiverRepo, memberRepo, guardianService, emailService, now: config.now });
+  const doseEscalation = new DoseEscalationService({ medicationRepo, caregiverRepo, notificationRepo, emailService, now: config.now });
   const notificationService = config.notificationService ?? new NotificationService({
     notificationRepo, fcmClient: config.fcmClient ?? null, apnsClient: config.apnsClient ?? null, queue: config.notificationQueue ?? null,
   });
@@ -180,7 +193,9 @@ export function buildContainer(config) {
     health: new HealthController(healthService, { openWearablesClient, memberRepo, openWearablesRepo, wearableRepo, webhookService }),
     wearable: new WearableController(wearableService),
     dashboard: new DashboardController(dashboardService),
-    care: new CareController(careService, settingsService),
+    medication: new MedicationController(medicationService, settingsService),
+    appointment: new AppointmentController(appointmentService),
+    caregiver: new CaregiverController(caregiverService),
     records: recordsController,
     vitals: new VitalsController(vitalsService),
     emergency: new EmergencyController(emergencyService),
@@ -189,12 +204,12 @@ export function buildContainer(config) {
     alarm: new AlarmController(alarmService),
     guardian: new GuardianController(guardianService),
     profile: new ProfileController({
-      identity: new IdentityService({ identityRepo, recordsRepo, careRepo, shareRepo, alarmRepo, settingsService, now: config.now }),
+      identity: new IdentityService({ identityRepo, recordsRepo, medicationRepo, caregiverRepo, deviceRepo, settingsService, now: config.now }),
       analytics: new AnalyticsService({ analyticsRepo: new AnalyticsRepository(pool), settingsService, now: config.now }),
-      settings: new SettingsService({ identityRepo, alarmRepo, vitalsRepo, recordsRepo, careRepo, memberRepo, now: config.now }),
-      devices: new DeviceService({ deviceRepo: new DeviceRepository(pool), vitalsRepo, settingsService, now: config.now }),
+      settings: new SettingsService({ identityRepo, deviceRepo, vitalsRepo, recordsRepo, medicationRepo, memberRepo, now: config.now }),
+      devices: new DeviceService({ deviceRepo, vitalsRepo, settingsService, now: config.now }),
       wearableService,
-      medicineScan: new MedicineScanService({ careRepo, recordsRepo, recognizeText: config.recognizeText ?? recognizeImageText, now: config.now }),
+      medicineScan: new MedicineScanService({ medicationRepo, recordsRepo, recognizeText: config.recognizeText ?? recognizeImageText, now: config.now }),
     }),
     notification: config.notificationController ?? new NotificationController({ notificationRepo, notificationDispatchService: notificationService }),
     // MediBot controllers come from the small container above

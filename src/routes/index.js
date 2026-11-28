@@ -5,7 +5,9 @@ import { createHealthRouter } from '../modules/health/health.routes.js';
 import { createWearableRouter } from '../modules/wearable/wearable.routes.js';
 import { createWebhookRouter } from '../modules/webhook/webhook.routes.js';
 import { createDashboardRouter } from '../modules/dashboard/dashboard.routes.js';
-import { createCareRouter } from '../modules/medication/medication.routes.js';
+import { createMedicationRouter } from '../modules/medication/medication.routes.js';
+import { createAppointmentRouter } from '../modules/appointment/appointment.routes.js';
+import { createContactRouter } from '../modules/caregiver/caregiver.routes.js';
 import { createRecordsRouter, createSharedRouter } from '../modules/records/records.routes.js';
 import { createVitalsRouter } from '../modules/vitals/vitals.routes.js';
 import { createEmergencyRouter } from '../modules/emergency/emergency.routes.js';
@@ -40,7 +42,9 @@ export function mountRoutes(app, c, config) {
   }
 
   app.use('/v1/me', createDashboardRouter(controllers.dashboard, jwtSecret, memberRepo));
-  app.use('/v1/me/care', createCareRouter(controllers.care, access));
+  app.use('/v1/me/care/appointments', createAppointmentRouter(controllers.appointment, access));
+  app.use('/v1/me/care/contacts', createContactRouter(controllers.caregiver, access));
+  app.use('/v1/me/care', createMedicationRouter(controllers.medication, access));
   app.use('/v1/me/records', createRecordsRouter(controllers.records, access));
   app.use('/v1/me/vitals', createVitalsRouter(controllers.vitals, access));
   app.use('/v1/me/emergency', createEmergencyRouter(controllers.emergency, { jwtSecret, memberRepo }));

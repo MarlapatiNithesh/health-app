@@ -34,11 +34,11 @@ function decodeCursor(cursor) {
 }
 
 export class RecordsService {
-  constructor({ recordsRepo, careRepo, memberRepo, shareRepo, timeseriesRepo, now = () => new Date() }) {
+  constructor({ recordsRepo, medicationRepo, memberRepo, caregiverRepo, timeseriesRepo, now = () => new Date() }) {
     this.recordsRepo = recordsRepo;
-    this.careRepo = careRepo;
+    this.medicationRepo = medicationRepo;
     this.memberRepo = memberRepo;
-    this.shareRepo = shareRepo;
+    this.caregiverRepo = caregiverRepo;
     this.timeseriesRepo = timeseriesRepo;
     this.now = now;
   }
@@ -60,7 +60,7 @@ export class RecordsService {
       this.recordsRepo.getLabReportRows(memberId),
       this.recordsRepo.listActiveConditions(memberId),
       this.recordsRepo.listTimeline(memberId, { limit: 4 }),
-      this.shareRepo.listContacts(memberId),
+      this.caregiverRepo.listContacts(memberId),
       this.recordsRepo.getAvailability(memberId, since),
     ]);
 
@@ -94,7 +94,7 @@ export class RecordsService {
     const { timeZone } = await this.#context(memberId);
     const [rows, contacts] = await Promise.all([
       this.recordsRepo.getLabReportRows(memberId, documentId),
-      this.shareRepo.listContacts(memberId),
+      this.caregiverRepo.listContacts(memberId),
     ]);
     const report = buildReportDto(rows, { timeZone, contacts });
     if (!report) throw new ApplicationError('Report not found', 404, 'not_found');
@@ -107,7 +107,7 @@ export class RecordsService {
   }
 
   async getCurrentMedications(memberId) {
-    const medications = await this.careRepo.listMedications(memberId, this.now());
+    const medications = await this.medicationRepo.listMedications(memberId, this.now());
     return { items: medications.map((med) => medicationDto(med)) };
   }
 
@@ -383,7 +383,7 @@ export class RecordsService {
 
     // 3. Medications
     if (/medic|tablet|pill|drug|rx|prescription/.test(q)) {
-      const meds = await this.careRepo.listMedications(memberId, this.now());
+      const meds = await this.medicationRepo.listMedications(memberId, this.now());
       const text = meds.length
         ? `You currently take ${list(meds.map((m) => [m.name, m.dose].filter(Boolean).join(' ')))}.`
         : "I don't see any active medications in your records.";
@@ -453,7 +453,7 @@ export class RecordsService {
 
     const [conditionRows, medicationRows, reportRows, discharge, adherence, loggedMetrics] = await Promise.all([
       wants('conditions_and_history') ? this.recordsRepo.listActiveConditions(memberId) : [],
-      wants('current_medications') ? this.careRepo.listMedications(memberId, now) : [],
+      wants('current_medications') ? this.medicationRepo.listMedications(memberId, now) : [],
       wants('latest_blood_report') ? this.recordsRepo.getLabReportRows(memberId) : [],
       wants('hospital_discharge_summary') ? this.recordsRepo.getLatestDocument(memberId, 'discharge_summary') : null,
       wants('last_14_days_of_vitals') ? this.#adherence(memberId, since, today, timeZone, now) : null,
@@ -551,8 +551,8 @@ export class RecordsService {
   }
 
   async #adherence(memberId, since, today, timeZone, now) {
-    await this.careRepo.ensureDoses(memberId, since, today, timeZone);
-    const { taken, total } = await this.careRepo.getAdherence(memberId, since, now);
+    await this.medicationRepo.ensureDoses(memberId, since, today, timeZone);
+    const { taken, total } = await this.medicationRepo.getAdherence(memberId, since, now);
     return { taken, total, percent: total > 0 ? Math.round((100 * taken) / total) : null };
   }
 }

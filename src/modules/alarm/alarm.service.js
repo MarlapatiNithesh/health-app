@@ -21,9 +21,10 @@ const minutesNow = (at, timeZone) => {
 const invalid = (field, message) => new ApplicationError('Validation failed', 422, 'validation_error', [{ field, message }]);
 
 export class AlarmService {
-  constructor({ alarmRepo, careRepo, vitalsRepo, nutritionRepo, settingsService, now = () => new Date() }) {
+  constructor({ alarmRepo, caregiverRepo, medicationRepo, vitalsRepo, nutritionRepo, settingsService, now = () => new Date() }) {
     this.repo = alarmRepo;
-    this.careRepo = careRepo;
+    this.caregiverRepo = caregiverRepo;
+    this.medicationRepo = medicationRepo;
     this.vitalsRepo = vitalsRepo;
     this.nutritionRepo = nutritionRepo;
     this.settings = settingsService;
@@ -36,10 +37,10 @@ export class AlarmService {
     const date = localDate(timeZone, at);
     const [stored, meds, totals, nutritionTarget, contacts] = await Promise.all([
       this.repo.getAlarmSettings(memberId),
-      this.careRepo.listMedications(memberId, at),
+      this.medicationRepo.listMedications(memberId, at),
       this.vitalsRepo.getDayTotalsForMetrics(memberId, date, ['hydration']),
       this.nutritionRepo.getWaterTargetGlasses(memberId),
-      this.repo.findContactName(memberId, settings.missedDose.caregiverContactId),
+      this.caregiverRepo.findContactName(memberId, settings.missedDose.caregiverContactId),
     ]);
 
     const { fastingStartsAt: savedFasting, ...savedWindows } = stored?.mealWindows ?? {};
@@ -96,7 +97,7 @@ export class AlarmService {
 
     if (body.medicationTones) {
       const ids = Object.keys(body.medicationTones);
-      const owned = new Set((await this.careRepo.getMedicationsByIds(memberId, ids)).map((m) => m.id));
+      const owned = new Set((await this.medicationRepo.getMedicationsByIds(memberId, ids)).map((m) => m.id));
       const stranger = ids.find((id) => !owned.has(id));
       if (stranger) throw new ApplicationError('Medication not found', 404, 'not_found');
       sections.medicationTones = { ...(stored.medicationTones ?? {}), ...body.medicationTones };
