@@ -48,6 +48,7 @@ export function AuthProvider({ children }) {
   const [token, setToken] = useState(getAccessToken);
   const [member, setMember] = useState(getStoredMember);
   const [nativeTelemetry, setNativeTelemetry] = useState(initialTelemetry);
+  const [profileError, setProfileError] = useState('');
 
   // Live health telemetry pushed by the native shell.
   useEffect(() => {
@@ -79,10 +80,16 @@ export function AuthProvider({ children }) {
 
   /** Loads the signed-in member's profile (name, goal, ...) and keeps it cached. */
   const refreshMember = useCallback(async () => {
-    const profile = await api.getProfile();
-    setMember(profile);
-    saveMember(profile);
-    return profile;
+    try {
+      const profile = await api.getProfile();
+      setMember(profile);
+      saveMember(profile);
+      setProfileError('');
+      return profile;
+    } catch (err) {
+      setProfileError(err?.message || 'We could not load your account.');
+      throw err;
+    }
   }, []);
 
   // On app start with a saved session, confirm it and load the profile once.
@@ -120,6 +127,7 @@ export function AuthProvider({ children }) {
         signIn,
         logout: endSession,
         refreshMember,
+        profileError,
         updateMemberProfile,
         nativeTelemetry,
         requestHealthPermissions,

@@ -61,7 +61,7 @@ function GuestFlow({ onSession }) {
 }
 
 export default function App() {
-  const { isAuthenticated, member, nativeTelemetry, signIn, refreshMember } = useAuth();
+  const { isAuthenticated, member, nativeTelemetry, signIn, refreshMember, profileError, logout } = useAuth();
 
   // After signing in the member may still need to pick a goal and switch on health data.
   // 'checking' waits briefly for the phone to report; 'needed' shows the health screen; 'ok' goes on to Home.
@@ -134,7 +134,24 @@ export default function App() {
   // ── Signed in, but setup is not finished ──────────────────────
   // goal === undefined means the profile has not loaded yet; null means the member has not chosen one.
   if (member && member.goal === undefined) {
-    return <ErrorBoundary><Frame><p className="m-auto text-sm text-slate-400">Loading your account…</p></Frame></ErrorBoundary>;
+    return (
+      <ErrorBoundary>
+        <Frame>
+          <div className="m-auto flex w-full max-w-sm flex-col items-center gap-4 px-6 text-center">
+            {profileError ? (
+              <>
+                <p className="text-xl font-bold text-slate-800">We could not load your account</p>
+                <p className="text-base text-slate-600">{profileError}</p>
+                <button type="button" onClick={() => refreshMember().catch(() => {})} className="w-full rounded-2xl bg-sky-600 px-6 py-4 text-lg font-bold text-white">Try again</button>
+                <button type="button" onClick={logout} className="w-full rounded-2xl border border-slate-300 px-6 py-4 text-lg font-semibold text-slate-700">Sign out</button>
+              </>
+            ) : (
+              <p className="text-base text-slate-500">Loading your account…</p>
+            )}
+          </div>
+        </Frame>
+      </ErrorBoundary>
+    );
   }
   if (member && !member.goal) {
     return (

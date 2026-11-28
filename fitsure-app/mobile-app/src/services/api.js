@@ -3,6 +3,7 @@ import { toNative } from '../native/nativeBridge';
 import { getAccessToken, refreshSession } from './session';
 
 const BASE_URL = '';
+const REQUEST_TIMEOUT_MS = 20000;
 
 async function request(endpoint, options = {}, canRefresh = true) {
   const token = getAccessToken();
@@ -24,11 +25,17 @@ async function request(endpoint, options = {}, canRefresh = true) {
     headers['Content-Type'] = 'application/json';
   }
 
-  const response = await fetch(`${BASE_URL}${endpoint}`, {
-    ...options,
-    headers,
-    ...(body !== undefined ? { body } : {}),
-  });
+  let response;
+  try {
+    response = await fetch(`${BASE_URL}${endpoint}`, {
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      ...options,
+      headers,
+      ...(body !== undefined ? { body } : {}),
+    });
+  } catch {
+    throw new Error('We could not reach FitSure. Check your internet connection and try again.');
+  }
 
   // An expired access token is renewed once, silently, then the request is repeated.
   // Sign-in and password endpoints answer 401 for wrong credentials, so they never trigger a refresh.
