@@ -1,4 +1,4 @@
-import { DocumentRepository } from '../../src/repositories/document-repository.js';
+import { DocumentRepository } from '../../src/modules/document/document.repository.js';
 
 const OCT = '2026-10-28T02:30:00Z';
 const JUL = '2026-07-14T02:30:00Z';

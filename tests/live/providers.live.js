@@ -5,10 +5,10 @@
 import { before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { loadOAuth2Client } from '../../src/config/oauth2-client.js';
-import { OAuth2Service } from '../../src/services/oauth2-service.js';
-import { BrevoUtil } from '../../src/util/brevo-util.js';
-import { EmailTemplates } from '../../src/constants/email-templates.js';
+import { loadOAuth2Client } from '../../src/integrations/oauth2/oauth2.client.js';
+import { OAuth2Service } from '../../src/integrations/oauth2/oauth2.service.js';
+import { BrevoUtil } from '../../src/integrations/email/brevo.client.js';
+import { EmailTemplates } from '../../src/integrations/email/email.templates.js';
 
 if (existsSync('.env')) process.loadEnvFile('.env');
 const env = process.env;

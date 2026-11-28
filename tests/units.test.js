@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import express from 'express';
 import { CacheManager } from '../src/cache/cache-manager.js';
 import { buildInsight, deltaLabel, minutesLabel } from '../src/domain/insights.js';
-import { DoseEscalationWorker } from '../src/workers/dose-escalation-worker.js';
+import { DoseEscalationWorker } from '../src/modules/caregiver/dose-escalation.worker.js';
 import { cors, rejectUnsafeInput, securityHeaders } from '../src/middleware/http-safety.js';
 import { dateOnly } from '../src/validation/schemas.js';
 

@@ -5,9 +5,9 @@ import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { createTestEnv } from './helpers/harness.js';
 import { seedAnna, uploadDocument } from './helpers/seed.js';
-import { globalS3Storage } from '../src/storage/s3-storage-service.js';
-import { ShareService } from '../src/services/share-service.js';
-import { ShareRepository } from '../src/repositories/share-repository.js';
+import { globalS3Storage } from '../src/integrations/storage/s3.storage.js';
+import { ShareService } from '../src/modules/share/share.service.js';
+import { ShareRepository } from '../src/modules/share/share.repository.js';
 import { classifyResult } from '../src/domain/lab-report.js';
 
 const UNKNOWN = '00000000-0000-4000-8000-000000000000';
@@ -244,7 +244,7 @@ describe('Health records screen', () => {
         `INSERT INTO timeseries (member_id, provider, metric_type, aggregation, recorded_at, local_date, value, unit)
          VALUES ($1,'manual','blood_pressure_systolic','instant',$2,$3,128,'mmHg'), ($1,'manual','blood_glucose','instant',$2,$3,126,'mg/dL')`,
         [anna.id, await env.instant(-1, '08:00'), new Intl.DateTimeFormat('en-CA', { timeZone: env.timeZone }).format(new Date(env.now.getTime() - 86_400_000))]);
-      await new (await import('../src/repositories/care-repository.js')).CareRepository(env.pool).ensureDoses(
+      await new (await import('../src/modules/medication/medication.repository.js')).CareRepository(env.pool).ensureDoses(
         anna.id, new Intl.DateTimeFormat('en-CA', { timeZone: env.timeZone }).format(new Date(env.now.getTime() - 13 * 86_400_000)),
         new Intl.DateTimeFormat('en-CA', { timeZone: env.timeZone }).format(env.now), env.timeZone);
       await env.pool.query(

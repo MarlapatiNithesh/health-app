@@ -3,9 +3,9 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import pg from 'pg';
 import { createApp } from '../../src/app.js';
-import { EmailService } from '../../src/services/email-service.js';
-import { ClinicalRecordRepository } from '../../src/repositories/clinical-record-repository.js';
-import { loadOAuth2Client } from '../../src/config/oauth2-client.js';
+import { EmailService } from '../../src/integrations/email/email.service.js';
+import { ClinicalRecordRepository } from '../../src/modules/clinical/clinical.repository.js';
+import { loadOAuth2Client } from '../../src/integrations/oauth2/oauth2.client.js';
 
 const MIGRATIONS = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'db', 'migrations');
 const ADMIN_URL = process.env.TEST_ADMIN_URL ?? 'postgres://postgres@localhost:5433/postgres';

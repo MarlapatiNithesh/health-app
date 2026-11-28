@@ -1,8 +1,8 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createTestEnv } from './helpers/harness.js';
-import { UsdaFoodDatabase, matchScore, per100gFrom } from '../src/integrations/usda-food-database.js';
-import { estimateMeal, atWeight, servingFrom } from '../src/services/meal-estimator.js';
+import { UsdaFoodDatabase, matchScore, per100gFrom } from '../src/integrations/food/usda.client.js';
+import { estimateMeal, atWeight, servingFrom } from '../src/modules/nutrition/meal-estimator.js';
 
 const nutrient = (nutrientId, value) => ({ nutrientId, value });
 const food = (description, dataType, nutrients) => ({ fdcId: Math.floor(Math.random() * 1e6), description, dataType, foodNutrients: nutrients });

@@ -235,7 +235,7 @@ describe('auth: signup, login, sessions, social', () => {
 
   it('ignores a spoofed X-Forwarded-For when the proxy is not trusted (default config)', async () => {
     const { createApp } = await import('../src/app.js');
-    const { EmailService } = await import('../src/services/email-service.js');
+    const { EmailService } = await import('../src/integrations/email/email.service.js');
     const { app } = createApp({
       jwtSecret: env.jwtSecret, pool: env.pool, startNotificationScheduler: false, startDoseEscalation: false,
       emailService: new EmailService({ brevo: { sendEmail: async () => ({}) }, appUrl: 'http://x' }), appUrl: 'http://x',

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import sharp from 'sharp';
 import { createTestEnv } from './helpers/harness.js';
 import { assessImageQuality } from '../src/domain/image-quality.js';
-import { FoodVisionClient } from '../src/integrations/food-vision.js';
+import { FoodVisionClient } from '../src/integrations/ai/food-vision.client.js';
 import { ApplicationError } from '../src/errors/application-error.js';
 
 // A textured "plate": gaussian noise (like food surface detail) with a few sharp-edged shapes on top.
