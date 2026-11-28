@@ -895,7 +895,7 @@ function Shell() {
 
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
-      {/* Dark status bar to match Fitsure dark obsidian theme (#050811) */}
+      {/* Dark status bar to match FitSure dark obsidian theme (#050811) */}
       <StatusBar style="light" backgroundColor="#050811" />
       <View style={styles.flex}>
         <WebView
@@ -994,14 +994,14 @@ function Shell() {
         {loading && !failed && (
           <View style={styles.overlay}>
             <ActivityIndicator size="large" color="#06B6D4" />
-            <Text style={styles.overlayTitle}>Loading Fitsure…</Text>
+            <Text style={styles.overlayTitle}>Loading FitSure…</Text>
           </View>
         )}
 
         {failed && (
           <View style={styles.overlay}>
             <ActivityIndicator size="large" color="#06B6D4" />
-            <Text style={styles.overlayTitle}>Connecting to Fitsure…</Text>
+            <Text style={styles.overlayTitle}>Connecting to FitSure…</Text>
             <TouchableOpacity style={styles.retryBtn} onPress={() => { setFailed(false); setUrlIndex(0); setWebKey((k) => k + 1); }}>
               <Text style={styles.retryBtnText}>Retry Connection</Text>
             </TouchableOpacity>
