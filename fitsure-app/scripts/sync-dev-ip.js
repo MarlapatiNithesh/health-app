@@ -1,3 +1,4 @@
+import { execSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -63,4 +64,12 @@ for (const dir of targetDirs) {
       console.warn(`[sync-dev-ip] Notice: Could not update ${expoEnv}: ${err.message}`);
     }
   }
+}
+
+// A USB phone/emulator reaches this PC's servers through adb reverse; without it the app shows "connection refused".
+try {
+  execSync('adb reverse tcp:8081 tcp:8081 && adb reverse tcp:4000 tcp:4000 && adb reverse tcp:5173 tcp:5173', { stdio: 'ignore' });
+  console.log('[sync-dev-ip] adb reverse set for ports 8081, 4000, 5173');
+} catch {
+  console.log('[sync-dev-ip] No Android device found over adb; skipping adb reverse');
 }
