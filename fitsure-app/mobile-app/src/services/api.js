@@ -1,6 +1,6 @@
 // API client for the FitSure backend (relative URLs go through the Vite proxy to the server).
 import { toNative } from '../native/nativeBridge';
-import { getAccessToken, refreshSession } from './session';
+import { clearSession, getAccessToken, refreshSession } from './session';
 
 const BASE_URL = '';
 const REQUEST_TIMEOUT_MS = 20000;
@@ -41,6 +41,9 @@ async function request(endpoint, options = {}, canRefresh = true) {
   // Sign-in and password endpoints answer 401 for wrong credentials, so they never trigger a refresh.
   if (response.status === 401 && token && canRefresh && !endpoint.startsWith('/auth/')) {
     if (await refreshSession()) return request(endpoint, options, false);
+    // No refresh token (or it was rejected): the saved session is dead, so sign the member out cleanly.
+    clearSession();
+    window.dispatchEvent(new Event('auth:expired'));
   }
 
   const contentType = response.headers.get('content-type') || '';
