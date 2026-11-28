@@ -117,6 +117,13 @@ export function HomeScreen({ onOpenScreen }) {
           )}
 
           <section className="space-y-3">
+            <SectionTitle>More things you can do</SectionTitle>
+            <BigButton variant="secondary" icon="restaurant" onClick={() => onOpenScreen?.('meals')}>Meals and water</BigButton>
+            <BigButton variant="secondary" icon="smart_toy" onClick={() => onOpenScreen?.('medibot')}>Ask MediBot a question</BigButton>
+            <BigButton variant="secondary" icon="shield_person" onClick={() => onOpenScreen?.('guardians')}>My guardians</BigButton>
+          </section>
+
+          <section className="space-y-3">
             <SectionTitle>Your numbers today</SectionTitle>
             {enabled.length === 0 ? (
               <Empty

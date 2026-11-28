@@ -285,4 +285,20 @@ export class EncounterRepository {
       return EncounterMapper.toModelRunDto(res.rows[0]);
     });
   }
+
+  /** One row per conversation with its opening question and size, newest first (no message bodies). */
+  async listConversationSummaries(patientId, limit = 30) {
+    const { rows } = await this.pool.query(
+      `SELECT s.id, s.risk_level AS "riskLevel", s.status, s.summary, s.started_at AS "startedAt",
+              (SELECT m.content FROM chat_messages m WHERE m.session_id = s.id AND m.role = 'user'
+                ORDER BY m.created_at ASC LIMIT 1) AS "firstMessage",
+              (SELECT count(*)::int FROM chat_messages m WHERE m.session_id = s.id AND m.role = 'user') AS "questionCount"
+         FROM chat_sessions s
+        WHERE s.patient_id = $1
+        ORDER BY s.started_at DESC
+        LIMIT $2`,
+      [patientId, limit],
+    );
+    return rows;
+  }
 }

@@ -152,6 +152,13 @@ export function MoreScreen({ openLogoutModal, onOpenScreen }) {
         <p className="text-lg text-slate-700">Choose the size that is easiest for you to read.</p>
       </section>
 
+      <section className="space-y-3">
+        <SectionTitle>Safety</SectionTitle>
+        <BigButton variant="secondary" icon="shield_person" onClick={() => onOpenScreen?.('guardians')}>My guardians and safety alerts</BigButton>
+        <BigButton variant="secondary" icon="smart_toy" onClick={() => onOpenScreen?.('medibot')}>Ask MediBot a question</BigButton>
+        <BigButton variant="secondary" icon="restaurant" onClick={() => onOpenScreen?.('meals')}>Meals and water</BigButton>
+      </section>
+
       <PeopleSection toast={toast} />
       <MedicalIdSection />
 

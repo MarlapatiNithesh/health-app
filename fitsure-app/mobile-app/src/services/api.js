@@ -126,6 +126,27 @@ export const api = {
 
   getRecordMedications: () => request('/v1/me/records/medications'),
 
+  // ── Meals and water ──
+  getNutritionDay: () => request('/v1/me/nutrition'),
+  getNutritionHistory: (days = 14) => request(`/v1/me/nutrition/history?days=${days}`),
+  logMeal: (payload) => request('/v1/me/nutrition/meals', { method: 'POST', body: payload }),
+  deleteMeal: (id) => request(`/v1/me/nutrition/meals/${id}`, { method: 'DELETE' }),
+  logWater: (glasses = 1) => request('/v1/me/nutrition/water', { method: 'POST', body: { glasses } }),
+  searchFoods: (q) => request(`/v1/me/nutrition/search?q=${encodeURIComponent(q)}`),
+
+  // ── MediBot ──
+  sendMediBotMessage: (payload) => request('/v1/medibot/chat', { method: 'POST', body: payload }),
+  listMediBotChats: () => request('/v1/medibot/history'),
+  getMediBotChat: (id) => request(`/v1/medibot/encounters/${id}`),
+
+  // ── Guardians ──
+  getGuardians: () => request('/v1/me/guardians'),
+  getGuardianStatus: () => request('/v1/me/guardians/status'),
+  getGuardianAlerts: () => request('/v1/me/guardians/alerts'),
+  addGuardian: (payload) => request('/v1/me/guardians', { method: 'POST', body: payload }),
+  removeGuardian: (id) => request(`/v1/me/guardians/${id}`, { method: 'DELETE' }),
+  setGuardianTriggers: (payload) => request('/v1/me/guardians/triggers', { method: 'PUT', body: payload }),
+
   getIdentity: () => request('/v1/me/identity'),
 
   getEmergency: () => request('/v1/me/emergency'),

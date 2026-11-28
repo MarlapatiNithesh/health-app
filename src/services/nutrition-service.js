@@ -5,9 +5,10 @@ import {
 } from '../domain/nutrition.js';
 import { assessImageQuality } from '../domain/image-quality.js';
 import { atWeight, estimateMeal, sumNutrition } from './meal-estimator.js';
-import { addDays, localDate, weekdayShort } from '../util/time.js';
+import { addDays, friendlyDayLabel, localDate, localTime, weekdayShort } from '../util/time.js';
 
 const round1 = (value) => Math.round(value * 10) / 10;
+const MEAL_WORDS = { breakfast: 'Breakfast', lunch: 'Lunch', dinner: 'Dinner', snack: 'Snack', other: 'Other' };
 const notFound = () => new ApplicationError('Meal not found', 404, 'not_found');
 
 /** Looks a product up on Open Food Facts (public, free). Returns null when the code is unknown. */
@@ -305,6 +306,49 @@ export class NutritionService {
   }
 
   /** Last `days` days ending today: calories as a share of the target, water, weight change, active minutes. */
+  /** What the member ate over the last `days` days, newest day first, with water, in plain words. */
+  async getHistory(memberId, days) {
+    const { timeZone, date: today } = await this.#context(memberId);
+    const from = addDays(today, -(days - 1));
+    const [profile, meals, water] = await Promise.all([
+      this.repo.getProfile(memberId),
+      this.repo.listMealsInRange(memberId, from, today),
+      this.vitalsRepo.getDailyTotals(memberId, from, today, 'hydration'),
+    ]);
+
+    const byDay = new Map();
+    for (const meal of meals) {
+      if (!byDay.has(meal.forDate)) byDay.set(meal.forDate, []);
+      byDay.get(meal.forDate).push(meal);
+    }
+    const dayList = [...byDay.entries()].map(([date, list]) => ({
+      date,
+      label: friendlyDayLabel(date, today),
+      calories: Math.round(list.reduce((sum, m) => sum + (m.calories ?? 0), 0)),
+      waterGlasses: round1((water.get(date) ?? 0) / ML_PER_GLASS),
+      meals: list.map((m) => ({
+        id: m.id,
+        mealType: m.mealType,
+        mealLabel: MEAL_WORDS[m.mealType] ?? 'Meal',
+        title: m.title,
+        calories: Math.round(m.calories ?? 0),
+        time: localTime(m.loggedAt, timeZone),
+        notes: m.notes ?? null,
+      })),
+    }));
+    const target = profile?.calorieTarget ?? null;
+    return {
+      windowDays: days,
+      targetKcal: target,
+      summary: {
+        daysLogged: dayList.length,
+        averageKcal: dayList.length ? Math.round(dayList.reduce((s, d) => s + d.calories, 0) / dayList.length) : null,
+        mealCount: meals.length,
+      },
+      days: dayList,
+    };
+  }
+
   async getStats(memberId, days) {
     const { timeZone, date: today } = await this.#context(memberId);
     const from = addDays(today, -(days - 1));

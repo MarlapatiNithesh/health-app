@@ -112,4 +112,14 @@ export class NutritionRepository {
     const { rows } = await this.pool.query('SELECT water_target_glasses AS g FROM nutrition_profiles WHERE member_id = $1', [memberId]);
     return rows[0]?.g ?? null;
   }
+
+  async listMealsInRange(memberId, fromDate, toDate, client = this.pool) {
+    const { rows } = await client.query(
+      `SELECT ${MEAL_SELECT} FROM meal_logs
+        WHERE member_id = $1 AND for_date >= $2::date AND for_date <= $3::date
+        ORDER BY for_date DESC, logged_at DESC, id`,
+      [memberId, fromDate, toDate],
+    );
+    return rows;
+  }
 }

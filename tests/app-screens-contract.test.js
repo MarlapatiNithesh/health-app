@@ -102,6 +102,58 @@ describe('app screens: the fields each screen reads exist in the live API', () =
     expectFields(devices, ['items'], 'devices');
   });
 
+  it('Meals (day, history, adding, water)', async () => {
+    const day = (await anna.get('/v1/me/nutrition')).body;
+    expectFields(day, ['energy.consumedKcal', 'energy.targetKcal', 'water.glasses', 'water.targetGlasses', 'sections', 'allergies'], 'nutrition day');
+    assert.ok(day.sections.every((sec) => 'mealType' in sec && Array.isArray(sec.meals) && 'calories' in sec));
+    const logged = await env.api('POST', '/v1/me/nutrition/meals', fresh.token, { title: 'Toast and tea', mealType: 'breakfast', calories: 210 });
+    assert.equal(logged.status, 201);
+    expectFields(logged.body, ['meal.id'], 'a saved meal');
+    const mine = (await env.api('GET', '/v1/me/nutrition', fresh.token)).body;
+    const meal = mine.sections.find((sec) => sec.mealType === 'breakfast').meals[0];
+    expectFields(meal, ['id', 'title', 'calories', 'loggedAt'], 'a meal row');
+    assert.equal((await env.api('POST', '/v1/me/nutrition/water', fresh.token, { glasses: 1 })).status, 201);
+    const history = (await env.api('GET', '/v1/me/nutrition/history?days=14', fresh.token)).body;
+    expectFields(history, ['summary.daysLogged', 'summary.averageKcal', 'summary.mealCount', 'days'], 'meal history');
+    expectFields(history.days[0], ['label', 'calories', 'waterGlasses', 'meals'], 'a meal-history day');
+    expectFields(history.days[0].meals[0], ['id', 'mealLabel', 'title', 'calories', 'time'], 'a meal-history meal');
+    assert.equal((await env.api('DELETE', `/v1/me/nutrition/meals/${meal.id}`, fresh.token)).status, 200);
+  });
+
+  it('MediBot (chat, answering a question, past chats)', async () => {
+    const first = (await env.api('POST', '/v1/medibot/chat', fresh.token, { message: 'I have had a headache since this morning' })).body;
+    expectFields(first, ['encounterId', 'content', 'riskLevel'], 'a MediBot reply');
+    const q = first.interactiveQuestion;
+    assert.ok(q, 'a symptom starts a guided question');
+    expectFields(q, ['question', 'field', 'type', 'options'], 'a guided question');
+    const answered = await env.api('POST', '/v1/medibot/chat', fresh.token, { encounterId: first.encounterId, message: '5', field: q.field, answerValue: 5 });
+    assert.equal(answered.status, 200);
+    expectFields(answered.body, ['content', 'encounterId'], 'the answer reply');
+    const past = (await env.api('GET', '/v1/medibot/history', fresh.token)).body;
+    expectFields(past.items[0], ['id', 'title', 'startedAt', 'concern.label', 'concern.level', 'state.label'], 'a past chat');
+    const detail = (await env.api('GET', `/v1/medibot/encounters/${first.encounterId}`, fresh.token)).body;
+    expectFields(detail, ['id', 'riskLevel', 'messages'], 'an opened chat');
+    expectFields(detail.messages[0], ['role', 'content'], 'a chat message');
+  });
+
+  it('Guardians (list, status, alerts, adding, triggers)', async () => {
+    const g = (await anna.get('/v1/me/guardians')).body;
+    expectFields(g, ['guardians', 'slots.used', 'slots.max', 'triggers'], 'guardians');
+    expectFields(g.triggers[0], ['key', 'plainTitle', 'plainText', 'enabled'], 'a trigger');
+    const status = (await anna.get('/v1/me/guardians/status')).body;
+    expectFields(status, ['ok', 'breached'], 'guardian status');
+    const added = await env.api('POST', '/v1/me/guardians', fresh.token, { name: 'Priya', email: 'priya@family.test', relationship: 'daughter', accessLevel: 'standard', alertChannels: ['email'] });
+    assert.equal(added.status, 201);
+    expectFields(added.body, ['guardian.id', 'guardian.name'], 'a new guardian');
+    const toggled = await env.api('PUT', '/v1/me/guardians/triggers', fresh.token, { dehydration: { enabled: false } });
+    assert.equal(toggled.status, 200);
+    const mine = (await env.api('GET', '/v1/me/guardians', fresh.token)).body;
+    expectFields(mine.guardians[0], ['id', 'name', 'relationship', 'email'], 'a guardian row');
+    assert.equal(mine.triggers.find((t) => t.key === 'dehydration').enabled, false);
+    assert.equal((await env.api('DELETE', `/v1/me/guardians/${added.body.guardian.id}`, fresh.token)).status, 200);
+    expectFields((await anna.get('/v1/me/guardians/alerts')).body, ['items'], 'guardian alerts');
+  });
+
   it('a brand new member sees empty states, never made-up data', async () => {
     const blank = await env.createUser();
     const today = (await env.api('GET', '/v1/me/today', blank.token)).body;

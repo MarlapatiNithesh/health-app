@@ -37,6 +37,19 @@ export function Title({ children, sub }) {
   );
 }
 
+/** Top of a screen opened from another screen: a big Back button and the title. */
+export function SubHeader({ title, sub, onBack }) {
+  return (
+    <header className="space-y-3">
+      <button type="button" onClick={onBack} className="flex min-h-[52px] items-center gap-2 rounded-2xl border-2 border-slate-400 px-4 text-lg font-bold">
+        <span className="material-symbols-outlined text-[26px]" aria-hidden="true">arrow_back</span>
+        Back
+      </button>
+      <Title sub={sub}>{title}</Title>
+    </header>
+  );
+}
+
 export const SectionTitle = ({ children }) => <h2 className="text-[22px] font-bold">{children}</h2>;
 
 export const Card = ({ children, className = '' }) => (

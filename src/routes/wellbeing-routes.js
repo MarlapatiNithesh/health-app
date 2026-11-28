@@ -16,6 +16,7 @@ export function createNutritionRouter(controller, access) {
   const scanLimit = rateLimit({ keyPrefix: 'nutrition-scan', windowMs: 60_000, max: 20 });
   router.get('/', asyncHandler(controller.getDay));
   router.get('/day', asyncHandler(controller.getDay));
+  router.get('/history', asyncHandler(controller.getHistory));
   router.get('/stats', asyncHandler(controller.getStats));
   router.post('/meals', asyncHandler(controller.logMeal));
   router.patch('/meals/:id', asyncHandler(controller.updateMeal));

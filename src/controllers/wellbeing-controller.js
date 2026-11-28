@@ -1,7 +1,7 @@
 import multer from 'multer';
 import { ApplicationError } from '../errors/application-error.js';
 import { detectFileType } from '../util/file-type.js';
-import { idParam, parse } from '../validation/schemas.js';
+import { historyDaysQuery, idParam, parse } from '../validation/schemas.js';
 import { clampInt } from '../util/paging.js';
 import {
   alarmSettingsBody, barcodeBody, baselineBody, dayQuery, guardianBody, guardianTriggersBody, guardianUpdateBody,
@@ -16,6 +16,7 @@ export class NutritionController {
   constructor(service) { this.service = service; }
 
   getDay = async (req, res) => ok(res, await this.service.getDay(req.memberId, parse(dayQuery, req.query).date));
+  getHistory = async (req, res) => ok(res, await this.service.getHistory(req.memberId, parse(historyDaysQuery, req.query).days));
   getStats = async (req, res) => ok(res, await this.service.getStats(req.memberId, parse(statsQuery, req.query).days));
   logMeal = async (req, res) => ok(res, await this.service.logMeal(req.memberId, parse(mealCreateBody, req.body)), 201);
   updateMeal = async (req, res) => ok(res, await this.service.updateMeal(req.memberId, parse(idParam, req.params).id, parse(mealUpdateBody, req.body)));

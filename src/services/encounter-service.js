@@ -2,6 +2,9 @@ import { ApplicationError } from '../errors/application-error.js';
 import { globalCache } from '../cache/cache-manager.js';
 import { EncounterMapper } from '../mappers/index.js';
 
+const CONCERN_WORDS = { low: 'Nothing worrying', medium: 'Worth watching', high: 'See a doctor soon' };
+const STATE_WORDS = { in_progress: 'Not finished', complete: 'Finished', high_risk: 'Needs a doctor', abandoned: 'Stopped' };
+
 export class EncounterService {
   constructor(encounterRepo) {
     this.encounterRepo = encounterRepo;
@@ -12,6 +15,23 @@ export class EncounterService {
     globalCache.invalidatePrefix('encounter:');
     globalCache.invalidatePrefix('api:');
     return EncounterMapper.toDto(encounter);
+  }
+
+  /** Past MediBot conversations in plain words: what was asked, when, and how worried to be. */
+  async listConversations(patientId, limit = 30) {
+    const rows = await this.encounterRepo.listConversationSummaries(patientId, limit);
+    return rows.map((r) => {
+      const first = (r.firstMessage ?? '').trim();
+      return {
+        id: r.id,
+        title: first ? (first.length > 90 ? `${first.slice(0, 87)}...` : first) : 'Conversation with MediBot',
+        startedAt: r.startedAt,
+        questionCount: r.questionCount,
+        concern: { level: r.riskLevel, label: CONCERN_WORDS[r.riskLevel] ?? 'Nothing worrying' },
+        state: { value: r.status, label: STATE_WORDS[r.status] ?? 'Finished' },
+        summary: r.summary ?? null,
+      };
+    });
   }
 
   async getEncounter(patientId, encounterId) {

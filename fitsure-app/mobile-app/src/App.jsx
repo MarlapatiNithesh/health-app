@@ -8,6 +8,9 @@ import { RecordsScreen } from './components/screens/RecordsScreen';
 import { MedicinesScreen } from './components/screens/MedicinesScreen';
 import { VitalsScreen } from './components/screens/VitalsScreen';
 import { MoreScreen } from './components/screens/MoreScreen';
+import { MealsScreen } from './components/screens/MealsScreen';
+import { MediBotScreen } from './components/screens/MediBotScreen';
+import { GuardiansScreen } from './components/screens/GuardiansScreen';
 
 // Sign-in journey
 import LandingScreen from './components/screens/LandingScreen';
@@ -160,17 +163,20 @@ export default function App() {
     <ErrorBoundary>
       <MobileShell
         currentTab={currentTab}
-        setCurrentTab={setCurrentTab}
+        setCurrentTab={(tab) => { setActiveScreen(null); setCurrentTab(tab); }}
         openSosModal={() => setShowSosModal(true)}
         openNotificationsModal={() => setShowNotifications(true)}
       >
-        {(currentTab === 'today' || currentTab === 'home') && (
+        {activeScreen === 'meals' && <MealsScreen onBack={back} />}
+        {activeScreen === 'medibot' && <MediBotScreen onBack={back} />}
+        {activeScreen === 'guardians' && <GuardiansScreen onBack={back} />}
+        {!activeScreen && (currentTab === 'today' || currentTab === 'home') && (
           <HomeScreen onOpenScreen={handleOpenScreen} />
         )}
-        {(currentTab === 'medicines' || currentTab === 'care') && <MedicinesScreen />}
-        {currentTab === 'vitals' && <VitalsScreen />}
-        {currentTab === 'records' && <RecordsScreen />}
-        {currentTab === 'more' && (
+        {!activeScreen && (currentTab === 'medicines' || currentTab === 'care') && <MedicinesScreen />}
+        {!activeScreen && currentTab === 'vitals' && <VitalsScreen />}
+        {!activeScreen && currentTab === 'records' && <RecordsScreen />}
+        {!activeScreen && currentTab === 'more' && (
           <MoreScreen openLogoutModal={() => setShowLogoutModal(true)} onOpenScreen={handleOpenScreen} />
         )}
       </MobileShell>

@@ -41,6 +41,11 @@ export class EncounterController {
     res.json({ encounters });
   });
 
+  listConversations = asyncHandler(async (req, res) => {
+    const limit = clampInt(req.query.limit, { min: 1, max: 100, fallback: 30 });
+    res.json({ status: 'ok', items: await this.encounterService.listConversations(req.memberId, limit) });
+  });
+
   updateStatus = asyncHandler(async (req, res) => {
     const encounterId = req.params.encounterId || req.params.id;
     const updated = await this.encounterService.updateStatus(req.memberId, encounterId, req.body || {});

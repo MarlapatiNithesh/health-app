@@ -24,6 +24,12 @@ export const nutritionPaths = {
       description: 'Calories against target, macros against targets, water, glycaemic label, latest glucose and meals by section. Targets are `null` until the member saves a baseline; nothing is invented.',
     })
   },
+  '/v1/me/nutrition/history': {
+    get: op({
+      summary: 'Meals by day, newest first, with water and a summary, in plain words', tags: ['Nutrition'], errors: consent,
+      params: [query('days', int({ minimum: 1, maximum: 90, default: 14 }))],
+    }),
+  },
   '/v1/me/nutrition/stats': {
     get: op({
       summary: 'Statistics: calories per day, water, weight change', tags: ['Nutrition'], errors: consent,

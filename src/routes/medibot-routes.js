@@ -66,6 +66,8 @@ export function createMedibotRouter({
     }
   );
 
+  router.get('/history', auth, consentGate, encounterController.listConversations);
+
   router.use(createClinicalRouter({ authMiddleware: auth, consentMiddleware: consentGate, clinicalController }));
   router.use(createEncounterRouter({ authMiddleware: auth, consentMiddleware: consentGate, encounterController }));
   router.use(createDocumentRouter({ authMiddleware: auth, consentMiddleware: consentGate, documentController, upload }));
