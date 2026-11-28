@@ -162,26 +162,6 @@ export class NotificationController {
     res.json(result);
   };
 
-  simulateStream = async (req, res) => {
-    const memberId = req.memberId;
-    if (this.dispatch?.evaluateRealMemberTelemetry) {
-      await this.dispatch.evaluateRealMemberTelemetry(memberId).catch(() => {});
-    }
-    const { streamKey, options = {} } = req.body ?? {};
-
-    if (!streamKey) {
-      throw new ApplicationError('streamKey is required (e.g. stream1_hypoglycemia, stream1_tachycardia, stream2_morning_hydration, etc.)', 400, 'validation_error');
-    }
-
-    const result = await this.dispatch.simulateStream(memberId, streamKey, options);
-    res.json({
-      success: true,
-      streamKey,
-      result,
-      message: `Stream "${streamKey}" successfully triggered and evaluated!`,
-    });
-  };
-
   createChronoRegimen = async (req, res) => {
     const memberId = req.memberId;
     if (this.dispatch?.evaluateRealMemberTelemetry) {
@@ -257,30 +237,6 @@ export class NotificationController {
       unreadCount,
       totalCount: mapped.length,
     });
-  };
-
-  sendTestNotification = async (req, res) => {
-    const memberId = req.memberId;
-    if (this.dispatch?.evaluateRealMemberTelemetry) {
-      await this.dispatch.evaluateRealMemberTelemetry(memberId).catch(() => {});
-    }
-    const {
-      category = 'medibot_ping',
-      title    = '🧪 Test Notification',
-      body     = 'This is a test push notification from MediBot.',
-    } = req.body ?? {};
-
-    const result = await this.dispatch.dispatch({
-      memberId,
-      category,
-      priority: 'normal',
-      title,
-      body,
-      sourceType: 'manual_test',
-      idempotencyKey: `test_${memberId}_${Date.now()}`,
-    });
-
-    res.json({ ...result, message: 'Test notification dispatched' });
   };
 
   #mapToken(row) {

@@ -26,9 +26,8 @@ const SESSION_ROUTES = [
   ['PUT', '/medibot/encounters/:x/symptom-state'], ['PUT', '/medibot/encounters/:x/status'], ['POST', '/medibot/encounters/:x/messages'],
   ['POST', '/medibot/documents'], ['GET', '/medibot/documents'], ['GET', '/medibot/documents/:x'], ['POST', '/medibot/documents/:x/commit'],
   ['POST', '/medibot/chat'], ['POST', '/medibot/rag'], ['POST', '/medibot/rules/validate'],
-  ['DELETE', '/v1/notifications/tokens/:x'], ['POST', '/v1/notifications/simulate-stream'], ['POST', '/v1/notifications/sync-live'],
+  ['DELETE', '/v1/notifications/tokens/:x'], ['POST', '/v1/notifications/sync-live'],
   ['POST', '/v1/notifications/chrono-regimen'], ['POST', '/v1/notifications/:x/engage'], ['POST', '/v1/notifications/:x/action'],
-  ['POST', '/v1/notifications/test'],
 ];
 const WEBHOOK_ROUTES = [['POST', '/api/webhooks/health'], ['POST', '/v1/webhooks/open-wearables'], ['POST', '/api/webhooks/providers/garmin/webhooks']];
 

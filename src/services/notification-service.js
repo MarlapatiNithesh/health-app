@@ -937,63 +937,6 @@ export class NotificationService {
 
   // ── SIMULATION / TEST DISPATCHER FOR ALL 4 STREAMS ──
 
-  async simulateStream(memberId, streamKey, options = {}) {
-    logger.info(`[NotifService] Simulating stream=${streamKey} for member=${memberId}`);
-
-    switch (streamKey) {
-      case 'stream1_emergency':
-      case 'stream1_hypoglycemia':
-        return this.onHypoglycemiaAlert(memberId, { glucose: options.glucose || 62 });
-
-      case 'stream1_tachycardia':
-        return this.onRestingTachycardiaAlert(memberId, { hr: options.hr || 135 });
-
-      case 'stream1_hypoxia':
-        return this.onCriticalHypoxiaAlert(memberId, { spo2: options.spo2 || 88 });
-
-      case 'stream1_drug_interaction':
-        return this.onDrugInteractionDetected(memberId, {
-          drug: options.drug || 'Warfarin',
-          interactingWith: options.interactingWith || 'Aspirin',
-          severity: 'UNSAFE',
-          reason: 'Severe risk of internal gastrointestinal hemorrhage and bleeding.',
-        });
-
-      case 'stream2_morning_hydration':
-        return this.onMorningHydrationKickstart(memberId);
-
-      case 'stream2_midday_pacing':
-      case 'stream2_midday_steps': {
-        return this.onMiddayPacing(memberId, {
-          currentWaterMl: options.currentWaterMl || 1000,
-          currentSteps: options.currentSteps ?? null,
-          targetWaterMl: options.targetWaterMl || 2000,
-          targetSteps: options.targetSteps || 10000,
-        });
-      }
-
-      case 'stream2_evening_trail':
-        return this.onEveningTrailBoost(memberId, {
-          distanceKm: options.distanceKm || 1.5,
-          currentWaterMl: options.currentWaterMl || 1500,
-        });
-
-      case 'stream3_medibot_regimen':
-        return this.createChronoRegimenFromPrescription(memberId);
-
-      case 'stream4_bedtime_taper':
-      case 'stream4_nocturia':
-        return this.onBedtimeNocturiaTaper(memberId);
-
-      case 'stream4_step_suppression':
-      case 'stream4_bedtime_reset':
-        return this.onBedtimeStreakReset(memberId, { stepsLogged: options.stepsLogged || 5561 });
-
-      default:
-        throw new Error(`Unknown streamKey: ${streamKey}`);
-    }
-  }
-
   // ─────────────────────────────────────────────────────────────
   // 4. TELEMETRY INGESTION HOOKS
   // ─────────────────────────────────────────────────────────────
