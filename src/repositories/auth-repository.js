@@ -195,48 +195,15 @@ export class AuthRepository {
     return rows[0] ?? null;
   }
 
-  /* ─── Refresh-token sessions (auth_sessions table) ─── */
+  /* ─── Session version: bumping it invalidates every refresh token the member holds ─── */
 
-  async saveRefreshToken(memberId, tokenHash, { ttlSeconds = 604800, userAgent = null, ip = null } = {}, client = this.pool) {
-    await client.query(
-      "DELETE FROM auth_sessions WHERE member_id = $1 AND expires_at < now() - interval '1 day'",
-      [memberId],
-    );
-    const { rows } = await client.query(
-      `INSERT INTO auth_sessions (member_id, token_hash, expires_at, user_agent, ip)
-       VALUES ($1, $2, now() + make_interval(secs => $3), $4, $5)
-       RETURNING member_id AS "memberId", expires_at AS "expiresAt"`,
-      [memberId, tokenHash, ttlSeconds, userAgent, ip],
-    );
-    return rows[0];
-  }
-
-  async findRefreshToken(tokenHash, client = this.pool) {
-    const { rows } = await client.query(
-      `SELECT member_id AS "memberId", used_at AS "usedAt", expires_at AS "expiresAt"
-         FROM auth_sessions WHERE token_hash = $1`,
-      [tokenHash],
-    );
+  async getSessionVersion(memberId, client = this.pool) {
+    const { rows } = await client.query('SELECT session_version AS "version", status FROM members WHERE id = $1', [memberId]);
     return rows[0] ?? null;
   }
 
-  /** Atomically marks an unused, unexpired token as used. Returns null when another request already claimed it. */
-  async markRefreshUsed(tokenHash, client = this.pool) {
-    const { rows } = await client.query(
-      `UPDATE auth_sessions SET used_at = now()
-        WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now()
-        RETURNING member_id AS "memberId"`,
-      [tokenHash],
-    );
-    return rows[0] ?? null;
-  }
-
-  async deleteRefreshToken(tokenHash, client = this.pool) {
-    await client.query('DELETE FROM auth_sessions WHERE token_hash = $1', [tokenHash]);
-  }
-
-  async deleteAllRefreshTokens(memberId, client = this.pool) {
-    await client.query('DELETE FROM auth_sessions WHERE member_id = $1', [memberId]);
+  async revokeAllSessions(memberId, client = this.pool) {
+    await client.query('UPDATE members SET session_version = session_version + 1 WHERE id = $1', [memberId]);
   }
 
   async saveSignupIdentity(memberId, { avatarUrl, identity }) {

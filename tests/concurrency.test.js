@@ -69,13 +69,6 @@ describe('concurrency: parallel requests never corrupt state', () => {
     for (const r of rows) assert.equal(r.n, 1, `duplicate refill for ${r.med}`);
   });
 
-  it('refresh-token rotation is atomic: replaying one token in parallel yields exactly one session', async () => {
-    const user = await env.createUser();
-    const results = await burst(N, () => env.api('POST', '/auth/refresh', null, { refreshToken: user.refreshToken }));
-    assert.equal(count(results, 200), 1, results.map((r) => r.status).join());
-    assert.equal(results.filter((r) => r.status !== 200).every((r) => r.status === 401), true);
-  });
-
   it('parallel signups with one email: one account, the rest 409', async () => {
     const email = `race${Date.now()}@fitsure.test`;
     const results = await burst(N, () => env.api('POST', '/auth/signup', null, { email, password: 'supersecret1', fullName: 'R', acceptTerms: true }));

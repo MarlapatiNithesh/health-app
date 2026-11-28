@@ -56,25 +56,15 @@ describe('auth: signup, login, sessions, social', () => {
     assert.deepEqual(bad.body.error.message, ghost.body.error.message);
   });
 
-  it('rotates refresh tokens and revokes every session when a used token is replayed', async () => {
+  it('refresh issues a fresh session and rejects garbage and access tokens', async () => {
     const s = await signup();
     const first = (await env.api('POST', '/auth/login', null, { email: s.body.member.email, password: 'supersecret1' })).body;
-    const rotated = await env.api('POST', '/auth/refresh', null, { refreshToken: first.refreshToken });
-    assert.equal(rotated.status, 200);
-    assert.notEqual(rotated.body.refreshToken, first.refreshToken);
-    const replay = await env.api('POST', '/auth/refresh', null, { refreshToken: first.refreshToken });
-    assert.equal(replay.body.error.code, 'refresh_reused');
-    const afterRevoke = await env.api('POST', '/auth/refresh', null, { refreshToken: rotated.body.refreshToken });
-    assert.equal(afterRevoke.status, 401);
-  });
-
-  it('logout kills only that session', async () => {
-    const s = await signup();
-    const a = (await env.api('POST', '/auth/login', null, { email: s.body.member.email, password: 'supersecret1' })).body;
-    const b = (await env.api('POST', '/auth/login', null, { email: s.body.member.email, password: 'supersecret1' })).body;
-    await env.api('POST', '/auth/logout', null, { refreshToken: a.refreshToken });
-    assert.equal((await env.api('POST', '/auth/refresh', null, { refreshToken: a.refreshToken })).status, 401);
-    assert.equal((await env.api('POST', '/auth/refresh', null, { refreshToken: b.refreshToken })).status, 200);
+    const refreshed = await env.api('POST', '/auth/refresh', null, { refreshToken: first.refreshToken });
+    assert.equal(refreshed.status, 200);
+    assert.ok(refreshed.body.accessToken && refreshed.body.refreshToken);
+    assert.equal((await env.api('POST', '/auth/refresh', null, { refreshToken: 'nonsense' })).status, 401);
+    assert.equal((await env.api('POST', '/auth/refresh', null, { refreshToken: first.accessToken })).status, 401);
+    assert.equal((await env.api('GET', '/v1/me/records', refreshed.body.refreshToken)).status, 401, 'a refresh token is not an access token');
   });
 
   it('forgot-password never reveals whether the account exists and emails a reset link', async () => {

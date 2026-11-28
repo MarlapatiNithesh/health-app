@@ -13,7 +13,7 @@ export class ClinicalRecordRepository {
   async findPatientById(patientId) {
     const res = await this.pool.query(
       `SELECT p.id, p.abha_id AS "abhaId", p.mrn, p.sex_at_birth AS "sexAtBirth",
-              p.ethnicity_code AS "ethnicityCode", p.blood_group AS "bloodGroup",
+              p.ethnicity_code AS "ethnicityCode", m.blood_group AS "bloodGroup",
               p.preferred_language AS "preferredLanguage", p.notification_channels AS "notificationChannels",
               p.units_system AS "unitsSystem", p.privacy_level AS "privacyLevel",
               p.emergency_contact AS "emergencyContact", p.preferences, p.lifestyle, p.goals,
@@ -33,15 +33,16 @@ export class ClinicalRecordRepository {
         `UPDATE members
             SET health_consent_at = COALESCE(health_consent_at, now()),
                 health_consent_version = COALESCE(health_consent_version, '1.0'),
+                blood_group = COALESCE($2, blood_group),
                 updated_at = now()
           WHERE id = $1`,
-        [memberId]
+        [memberId, initialData.bloodGroup ?? null]
       );
       const res = await client.query(
         `INSERT INTO patients (
-          id, abha_id, mrn, sex_at_birth, blood_group, preferred_language,
+          id, abha_id, mrn, sex_at_birth, preferred_language,
           emergency_contact, preferences, lifestyle, goals
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
         ON CONFLICT (id) DO UPDATE SET
           emergency_contact = COALESCE(EXCLUDED.emergency_contact, patients.emergency_contact),
           preferences = COALESCE(EXCLUDED.preferences, patients.preferences),
@@ -52,7 +53,6 @@ export class ClinicalRecordRepository {
           initialData.abhaId ?? null,
           initialData.mrn ?? null,
           initialData.sexAtBirth ?? null,
-          initialData.bloodGroup ?? null,
           initialData.preferredLanguage ?? 'en-IN',
           JSON.stringify(initialData.emergencyContact ?? {}),
           JSON.stringify(initialData.preferences ?? {}),
@@ -71,10 +71,6 @@ export class ClinicalRecordRepository {
       const values = [patientId];
       let idx = 2;
 
-      if (updateData.bloodGroup !== undefined) {
-        fields.push(`blood_group = $${idx++}`);
-        values.push(updateData.bloodGroup);
-      }
       if (updateData.emergencyContact !== undefined) {
         fields.push(`emergency_contact = $${idx++}`);
         values.push(JSON.stringify(updateData.emergencyContact));
@@ -98,6 +94,9 @@ export class ClinicalRecordRepository {
           `UPDATE patients SET ${fields.join(', ')} WHERE id = $1`,
           values
         );
+      }
+      if (updateData.bloodGroup !== undefined) {
+        await client.query('UPDATE members SET blood_group = $2, updated_at = now() WHERE id = $1', [patientId, updateData.bloodGroup]);
       }
       globalCache.invalidatePrefix(`patient:${patientId}`);
       return this.findPatientById(patientId);

@@ -1,3 +1,4 @@
+import { createRefreshToken } from '../src/security/tokens.js';
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createTestEnv } from './helpers/harness.js';
@@ -107,8 +108,8 @@ describe('auth: security edge cases', () => {
 
   it('an expired refresh token is refused', async () => {
     const user = await env.createUser();
-    await env.pool.query("UPDATE auth_sessions SET expires_at = now() - interval '1 minute' WHERE member_id = $1", [user.id]);
-    assert.equal((await post('/auth/refresh', { refreshToken: user.refreshToken })).body.error.code, 'refresh_expired');
+    const expired = createRefreshToken(user.id, 'test-secret-key-at-least-32-characters-long', -60, 0);
+    assert.equal((await post('/auth/refresh', { refreshToken: expired })).body.error.code, 'refresh_expired');
   });
 
   it('a failing email provider does not break signup or forgot-password', async () => {

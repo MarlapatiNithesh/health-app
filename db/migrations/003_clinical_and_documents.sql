@@ -7,7 +7,6 @@ CREATE TABLE IF NOT EXISTS patients (
   mrn                   TEXT,
   sex_at_birth          TEXT,
   ethnicity_code        TEXT,
-  blood_group           TEXT,
   preferred_language    TEXT DEFAULT 'en-IN'::text NOT NULL,
   notification_channels JSONB DEFAULT '["push"]'::jsonb NOT NULL,
   units_system          TEXT DEFAULT 'metric'::text NOT NULL,
@@ -150,4 +149,9 @@ CREATE OR REPLACE VIEW v_timeline AS
   SELECT patient_id, start_at AS event_time, record_type AS event_type,
          name AS summary, id AS ref_id
     FROM clinical_records
-   WHERE deleted_at IS NULL;
+   WHERE deleted_at IS NULL
+  UNION ALL
+  -- Events that do not already appear as a clinical record (chat summaries, proactive check-ins).
+  SELECT patient_id, event_time, event_type, summary, id AS ref_id
+    FROM health_events
+   WHERE event_type NOT IN ('diagnosis', 'medication_start', 'allergy', 'lab_result', 'prescription');

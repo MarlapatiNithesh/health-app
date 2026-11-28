@@ -31,9 +31,8 @@ export class AuthController {
     res.json({ status: 'ok', ...result });
   };
 
-  logout = async (req, res) => {
-    const { refreshToken } = req.body ?? {};
-    const result = await this.svc.logout(refreshToken);
+  logout = async (_req, res) => {
+    const result = await this.svc.logout();
     res.json({ status: 'ok', ...result });
   };
 

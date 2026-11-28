@@ -153,12 +153,12 @@ describe('Edge cases and hostile input', () => {
     const wrong = await post('/auth/login', { email, password: 'WrongPass1!' });
     const unknown = await post('/auth/login', { email: 'nobody@example.com', password: 'WrongPass1!' });
     assert.deepEqual([wrong.status, wrong.body.error.code, wrong.body.error.message], [unknown.status, unknown.body.error.code, unknown.body.error.message]);
-    // a refresh token cannot be reused after rotation
+    // refresh works, and signing out everywhere revokes every refresh token
     const login = await post('/auth/login', { email, password: 'Passw0rd!xyz' });
     const first = await post('/auth/refresh', { refreshToken: login.body.refreshToken });
     assert.equal(first.status, 200);
-    assert.equal((await post('/auth/refresh', { refreshToken: login.body.refreshToken })).status, 401);
-    assert.equal((await post('/auth/refresh', { refreshToken: first.body.refreshToken })).status, 401, 'reuse revokes the whole family');
+    assert.equal((await env.api('POST', '/auth/logout-all', first.body.accessToken, {})).status, 200);
+    assert.equal((await post('/auth/refresh', { refreshToken: first.body.refreshToken })).status, 401);
   });
 
   it('input is stored and returned safely (unicode, markup, quotes)', async () => {

@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS members (
   oauth_accounts            JSONB DEFAULT '{}'::jsonb NOT NULL,    -- { google: {...}, facebook: {...} }
   status                    TEXT DEFAULT 'active' NOT NULL,
   last_login_at             TIMESTAMPTZ,
+  session_version           INT DEFAULT 0 NOT NULL,                -- bump to sign the member out everywhere
 
   -- Profile
   full_name                 TEXT,
@@ -53,22 +54,6 @@ CREATE TABLE IF NOT EXISTS members (
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_members_email ON members (lower(email));
 CREATE UNIQUE INDEX IF NOT EXISTS uq_members_ow_user_id ON members (ow_user_id) WHERE ow_user_id IS NOT NULL;
-
--- ── auth_sessions ──────────────────────────────────────────────────────────
--- One row per refresh token (stored as a hash). Needed so a token can be used once,
--- a replayed token revokes every session, and "log out everywhere" works.
-CREATE TABLE IF NOT EXISTS auth_sessions (
-  id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  member_id  UUID NOT NULL REFERENCES members(id) ON DELETE CASCADE,
-  token_hash TEXT NOT NULL UNIQUE,
-  expires_at TIMESTAMPTZ NOT NULL,
-  used_at    TIMESTAMPTZ,
-  user_agent TEXT,
-  ip         TEXT,
-  created_at TIMESTAMPTZ DEFAULT now() NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_auth_sessions_member ON auth_sessions (member_id);
 
 -- ── member_consents ────────────────────────────────────────────────────────
 -- Per-scope consent (data_access, ai_processing, document_upload, wearable_sync).

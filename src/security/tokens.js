@@ -8,12 +8,11 @@ function decode(value) {
   return JSON.parse(Buffer.from(value, 'base64url').toString('utf8'));
 }
 
-export function createAccessToken(memberId, secret, expiresInSeconds = 3600) {
+function sign(claims, secret) {
   if (!secret) throw new Error('JWT_SECRET is required');
 
-  const now = Math.floor(Date.now() / 1000);
   const header  = encode({ alg: 'HS256', typ: 'JWT' });
-  const payload = encode({ sub: memberId, iat: now, exp: now + expiresInSeconds });
+  const payload = encode(claims);
 
   const input     = `${header}.${payload}`;
   const signature = createHmac('sha256', secret).update(input).digest('base64url');
@@ -21,7 +20,19 @@ export function createAccessToken(memberId, secret, expiresInSeconds = 3600) {
   return `${input}.${signature}`;
 }
 
-export function verifyAccessToken(token, secret) {
+const nowSeconds = () => Math.floor(Date.now() / 1000);
+
+export function createAccessToken(memberId, secret, expiresInSeconds = 3600) {
+  return sign({ sub: memberId, iat: nowSeconds(), exp: nowSeconds() + expiresInSeconds }, secret);
+}
+
+/** Long-lived token for getting new access tokens. `version` must match members.session_version. */
+export function createRefreshToken(memberId, secret, expiresInSeconds, version) {
+  return sign({ sub: memberId, typ: 'refresh', ver: version, iat: nowSeconds(), exp: nowSeconds() + expiresInSeconds }, secret);
+}
+
+/** Checks the signature and shape of a token but not its expiry. Returns the claims or null. */
+export function readToken(token, secret) {
   if (!secret || typeof token !== 'string') return null;
 
   const [header, payload, signature] = token.split('.');
@@ -38,8 +49,15 @@ export function verifyAccessToken(token, secret) {
     if (tokenHeader.alg !== 'HS256' || tokenHeader.typ !== 'JWT') return null;
     if (typeof claims.sub !== 'string' || !Number.isFinite(claims.exp)) return null;
 
-    return claims.exp > Math.floor(Date.now() / 1000) ? claims : null;
+    return claims;
   } catch {
     return null;
   }
+}
+
+/** Valid, unexpired access token (refresh tokens are rejected here). */
+export function verifyAccessToken(token, secret) {
+  const claims = readToken(token, secret);
+  if (!claims || claims.typ === 'refresh') return null;
+  return claims.exp > nowSeconds() ? claims : null;
 }

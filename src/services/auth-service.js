@@ -5,7 +5,7 @@ import {
   sha256,
   generateToken,
 } from '../repositories/auth-repository.js';
-import { createAccessToken } from '../security/tokens.js';
+import { createAccessToken, createRefreshToken, readToken } from '../security/tokens.js';
 import { ApplicationError } from '../errors/application-error.js';
 import { logger } from '../logger.js';
 import { assertEmailVerified } from './oauth2-service.js';
@@ -92,17 +92,11 @@ export class AuthService {
     return this.#issueTokens(memberId, meta);
   }
 
-  async #issueTokens(memberId, meta = {}) {
-    const accessToken = createAccessToken(memberId, this.jwtSecret, this.accessTtl);
-    const rawRefresh = generateToken();
-    await this.repo.saveRefreshToken(memberId, sha256(rawRefresh), {
-      ttlSeconds: this.refreshTtl,
-      userAgent: meta.userAgent ?? null,
-      ip: meta.ip ?? null,
-    });
+  async #issueTokens(memberId) {
+    const { version } = await this.repo.getSessionVersion(memberId);
     return {
-      accessToken,
-      refreshToken: rawRefresh,
+      accessToken: createAccessToken(memberId, this.jwtSecret, this.accessTtl),
+      refreshToken: createRefreshToken(memberId, this.jwtSecret, this.refreshTtl, version),
       tokenType: 'Bearer',
       expiresIn: this.accessTtl,
       refreshExpiresIn: this.refreshTtl,
@@ -198,46 +192,35 @@ export class AuthService {
     return { member: memberDto(member), ...tokens, isNewUser: false };
   }
 
-  /* ── Refresh (rotation + reuse detection) ─────────────────────── */
+  /* ── Refresh ──────────────────────────────────────────────────── */
 
-  async refreshSession(rawRefresh, meta = {}) {
+  async refreshSession(rawRefresh) {
     if (!rawRefresh || typeof rawRefresh !== 'string') {
       throw new ApplicationError('Refresh token is required', 400, 'validation_error');
     }
-    const hash = sha256(rawRefresh);
-    const row = await this.repo.findRefreshToken(hash);
-
-    if (!row) throw new ApplicationError('Invalid refresh token', 401, 'invalid_refresh');
-
-    if (row.usedAt) {
-      await this.repo.deleteAllRefreshTokens(row.memberId);
-      logger.warn('[auth] refresh token reuse detected; revoked all sessions', { memberId: row.memberId });
-      throw new ApplicationError('Refresh token already used. Please sign in again.', 401, 'refresh_reused');
-    }
-    if (new Date(row.expiresAt).getTime() <= Date.now()) {
+    const claims = readToken(rawRefresh, this.jwtSecret);
+    if (!claims || claims.typ !== 'refresh') throw new ApplicationError('Invalid refresh token', 401, 'invalid_refresh');
+    if (claims.exp <= Math.floor(Date.now() / 1000)) {
       throw new ApplicationError('Refresh token expired. Please sign in again.', 401, 'refresh_expired');
     }
 
-    // Rotate: atomically claim the presented token (kept as "used" for reuse detection).
-    const claimed = await this.repo.markRefreshUsed(hash);
-    if (!claimed) {
-      await this.repo.deleteAllRefreshTokens(row.memberId);
-      logger.warn('[auth] concurrent refresh with one token; revoked all sessions', { memberId: row.memberId });
-      throw new ApplicationError('Refresh token already used. Please sign in again.', 401, 'refresh_reused');
+    const current = await this.repo.getSessionVersion(claims.sub);
+    if (!current || current.version !== claims.ver) throw new ApplicationError('Invalid refresh token', 401, 'invalid_refresh');
+    if (['deleted', 'suspended', 'deletion_requested'].includes(current.status)) {
+      throw new ApplicationError(`Account is ${current.status}`, 403, 'member_inactive');
     }
-    const tokens = await this.#issueTokens(row.memberId, meta);
-    logger.info('[auth] session refreshed', { memberId: row.memberId });
-    return { memberId: row.memberId, ...tokens };
+
+    logger.info('[auth] session refreshed', { memberId: claims.sub });
+    return { memberId: claims.sub, ...(await this.#issueTokens(claims.sub)) };
   }
 
-  async logout(rawRefresh) {
-    if (!rawRefresh) return { loggedOut: true };
-    await this.repo.deleteRefreshToken(sha256(rawRefresh));
+  /** Refresh tokens are stateless, so signing out one device is the client discarding its tokens. */
+  async logout() {
     return { loggedOut: true };
   }
 
   async logoutAll(memberId) {
-    await this.repo.deleteAllRefreshTokens(memberId);
+    await this.repo.revokeAllSessions(memberId);
     return { loggedOut: true };
   }
 
@@ -289,7 +272,7 @@ export class AuthService {
 
     await this.repo.updatePasswordHash(row.memberId, await hashPassword(newPassword));
     // Security: a password change invalidates every existing session.
-    await this.repo.deleteAllRefreshTokens(row.memberId);
+    await this.repo.revokeAllSessions(row.memberId);
 
     const contact = await this.repo.findContactById(row.memberId);
     await this.#safeSend(() => this.email?.sendPasswordChangedEmail(contact?.email, contact?.fullName));
