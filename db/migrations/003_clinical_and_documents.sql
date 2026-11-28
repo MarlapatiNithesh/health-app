@@ -125,7 +125,6 @@ CREATE TABLE IF NOT EXISTS extracted_fields (
   patient_id       UUID REFERENCES patients(id) ON DELETE CASCADE,
   provenance_id    UUID REFERENCES provenance(id) ON DELETE SET NULL,
   field_name       TEXT NOT NULL,
-  field_value      TEXT,
   raw_value        TEXT,
   normalized_value TEXT,
   rxnorm_code      TEXT,
@@ -136,8 +135,8 @@ CREATE TABLE IF NOT EXISTS extracted_fields (
   section          TEXT,
   status           TEXT DEFAULT 'extracted'::text NOT NULL,
   confirmed_at     TIMESTAMPTZ,
-  bounding_box     JSONB,
-  created_at       TIMESTAMPTZ DEFAULT now() NOT NULL
+  created_at       TIMESTAMPTZ DEFAULT now() NOT NULL,
+  updated_at       TIMESTAMPTZ DEFAULT now() NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_extracted_fields_doc ON extracted_fields USING btree (document_id);

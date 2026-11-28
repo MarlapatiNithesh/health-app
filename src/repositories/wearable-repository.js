@@ -591,10 +591,9 @@ export class WearableRepository {
           distance_m, steps_count, energy_burned_kcal,
           heart_rate_avg, heart_rate_max, heart_rate_min,
           average_speed, max_speed, average_cadence, average_watts, max_watts,
-          total_elevation_gain, elev_high, elev_low,
-          intensity, entry_source, hr_zones, power_zones, segments, metadata)
+          total_elevation_gain, intensity)
        VALUES
-         ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29)
+         ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
        ON CONFLICT (member_id, provider, source_record_id)
        DO UPDATE SET
          activity_type        = EXCLUDED.activity_type,
@@ -615,14 +614,7 @@ export class WearableRepository {
          average_watts        = EXCLUDED.average_watts,
          max_watts            = EXCLUDED.max_watts,
          total_elevation_gain = EXCLUDED.total_elevation_gain,
-         elev_high            = EXCLUDED.elev_high,
-         elev_low             = EXCLUDED.elev_low,
          intensity            = EXCLUDED.intensity,
-         entry_source         = EXCLUDED.entry_source,
-         hr_zones             = EXCLUDED.hr_zones,
-         power_zones          = EXCLUDED.power_zones,
-         segments             = EXCLUDED.segments,
-         metadata             = EXCLUDED.metadata,
          updated_at           = now()
        RETURNING id`,
       [
@@ -647,14 +639,7 @@ export class WearableRepository {
         w.averageWatts,
         w.maxWatts,
         w.totalElevationGain,
-        w.elevHigh,
-        w.elevLow,
         w.intensity,
-        w.entrySource,
-        JSON.stringify(w.hrZones),
-        JSON.stringify(w.powerZones),
-        JSON.stringify(w.segments),
-        JSON.stringify(w.metadata),
       ],
     );
 
@@ -680,8 +665,8 @@ export class WearableRepository {
           started_at, ended_at,
           sleep_total_duration_mins, sleep_time_in_bed_minutes,
           sleep_rem_minutes, sleep_deep_minutes, sleep_light_minutes, sleep_awake_minutes,
-          sleep_efficiency_score, is_nap, sleep_stages, metadata)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+          sleep_efficiency_score, is_nap, sleep_stages)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
        ON CONFLICT (member_id, provider, source_record_id)
        DO UPDATE SET
          started_at                = EXCLUDED.started_at,
@@ -695,7 +680,6 @@ export class WearableRepository {
          sleep_efficiency_score    = EXCLUDED.sleep_efficiency_score,
          is_nap                    = EXCLUDED.is_nap,
          sleep_stages              = EXCLUDED.sleep_stages,
-         metadata                  = EXCLUDED.metadata,
          updated_at                = now()
        RETURNING id`,
       [
@@ -713,7 +697,6 @@ export class WearableRepository {
         s.sleepEfficiencyScore,
         s.isNap,
         JSON.stringify(s.sleepStages),
-        JSON.stringify(s.metadata),
       ],
     );
 

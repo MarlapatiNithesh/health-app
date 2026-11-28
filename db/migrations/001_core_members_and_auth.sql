@@ -10,8 +10,6 @@ CREATE TABLE IF NOT EXISTS members (
   verification_token        TEXT,
   reset_password_token      TEXT,
   reset_password_expires_at TIMESTAMPTZ,
-  refresh_token_expires_at  TIMESTAMPTZ,
-  auth_sessions             JSONB DEFAULT '[]'::jsonb NOT NULL,
   oauth_accounts            JSONB DEFAULT '{}'::jsonb NOT NULL,
   identity                  JSONB DEFAULT '{}'::jsonb NOT NULL,
   status                    TEXT DEFAULT 'active'::text NOT NULL,
@@ -30,7 +28,6 @@ CREATE TABLE IF NOT EXISTS members (
   care_settings             JSONB DEFAULT '{}'::jsonb NOT NULL,
   device_tokens             JSONB DEFAULT '[]'::jsonb NOT NULL,
   notification_preferences  JSONB DEFAULT '{}'::jsonb NOT NULL,
-  wellness_state            JSONB DEFAULT '{}'::jsonb NOT NULL,
   health_consent_at         TIMESTAMPTZ,
   health_consent_version    TEXT,
   timezone                  TEXT DEFAULT 'Asia/Kolkata'::text NOT NULL,
@@ -47,6 +44,19 @@ CREATE TABLE IF NOT EXISTS members (
 CREATE INDEX IF NOT EXISTS idx_members_status ON members USING btree (status);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_members_email ON members USING btree (lower(email));
 CREATE UNIQUE INDEX IF NOT EXISTS uq_members_ow_user_id ON members (ow_user_id) WHERE ow_user_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS auth_sessions (
+  id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  member_id  UUID NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,
+  expires_at TIMESTAMPTZ NOT NULL,
+  used_at    TIMESTAMPTZ,
+  user_agent TEXT,
+  ip         TEXT,
+  created_at TIMESTAMPTZ DEFAULT now() NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_auth_sessions_member ON auth_sessions USING btree (member_id);
 
 CREATE TABLE IF NOT EXISTS member_consents (
   id                        UUID PRIMARY KEY DEFAULT gen_random_uuid(),

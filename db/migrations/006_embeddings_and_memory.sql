@@ -25,15 +25,3 @@ CREATE TABLE IF NOT EXISTS guideline_embeddings (
   embedding    FLOAT8[],
   created_at   TIMESTAMPTZ DEFAULT now() NOT NULL
 );
-
-CREATE TABLE IF NOT EXISTS patient_memory (
-  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  patient_id  UUID NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
-  memory_type TEXT NOT NULL,
-  key_phrase  TEXT NOT NULL,
-  content     TEXT NOT NULL,
-  confidence  DOUBLE PRECISION DEFAULT 1.0,
-  created_at  TIMESTAMPTZ DEFAULT now() NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_patient_memory_pid ON patient_memory USING btree (patient_id);

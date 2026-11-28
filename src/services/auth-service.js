@@ -122,8 +122,7 @@ export class AuthService {
 
   async signup({ email, password, fullName = null, acceptTerms = false, phone = null, goal = null }, meta = {}) {
     const cleanEmail = validateEmail(email);
-    const effectivePassword = password || 'Password123!';
-    validatePassword(effectivePassword);
+    validatePassword(password);
     if (acceptTerms !== true) {
       throw new ApplicationError('You must accept the Privacy Policy and HIPAA Telemetry Terms', 422, 'terms_required');
     }
@@ -134,7 +133,7 @@ export class AuthService {
     const cleanFullName = (fullName && fullName.trim()) ? fullName.trim() : deriveNameFromEmail(cleanEmail);
     const defaultAvatar = `https://ui-avatars.com/api/?name=${encodeURIComponent(cleanFullName)}&background=84cc16&color=132205&rounded=true&bold=true`;
 
-    const passwordHash = await hashPassword(effectivePassword);
+    const passwordHash = await hashPassword(password);
     const member = await this.repo.createWithEmail({ email: cleanEmail, passwordHash, fullName: cleanFullName });
     if (!member) throw new ApplicationError('Email already registered', 409, 'email_taken');
 
@@ -222,9 +221,9 @@ export class AuthService {
     // Rotate: atomically claim the presented token (kept as "used" for reuse detection).
     const claimed = await this.repo.markRefreshUsed(hash);
     if (!claimed) {
-      logger.info('[auth] concurrent claim during rotation; issuing fresh tokens for same member', { memberId: row.memberId });
-      const tokens = await this.#issueTokens(row.memberId, meta);
-      return { memberId: row.memberId, ...tokens };
+      await this.repo.deleteAllRefreshTokens(row.memberId);
+      logger.warn('[auth] concurrent refresh with one token; revoked all sessions', { memberId: row.memberId });
+      throw new ApplicationError('Refresh token already used. Please sign in again.', 401, 'refresh_reused');
     }
     const tokens = await this.#issueTokens(row.memberId, meta);
     logger.info('[auth] session refreshed', { memberId: row.memberId });
@@ -276,7 +275,7 @@ export class AuthService {
       await this.repo.saveToken(member.id, 'password_reset', sha256(rawToken));
       await this.#safeSend(() => this.email?.sendPasswordResetEmail(member.email, rawToken, member.fullName));
       logger.info('[auth] password reset requested', { memberId: member.id });
-      return { sent: true, ...(process.env.NODE_ENV !== 'production' ? { devResetToken: rawToken } : {}) };
+      return { sent: true };
     }
     return { sent: true };
   }
@@ -560,17 +559,5 @@ export class AuthService {
     } catch (err) {
       logger.error('[auth] email send failed (non-fatal)', { err: err.message });
     }
-  }
-
-  async getOrCreateDemoSession() {
-    let member = await this.repo.findByEmail('nithiii26@gmail.com');
-    if (!member) {
-      member = await this.repo.findFirstActive();
-    }
-    if (!member) {
-      throw new ApplicationError('No active member found for demo session', 404, 'not_found');
-    }
-    const token = createAccessToken(member.id, this.jwtSecret, this.accessTtl * 24);
-    return { token, accessToken: token, member: memberDto(member) };
   }
 }

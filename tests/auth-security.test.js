@@ -107,7 +107,7 @@ describe('auth: security edge cases', () => {
 
   it('an expired refresh token is refused', async () => {
     const user = await env.createUser();
-    await env.pool.query("UPDATE members SET refresh_token_expires_at = now() - interval '1 minute' WHERE id = $1", [user.id]);
+    await env.pool.query("UPDATE auth_sessions SET expires_at = now() - interval '1 minute' WHERE member_id = $1", [user.id]);
     assert.equal((await post('/auth/refresh', { refreshToken: user.refreshToken })).body.error.code, 'refresh_expired');
   });
 

@@ -1,7 +1,7 @@
 import { createApp } from './app.js';
 import { loadConfig } from './config/env.js';
 import { logger } from './logger.js';
-import { createDatabasePool } from './database/pool.js';
+import { createDatabasePool, pingDatabase } from './database/pool.js';
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
 
@@ -12,7 +12,7 @@ async function start() {
   if (config.databaseUrl) {
     try {
       const candidatePool = createDatabasePool(config.databaseUrl);
-      await candidatePool.query('SELECT 1');
+      await pingDatabase(candidatePool);
       pool = candidatePool;
       logger.info('Connected to PostgreSQL database');
     } catch (err) {

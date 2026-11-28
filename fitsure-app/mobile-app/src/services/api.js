@@ -150,19 +150,6 @@ export const api = {
       }),
     }),
 
-  // ── 1. Phone Authentication ──
-  sendOtp: (phone, channel = 'sms') => 
-    request('/phone/send-otp', {
-      method: 'POST',
-      body: JSON.stringify({ phone, channel }),
-    }),
-
-  verifyOtp: (phone, code, profile = {}) =>
-    request('/phone/verify-otp', {
-      method: 'POST',
-      body: JSON.stringify({ phone, code, ...profile }),
-    }),
-
   // ── 2. Member Profile & Health ──
   getProfile: () => request('/v1/me/profile'),
 

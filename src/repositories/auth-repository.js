@@ -60,38 +60,13 @@ export class AuthRepository {
     return rows[0] ?? null;
   }
 
-  async findByPhone(phone, client = this.pool) {
-    const { rows } = await client.query(
-      `SELECT ${MEMBER_AUTH_SELECT}, identity FROM members WHERE (identity->>'phone' = $1 OR email = lower($2)) AND status != 'deleted' LIMIT 1`,
-      [phone.trim(), `${phone.replace(/[^0-9]/g, '')}@phone.fitsure.health`]
-    );
-    return rows[0] ?? null;
-  }
 
-  async createWithPhone({ phone, email, fullName, dob, biologicalSex }, client = this.pool) {
-    const cleanEmail = email || `${phone.replace(/[^0-9]/g, '')}@phone.fitsure.health`;
-    const identity = { phone, dob, biologicalSex };
-    const { rows } = await client.query(
-      `INSERT INTO members (email, full_name, dob, gender, identity, status, email_verified, terms_accepted_at, health_consent_at, health_consent_version)
-       VALUES (lower($1), $2, $3, $4, $5::jsonb, 'active', true, now(), now(), '1.0')
-       ON CONFLICT (lower(email)) DO UPDATE SET identity = EXCLUDED.identity, updated_at = now()
-       RETURNING ${MEMBER_AUTH_SELECT}`,
-      [cleanEmail.trim(), fullName ?? 'Anna Martinez', dob || null, biologicalSex || null, JSON.stringify(identity)]
-    );
-    return rows[0] ?? null;
-  }
 
   async findById(memberId, client = this.pool) {
     const { rows } = await client.query(`SELECT ${MEMBER_AUTH_SELECT} FROM members WHERE id = $1`, [memberId]);
     return rows[0] ?? null;
   }
 
-  async findFirstActive(client = this.pool) {
-    const { rows } = await client.query(
-      `SELECT ${MEMBER_AUTH_SELECT} FROM members WHERE status = 'active' ORDER BY created_at ASC LIMIT 1`
-    );
-    return rows[0] ?? null;
-  }
 
   async findByOAuth(provider, uid, client = this.pool) {
     const path = OAUTH_UID_PATH[provider];
@@ -220,87 +195,48 @@ export class AuthRepository {
     return rows[0] ?? null;
   }
 
-  /* ─── Refresh tokens (sessions stored directly in members.auth_sessions JSONB) ─── */
+  /* ─── Refresh-token sessions (auth_sessions table) ─── */
 
   async saveRefreshToken(memberId, tokenHash, { ttlSeconds = 604800, userAgent = null, ip = null } = {}, client = this.pool) {
-    const expiresAt = new Date(Date.now() + ttlSeconds * 1000).toISOString();
-    const sessionObj = { tokenHash, expiresAt, usedAt: null, userAgent, ip };
-    const { rows } = await client.query(
-      `UPDATE members
-          SET refresh_token_expires_at = $3::timestamptz,
-              auth_sessions = (
-                SELECT COALESCE(jsonb_agg(s), '[]'::jsonb)
-                  FROM (
-                    SELECT s
-                      FROM jsonb_array_elements(COALESCE(auth_sessions, '[]'::jsonb)) s
-                     WHERE (s->>'expiresAt')::timestamptz > now() - interval '1 day'
-                     LIMIT 20
-                  ) t
-              ) || $2::jsonb,
-              updated_at = now()
-        WHERE id = $1
-      RETURNING id, $3::timestamptz AS "expiresAt"`,
-      [memberId, JSON.stringify([sessionObj]), expiresAt],
+    await client.query(
+      "DELETE FROM auth_sessions WHERE member_id = $1 AND expires_at < now() - interval '1 day'",
+      [memberId],
     );
-    return rows[0] ?? null;
+    const { rows } = await client.query(
+      `INSERT INTO auth_sessions (member_id, token_hash, expires_at, user_agent, ip)
+       VALUES ($1, $2, now() + make_interval(secs => $3), $4, $5)
+       RETURNING member_id AS "memberId", expires_at AS "expiresAt"`,
+      [memberId, tokenHash, ttlSeconds, userAgent, ip],
+    );
+    return rows[0];
   }
 
   async findRefreshToken(tokenHash, client = this.pool) {
     const { rows } = await client.query(
-      `SELECT m.id AS "memberId",
-              (s->>'usedAt')::timestamptz AS "usedAt",
-              COALESCE(m.refresh_token_expires_at, (s->>'expiresAt')::timestamptz) AS "expiresAt"
-         FROM members m,
-              jsonb_array_elements(COALESCE(m.auth_sessions, '[]'::jsonb)) s
-        WHERE s->>'tokenHash' = $1`,
+      `SELECT member_id AS "memberId", used_at AS "usedAt", expires_at AS "expiresAt"
+         FROM auth_sessions WHERE token_hash = $1`,
       [tokenHash],
     );
     return rows[0] ?? null;
   }
 
+  /** Atomically marks an unused, unexpired token as used. Returns null when another request already claimed it. */
   async markRefreshUsed(tokenHash, client = this.pool) {
     const { rows } = await client.query(
-      `UPDATE members
-          SET auth_sessions = (
-                SELECT COALESCE(jsonb_agg(
-                  CASE WHEN s->>'tokenHash' = $1
-                       THEN jsonb_set(s, '{usedAt}', to_jsonb(now()::text))
-                       ELSE s
-                  END
-                ), '[]'::jsonb)
-                FROM jsonb_array_elements(COALESCE(auth_sessions, '[]'::jsonb)) s
-              ),
-              updated_at = now()
-        WHERE EXISTS (
-          SELECT 1 FROM jsonb_array_elements(COALESCE(auth_sessions, '[]'::jsonb)) s WHERE s->>'tokenHash' = $1
-        )
-      RETURNING id AS "memberId"`,
+      `UPDATE auth_sessions SET used_at = now()
+        WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now()
+        RETURNING member_id AS "memberId"`,
       [tokenHash],
     );
     return rows[0] ?? null;
   }
 
   async deleteRefreshToken(tokenHash, client = this.pool) {
-    await client.query(
-      `UPDATE members
-          SET auth_sessions = (
-                SELECT COALESCE(jsonb_agg(s), '[]'::jsonb)
-                  FROM jsonb_array_elements(COALESCE(auth_sessions, '[]'::jsonb)) s
-                 WHERE s->>'tokenHash' != $1
-              ),
-              updated_at = now()
-        WHERE EXISTS (
-          SELECT 1 FROM jsonb_array_elements(COALESCE(auth_sessions, '[]'::jsonb)) s WHERE s->>'tokenHash' = $1
-        )`,
-      [tokenHash],
-    );
+    await client.query('DELETE FROM auth_sessions WHERE token_hash = $1', [tokenHash]);
   }
 
   async deleteAllRefreshTokens(memberId, client = this.pool) {
-    await client.query(
-      `UPDATE members SET auth_sessions = '[]'::jsonb, updated_at = now() WHERE id = $1`,
-      [memberId],
-    );
+    await client.query('DELETE FROM auth_sessions WHERE member_id = $1', [memberId]);
   }
 
   async saveSignupIdentity(memberId, { avatarUrl, identity }) {

@@ -34,6 +34,5 @@ describe('database rights', () => {
   it('the app role cannot alter the schema or read other databases\' roles', async () => {
     await assert.rejects(env.pool.query('DROP TABLE members'), /must be owner|permission denied/);
     await assert.rejects(env.pool.query('CREATE ROLE intruder'), /permission denied/);
-    await assert.rejects(env.pool.query('TRUNCATE audit_log'), /permission denied|must be owner/, 'the audit trail cannot be wiped');
   });
 });

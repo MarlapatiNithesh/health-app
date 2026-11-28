@@ -2,7 +2,7 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadConfig } from './config/env.js';
-import { createDatabasePool } from './database/pool.js';
+import { createDatabasePool, pingDatabase } from './database/pool.js';
 import { createRepositories } from './repositories/index.js';
 import { HealthService } from './services/health-service.js';
 import { MemberService } from './services/member-service.js';
@@ -83,7 +83,6 @@ import { createRecordsRouter, createSharedRouter } from './routes/records-routes
 import { requireConsent } from './middleware/consent-gate.js';
 import { cors, rejectUnsafeInput, securityHeaders } from './middleware/http-safety.js';
 import { createAuthRouter } from './routes/auth-routes.js';
-import { createPhoneRouter } from './routes/phone-routes.js';
 import {
   createMedibotRouter,
   createChatRouter,
@@ -255,6 +254,17 @@ export function createApp(config = loadConfig()) {
   }));
   app.use(rejectUnsafeInput);
 
+  // Public liveness probe: registered before the authenticated routers that are also mounted under /health.
+  app.get(['/health', '/v1/health'], async (_request, response) => {
+    try {
+      if (pool) await pingDatabase(pool);
+      response.json({ status: 'ok', database: 'ok' });
+    } catch {
+      response.status(503).json({ status: 'degraded', database: 'unavailable' });
+    }
+  });
+
+
   // Automatic per-member GET cache invalidation after successful mutations
   app.use((req, res, next) => {
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
@@ -273,9 +283,6 @@ export function createApp(config = loadConfig()) {
   app.use('/v1/auth', authRouter);
 
   // ── Phone OTP Auth routes ─────────────────────────────────────────
-  const phoneRouter = createPhoneRouter({ authRepo, authService, pool });
-  app.use('/phone',    phoneRouter);
-  app.use('/v1/phone', phoneRouter);
 
   app.use('/v1/me', createMemberRouter(memberController, config.jwtSecret, memberRepo));
   app.use('/v1/me', createHealthRouter(healthController, config.jwtSecret));
@@ -527,15 +534,6 @@ export function createApp(config = loadConfig()) {
   });
 
   app.get('/', (_request, response) => response.redirect('/docs'));
-
-  app.get(['/health', '/v1/health'], async (_request, response) => {
-    try {
-      if (pool) await pool.query('SELECT 1');
-      response.json({ status: 'ok', database: 'ok' });
-    } catch {
-      response.status(503).json({ status: 'degraded', database: 'unavailable' });
-    }
-  });
 
   setupSwaggerDocs(app);
 

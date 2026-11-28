@@ -1,3 +1,5 @@
+import { withTransaction } from '../database/pool.js';
+
 const ALARM_SELECT = `
   smart_chimes AS "smartChimes", medication_tones AS "medicationTones", meal_windows AS "mealWindows",
   hydration, glucose_alarm AS "glucoseAlarm", guardian_triggers AS "guardianTriggers"
@@ -117,15 +119,18 @@ export class AlarmRepository {
   }
 
   /** Atomic claim: succeeds for exactly one caller per member+trigger within the cool-down. */
-  async claimGuardianAlert(memberId, key, detail, now, cooldownMs, client = this.pool) {
-    const { rows } = await client.query(
-      `INSERT INTO guardian_alert_log (member_id, trigger_key, detail, sent_at)
-       SELECT $1, $2, $3, $4::timestamptz
-        WHERE NOT EXISTS (SELECT 1 FROM guardian_alert_log WHERE member_id = $1 AND trigger_key = $2 AND sent_at > $5::timestamptz)
-       RETURNING id`,
-      [memberId, key, detail, now, new Date(now.getTime() - cooldownMs)],
-    );
-    return rows[0]?.id ?? null;
+  async claimGuardianAlert(memberId, key, detail, now, cooldownMs) {
+    return withTransaction(this.pool, async (client) => {
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 11))', [`${memberId}:${key}`]);
+      const { rows } = await client.query(
+        `INSERT INTO guardian_alert_log (member_id, trigger_key, detail, sent_at)
+         SELECT $1, $2, $3, $4::timestamptz
+          WHERE NOT EXISTS (SELECT 1 FROM guardian_alert_log WHERE member_id = $1 AND trigger_key = $2 AND sent_at > $5::timestamptz)
+         RETURNING id`,
+        [memberId, key, detail, now, new Date(now.getTime() - cooldownMs)],
+      );
+      return rows[0]?.id ?? null;
+    });
   }
 
   async recordGuardianAlertRecipients(id, recipients, client = this.pool) {

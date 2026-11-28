@@ -41,3 +41,7 @@ export async function withTransaction(poolOrClient, work) {
     client.release();
   }
 }
+
+export async function pingDatabase(pool) {
+  await pool.query('SELECT 1');
+}

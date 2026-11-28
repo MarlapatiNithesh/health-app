@@ -10,10 +10,10 @@ export class AuthController {
   }
 
   signup = async (req, res) => {
-    const { email, password, fullName, acceptTerms = true, phone, goal, primaryHealthGoal, healthConnectEnabled } = req.body ?? {};
+    const { email, password, fullName, acceptTerms, phone, goal, primaryHealthGoal, healthConnectEnabled } = req.body ?? {};
     const effectiveGoal = primaryHealthGoal || goal || 'metabolic';
     const result = await this.svc.signup(
-      { email, password, fullName, acceptTerms: acceptTerms !== false, phone, goal: effectiveGoal },
+      { email, password, fullName, acceptTerms: acceptTerms === true, phone, goal: effectiveGoal },
       this.#meta(req)
     );
     res.status(201).json({ status: 'ok', ...result, healthConnectEnabled: Boolean(healthConnectEnabled) });
@@ -86,7 +86,7 @@ export class AuthController {
     const { idToken, email, fullName, avatarUrl, primaryHealthGoal, goal, healthConnectEnabled, acceptTerms = true } = req.body ?? {};
     const effectiveGoal = primaryHealthGoal || goal || 'metabolic';
     const result = await this.svc.socialLogin(
-      { provider: 'google', email, fullName, avatarUrl, goal: effectiveGoal, acceptTerms: acceptTerms !== false, idToken },
+      { provider: 'google', email, fullName, avatarUrl, goal: effectiveGoal, acceptTerms: acceptTerms === true, idToken },
       this.#meta(req)
     );
     res.json({ status: 'ok', ...result, healthConnectEnabled: Boolean(healthConnectEnabled) });
@@ -120,8 +120,4 @@ export class AuthController {
     res.json({ status: 'ok', ...result });
   };
 
-  demoSession = async (req, res) => {
-    const result = await this.svc.getOrCreateDemoSession();
-    res.json({ status: 'ok', ...result });
-  };
 }
