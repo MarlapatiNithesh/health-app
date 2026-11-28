@@ -34,7 +34,7 @@ export default function LandingScreen({ onGetStarted, onOpenScreen }) {
           
           <div className="px-3.5 py-1 rounded-full bg-white/80 border border-lime-200/80 shadow-xs flex items-center gap-1.5 text-xs font-bold text-lime-950">
             <span className="w-2 h-2 rounded-full bg-lime-500 animate-pulse"></span>
-            <span>FITsure</span>
+            <span>FitSure</span>
           </div>
 
           <button 
@@ -81,7 +81,7 @@ export default function LandingScreen({ onGetStarted, onOpenScreen }) {
               <span className="w-0.5 h-12 bg-lime-600 rounded-full"></span>
             </div>
 
-            {/* FITsure Health-Tech Heart Emblem */}
+            {/* FitSure Health-Tech Heart Emblem */}
             <svg className="w-32 h-32 sm:w-36 sm:h-36 drop-shadow-md transition-all select-none" viewBox="0 0 160 160" fill="none">
               <defs>
                 <linearGradient id="landingForestGrad" x1="20" y1="25" x2="140" y2="130" gradientUnits="userSpaceOnUse">
