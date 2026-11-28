@@ -406,7 +406,9 @@ function Shell() {
           const sensorDistance = Math.round(sensorSteps * 0.75);
           const payload = {
             ...base,
-            status: sensorSteps > 0 ? 'sensor_only' : 'unavailable',
+            // Once the member has allowed the step sensor the app is sharing steps, even before the first step is counted.
+            status: sensorSteps > 0 || pedometerGranted.current ? 'sensor_only' : 'unavailable',
+            permissionGranted: pedometerGranted.current === true,
             reason: state.reason,
             source: sensorSteps > 0 ? 'phone_pedometer' : 'none',
             stepSource: 'phone_pedometer',
@@ -869,6 +871,11 @@ function Shell() {
         } else {
           Linking.openSettings();
         }
+        break;
+
+      // Opens this app's own page in the phone settings (Permissions > Physical activity), for members who chose "Don't allow".
+      case 'OPEN_APP_SETTINGS':
+        Linking.openSettings().catch(() => {});
         break;
 
       case 'WEB_CONSOLE_ERROR':
