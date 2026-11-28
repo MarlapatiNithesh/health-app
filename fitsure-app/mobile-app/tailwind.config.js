@@ -76,13 +76,6 @@ export default {
           800: '#075985',
           900: '#0c4a6e',
         },
-        liva: {
-          cyan: '#00f2fe',
-          blue: '#1e60f0',
-          purple: '#6c35de',
-          emerald: '#10b981',
-          amber: '#f59e0b',
-        }
       },
       fontFamily: {
         sans: ['Plus Jakarta Sans', 'Inter', 'system-ui', '-apple-system', 'sans-serif'],
