@@ -66,10 +66,20 @@ for (const dir of targetDirs) {
   }
 }
 
+
 // A USB phone/emulator reaches this PC's servers through adb reverse; without it the app shows "connection refused".
+// Every connected device gets the forwards (a plain `adb reverse` fails when more than one is attached).
 try {
-  execSync('adb reverse tcp:8081 tcp:8081 && adb reverse tcp:4000 tcp:4000 && adb reverse tcp:5173 tcp:5173', { stdio: 'ignore' });
-  console.log('[sync-dev-ip] adb reverse set for ports 8081, 4000, 5173');
+  const serials = execSync('adb devices', { encoding: 'utf8' })
+    .split(/\r?\n/)
+    .slice(1)
+    .map((line) => line.trim().split(/\s+/))
+    .filter((parts) => parts[1] === 'device')
+    .map((parts) => parts[0]);
+  for (const serial of serials) {
+    for (const port of [8081, 4000, 5173]) execSync(`adb -s ${serial} reverse tcp:${port} tcp:${port}`, { stdio: 'ignore' });
+  }
+  console.log(serials.length ? `[sync-dev-ip] adb reverse set on ${serials.join(', ')}` : '[sync-dev-ip] No Android device found over adb; skipping adb reverse');
 } catch {
-  console.log('[sync-dev-ip] No Android device found over adb; skipping adb reverse');
+  console.log('[sync-dev-ip] adb not available; skipping adb reverse');
 }
