@@ -108,6 +108,8 @@ export default function App() {
         setActiveScreen(null);
         setCurrentTab('medicines');
         break;
+      case 'meals':
+      case 'medibot':
       case 'records':
       case 'vitals':
       case 'more':
@@ -197,13 +199,19 @@ export default function App() {
         openSosModal={() => setShowSosModal(true)}
         openNotificationsModal={() => setShowNotifications(true)}
       >
-        {activeScreen === 'meals' && <MealsScreen onBack={back} />}
-        {activeScreen === 'medibot' && <MediBotScreen onBack={back} />}
         {activeScreen === 'guardians' && <GuardiansScreen onBack={back} />}
         {!activeScreen && (currentTab === 'today' || currentTab === 'home') && (
           <HomeScreen onOpenScreen={handleOpenScreen} />
         )}
-        {!activeScreen && (currentTab === 'medicines' || currentTab === 'care') && <MedicinesScreen />}
+        {!activeScreen && (currentTab === 'medicines' || currentTab === 'care') && (
+          <MedicinesScreen onOpenScreen={handleOpenScreen} />
+        )}
+        {!activeScreen && currentTab === 'medibot' && (
+          <MediBotScreen onBack={() => setCurrentTab('today')} />
+        )}
+        {!activeScreen && currentTab === 'meals' && (
+          <MealsScreen onBack={() => setCurrentTab('today')} />
+        )}
         {!activeScreen && currentTab === 'vitals' && <VitalsScreen />}
         {!activeScreen && currentTab === 'records' && <RecordsScreen />}
         {!activeScreen && currentTab === 'more' && (
