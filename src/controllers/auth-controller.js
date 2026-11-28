@@ -11,7 +11,7 @@ export class AuthController {
 
   signup = async (req, res) => {
     const { email, password, fullName, acceptTerms, phone, goal, primaryHealthGoal, healthConnectEnabled } = req.body ?? {};
-    const effectiveGoal = primaryHealthGoal || goal || 'metabolic';
+    const effectiveGoal = primaryHealthGoal || goal || null;
     const result = await this.svc.signup(
       { email, password, fullName, acceptTerms: acceptTerms === true, phone, goal: effectiveGoal },
       this.#meta(req)
@@ -59,10 +59,20 @@ export class AuthController {
     res.json({ status: 'ok', ...result });
   };
 
-  resetPassword = async (req, res) => {
-    const { token, newPassword } = req.body ?? {};
-    const result = await this.svc.resetPassword({ token, newPassword });
+  verifyResetCode = async (req, res) => {
+    const { email, code } = req.body ?? {};
+    const result = await this.svc.verifyResetCode({ email, code });
     res.json({ status: 'ok', ...result });
+  };
+
+  resetPassword = async (req, res) => {
+    const { resetToken, newPassword } = req.body ?? {};
+    const result = await this.svc.resetPassword({ resetToken, newPassword });
+    res.json({ status: 'ok', ...result });
+  };
+
+  oauthConfig = async (_req, res) => {
+    res.json({ status: 'ok', ...this.svc.oauthConfig() });
   };
 
   // Web flow step 1: where to send the browser (also returns the signed state).
@@ -81,16 +91,6 @@ export class AuthController {
     res.json({ status: 'ok', ...result });
   };
 
-  completeGoogleProfile = async (req, res) => {
-    const { idToken, email, fullName, avatarUrl, primaryHealthGoal, goal, healthConnectEnabled, acceptTerms = true } = req.body ?? {};
-    const effectiveGoal = primaryHealthGoal || goal || 'metabolic';
-    const result = await this.svc.socialLogin(
-      { provider: 'google', email, fullName, avatarUrl, goal: effectiveGoal, acceptTerms: acceptTerms === true, idToken },
-      this.#meta(req)
-    );
-    res.json({ status: 'ok', ...result, healthConnectEnabled: Boolean(healthConnectEnabled) });
-  };
-
   facebookLogin = async (req, res) => {
     const { accessToken, acceptTerms } = req.body ?? {};
     const result = await this.svc.loginWithFacebook(accessToken, this.#meta(req), { acceptTerms });
@@ -107,15 +107,6 @@ export class AuthController {
   facebookCodeLogin = async (req, res) => {
     const { code, redirectUri, state, acceptTerms } = parse(oauthStateBody, req.body);
     const result = await this.svc.loginWithFacebookCode(code, redirectUri, this.#meta(req), { state, acceptTerms });
-    res.json({ status: 'ok', ...result });
-  };
-
-  socialLogin = async (req, res) => {
-    const { provider, email, fullName, avatarUrl, goal, acceptTerms, idToken, accessToken } = req.body ?? {};
-    const result = await this.svc.socialLogin(
-      { provider, email, fullName, avatarUrl, goal, acceptTerms, idToken, accessToken },
-      this.#meta(req)
-    );
     res.json({ status: 'ok', ...result });
   };
 

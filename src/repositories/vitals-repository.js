@@ -190,4 +190,15 @@ export class VitalsRepository {
         [memberId, sourceId, metricType, at, value, unit]);
     }
   }
+
+  /** Metrics the member has allowed on their phone's health store (reported by the app after they switch them on). */
+  async getPhoneHealthAccess(memberId) {
+    const { rows } = await this.pool.query(
+      `SELECT DISTINCT unnest(metrics_provided) AS metric
+         FROM wearable_links
+        WHERE member_id = $1 AND connection_type = 'phone_sdk' AND status IN ('connected', 'syncing')`,
+      [memberId],
+    );
+    return rows.map((r) => r.metric).sort();
+  }
 }

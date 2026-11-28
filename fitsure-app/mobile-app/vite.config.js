@@ -1,49 +1,21 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
+// Every backend route group the app calls. `/auth` must be here: without it sign-in,
+// refresh and password reset would be answered by the dev server with the app's own HTML page.
+const API_PREFIXES = [
+  '/auth', '/v1', '/medibot', '/wearables', '/api', '/notifications',
+  '/medications', '/wellness', '/health',
+];
+
+const BACKEND = process.env.VITE_API_TARGET || 'http://127.0.0.1:4000';
+
 export default defineConfig({
   base: './',
   plugins: [react()],
   server: {
     port: 5173,
     host: '0.0.0.0',
-    proxy: {
-      '/v1': {
-        target: 'http://127.0.0.1:4000',
-        changeOrigin: true,
-      },
-      '/phone': {
-        target: 'http://127.0.0.1:4000',
-        changeOrigin: true,
-      },
-      '/medibot': {
-        target: 'http://127.0.0.1:4000',
-        changeOrigin: true,
-      },
-      '/wearables': {
-        target: 'http://127.0.0.1:4000',
-        changeOrigin: true,
-      },
-      '/api': {
-        target: 'http://127.0.0.1:4000',
-        changeOrigin: true,
-      },
-      '/notifications': {
-        target: 'http://127.0.0.1:4000',
-        changeOrigin: true,
-      },
-      '/medications': {
-        target: 'http://127.0.0.1:4000',
-        changeOrigin: true,
-      },
-      '/wellness': {
-        target: 'http://127.0.0.1:4000',
-        changeOrigin: true,
-      },
-      '/health': {
-        target: 'http://127.0.0.1:4000',
-        changeOrigin: true,
-      },
-    },
+    proxy: Object.fromEntries(API_PREFIXES.map((prefix) => [prefix, { target: BACKEND, changeOrigin: true }])),
   },
 });

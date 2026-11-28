@@ -19,6 +19,7 @@ export function createAuthRouter(authController, { jwtSecret = null, memberRepo 
   router.post('/verify-email',    asyncHandler(authController.verifyEmail));
   router.post('/resend-verification', forgotLimit, asyncHandler(authController.resendVerification));
   router.post('/forgot-password', forgotLimit, asyncHandler(authController.forgotPassword));
+  router.post('/verify-reset-code', forgotLimit, asyncHandler(authController.verifyResetCode));
   router.post('/reset-password',  forgotLimit, asyncHandler(authController.resetPassword));
 
   // ── Sessions ──────────────────────────────────────────────────
@@ -30,13 +31,12 @@ export function createAuthRouter(authController, { jwtSecret = null, memberRepo 
   }
 
   // ── Social / OAuth ────────────────────────────────────────────
+  router.get('/oauth/config', asyncHandler(authController.oauthConfig));
   router.get('/oauth/:provider/url', oauthLimit, asyncHandler(authController.oauthUrl));
   // SDK-token flow (mobile apps post the provider id/access token)
   router.post('/oauth/google',   oauthLimit, asyncHandler(authController.googleLogin));
   router.post(['/google', '/auth/google'], oauthLimit, asyncHandler(authController.googleLogin));
-  router.post(['/oauth/google/complete-profile', '/google/complete-profile'], oauthLimit, asyncHandler(authController.completeGoogleProfile));
   router.post('/oauth/facebook', oauthLimit, asyncHandler(authController.facebookLogin));
-  router.post('/social',         oauthLimit, asyncHandler(authController.socialLogin));
   // Authorization-code flow (web redirect posts the ?code=...)
   router.post('/oauth/google/callback',   oauthLimit, asyncHandler(authController.googleCodeLogin));
   router.post('/oauth/facebook/callback', oauthLimit, asyncHandler(authController.facebookCodeLogin));

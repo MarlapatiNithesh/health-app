@@ -67,26 +67,63 @@ describe('auth: signup, login, sessions, social', () => {
     assert.equal((await env.api('GET', '/v1/me/records', refreshed.body.refreshToken)).status, 401, 'a refresh token is not an access token');
   });
 
-  it('forgot-password never reveals whether the account exists and emails a reset link', async () => {
+  const lastCode = () => env.sent.filter((m) => m.template === 'RESET_PASSWORD').at(-1).params.RESET_CODE;
+
+  it('forgot-password never reveals whether the account exists and emails a 6-digit code', async () => {
     const s = await signup();
     env.sent.length = 0;
     const known = await env.api('POST', '/auth/forgot-password', null, { email: s.body.member.email });
     const unknown = await env.api('POST', '/auth/forgot-password', null, { email: 'nobody@fitsure.test' });
     assert.deepEqual(known.body, unknown.body);
     assert.equal(env.sent.filter((m) => m.template === 'RESET_PASSWORD').length, 1);
-    assert.match(env.sent.at(-1).params.RESET_PASSWORD_URL, /\/reset-password\?token=[a-f0-9]{64}$/);
+    assert.match(lastCode(), /^\d{6}$/);
+    assert.equal(JSON.stringify(known.body).includes(lastCode()), false, 'the code is only ever sent by email');
   });
 
-  it('reset-password changes the password, kills sessions, and the link works once', async () => {
+  it('reset with the emailed code: verify, choose a password, sessions end, the reset works once', async () => {
     const s = await signup();
-    const login = (await env.api('POST', '/auth/login', null, { email: s.body.member.email, password: 'supersecret1' })).body;
+    const email = s.body.member.email;
+    const login = (await env.api('POST', '/auth/login', null, { email, password: 'supersecret1' })).body;
     env.sent.length = 0;
-    await env.api('POST', '/auth/forgot-password', null, { email: s.body.member.email });
-    const token = env.sent.at(-1).params.RESET_PASSWORD_URL.split('=').pop();
-    assert.equal((await env.api('POST', '/auth/reset-password', null, { token, newPassword: 'brandnewpass9' })).status, 200);
-    assert.equal((await env.api('POST', '/auth/reset-password', null, { token, newPassword: 'another1pass' })).status, 400);
+    await env.api('POST', '/auth/forgot-password', null, { email });
+
+    const verified = await env.api('POST', '/auth/verify-reset-code', null, { email, code: lastCode() });
+    assert.equal(verified.status, 200);
+    const { resetToken } = verified.body;
+    assert.ok(resetToken);
+    assert.equal((await env.api('POST', '/auth/verify-reset-code', null, { email, code: lastCode() })).status, 400, 'a code works once');
+
+    assert.equal((await env.api('POST', '/auth/reset-password', null, { resetToken, newPassword: 'short' })).status, 400);
+    assert.equal((await env.api('POST', '/auth/reset-password', null, { resetToken, newPassword: 'brandnewpass9' })).status, 200);
+    assert.equal((await env.api('POST', '/auth/reset-password', null, { resetToken, newPassword: 'another1pass' })).status, 400, 'the reset token works once');
     assert.equal((await env.api('POST', '/auth/refresh', null, { refreshToken: login.refreshToken })).status, 401);
-    assert.equal((await env.api('POST', '/auth/login', null, { email: s.body.member.email, password: 'brandnewpass9' })).status, 200);
+    assert.equal((await env.api('POST', '/auth/login', null, { email, password: 'brandnewpass9' })).status, 200);
+    assert.equal(env.sent.filter((m) => m.template === 'PASSWORD_CHANGED').length, 1);
+  });
+
+  it('a wrong code is refused, and five wrong guesses lock the code', async () => {
+    const s = await signup();
+    const email = s.body.member.email;
+    env.sent.length = 0;
+    await env.api('POST', '/auth/forgot-password', null, { email });
+    const real = lastCode();
+    const wrong = real === '000000' ? '111111' : '000000';
+    for (let i = 0; i < 5; i += 1) {
+      const res = await env.api('POST', '/auth/verify-reset-code', null, { email, code: wrong });
+      assert.equal(res.status, 400);
+      assert.equal(res.body.error.code, 'invalid_code');
+    }
+    assert.equal((await env.api('POST', '/auth/verify-reset-code', null, { email, code: real })).status, 400, 'locked after 5 wrong guesses');
+    assert.equal((await env.api('POST', '/auth/verify-reset-code', null, { email, code: '12ab56' })).status, 400);
+    assert.equal((await env.api('POST', '/auth/verify-reset-code', null, { email: 'nobody@fitsure.test', code: '123456' })).status, 400);
+  });
+
+  it('a member can set the health goal, and it is returned with the profile', async () => {
+    const s = await signup();
+    const token = s.body.accessToken;
+    assert.equal((await env.api('PUT', '/v1/me/goal', token, { goal: 'nonsense' })).status, 422);
+    assert.equal((await env.api('PUT', '/v1/me/goal', token, { goal: 'cardio' })).body.goal, 'cardio');
+    assert.equal((await env.api('GET', '/v1/me/profile', token)).body.goal, 'cardio');
   });
 
   it('verifies email once', async () => {

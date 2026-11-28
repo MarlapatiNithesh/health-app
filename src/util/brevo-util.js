@@ -38,7 +38,7 @@ export class BrevoUtil {
       // These links are credentials, so never write them to logs in production.
       const link = process.env.NODE_ENV === 'production'
         ? null
-        : params.VERIFY_EMAIL_URL || params.RESET_PASSWORD_URL || params.SHARE_URL || null;
+        : params.VERIFY_EMAIL_URL || params.RESET_CODE || params.SHARE_URL || null;
       logger.info('[brevo:dev] email not sent (no BREVO_API_KEY)', {
         to: toEmail, template: template?.name, link,
       });

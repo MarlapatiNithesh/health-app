@@ -8,6 +8,11 @@ export class MemberController {
     response.json(member);
   }
 
+  async setGoal(request, response) {
+    const result = await this.service.setGoal(request.memberId, request.body?.goal);
+    response.json({ status: 'ok', ...result });
+  }
+
   async updateProfile(request, response) {
     const updated = await this.service.updateProfile(request.memberId, request.body);
     response.json(updated);

@@ -38,6 +38,7 @@ export class MemberMapper {
       biologicalSex: gender,
       heightCm,
       weightKg,
+      goal: member.goal ?? null,
       insuranceTier,
       wellnessScore,
       healthScore: wellnessScore,

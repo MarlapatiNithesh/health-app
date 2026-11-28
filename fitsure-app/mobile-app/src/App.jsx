@@ -1,24 +1,27 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useAuth } from './context/AuthContext';
-import { AuthScreen } from './components/screens/AuthScreen';
+import { isNative, toNative } from './native/nativeBridge';
+import { enabledMetrics, hasHealthReport } from './utils/healthAccess';
 import { MobileShell } from './components/layout/MobileShell';
 import { HomeScreen } from './components/screens/HomeScreen';
 import { RecordsScreen } from './components/screens/RecordsScreen';
-import { CareScreen } from './components/screens/CareScreen';
 import { MedicinesScreen } from './components/screens/MedicinesScreen';
 import { MealsScreen } from './components/screens/MealsScreen';
 import { VitalsScreen } from './components/screens/VitalsScreen';
 import { MediBotScreen } from './components/screens/MediBotScreen';
 import { MoreScreen } from './components/screens/MoreScreen';
+import { ProfileScreen } from './components/screens/ProfileScreen';
 
-// All 28 Stitch Dedicated Screens
+// Sign-in journey
 import LandingScreen from './components/screens/LandingScreen';
-import DedicatedSignupScreen from './components/screens/DedicatedSignupScreen';
-import CaresyncSignupScreen from './components/screens/CaresyncSignupScreen';
+import { SignInScreen } from './components/screens/SignInScreen';
+import { SignUpScreen } from './components/screens/SignUpScreen';
 import ForgotPasswordScreen from './components/screens/ForgotPasswordScreen';
+import { GoalScreen } from './components/screens/GoalScreen';
+import { HealthAccessScreen } from './components/screens/HealthAccessScreen';
+
+// Other full screens
 import BaselineSetupScreen from './components/screens/BaselineSetupScreen';
-import WearableSyncScreen from './components/screens/WearableSyncScreen';
-import LaunchTransitionScreen from './components/screens/LaunchTransitionScreen';
 import FoodOcrScannerScreen from './components/screens/FoodOcrScannerScreen';
 import NutritionDashboardScreen from './components/screens/NutritionDashboardScreen';
 import CalorieCounterScreen from './components/screens/CalorieCounterScreen';
@@ -33,7 +36,6 @@ import MetabolismScreen from './components/screens/MetabolismScreen';
 import EmergencyCrisisScreen from './components/screens/EmergencyCrisisScreen';
 import AddMedicineScreen from './components/screens/AddMedicineScreen';
 import LogoutScreen from './components/screens/LogoutScreen';
-import { ProfileScreen } from './components/screens/ProfileScreen';
 
 // Modals
 import { EmergencySosModal } from './components/modals/EmergencySosModal';
@@ -47,12 +49,49 @@ import { HeadsUpNotificationBanner } from './components/notifications/HeadsUpNot
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { api } from './services/api';
 
-export default function App() {
-  const { isAuthenticated, loginWithToken } = useAuth();
-  const [currentTab, setCurrentTab] = useState('today');
-  const [activeScreen, setActiveScreen] = useState('landing'); // Starts from LandingScreen per requirement
+const PHONE_FRAME = 'relative min-h-screen bg-[#ECEEF2] flex justify-center items-start p-0 sm:py-6';
+const PHONE_SCREEN = 'w-full max-w-[430px] min-h-screen sm:min-h-0 sm:h-[874px] sm:max-h-[92vh] bg-white border-x border-[#e2e8f0] sm:border-2 sm:border-slate-300 sm:rounded-[36px] shadow-xl flex flex-col overflow-y-auto';
 
-  // Modals state
+const Frame = ({ children }) => (
+  <div className={PHONE_FRAME}><div className={PHONE_SCREEN}>{children}</div></div>
+);
+
+/** Signed-out screens: landing, sign in, sign up and the three-step password reset. */
+function GuestFlow({ onSession }) {
+  const [screen, setScreen] = useState('landing');
+  const open = (id) => setScreen({ auth: 'signin', signup_dedicated: 'signup', forgot_password: 'forgot' }[id] ?? 'landing');
+
+  if (screen === 'landing') {
+    return (
+      <div className="relative min-h-screen bg-[#f7fee7] flex justify-center items-center select-none">
+        <LandingScreen onGetStarted={() => setScreen('signup')} onOpenScreen={open} />
+      </div>
+    );
+  }
+  return (
+    <Frame>
+      {screen === 'signin' && (
+        <SignInScreen onSession={onSession} onForgot={() => setScreen('forgot')} onSignUp={() => setScreen('signup')} onBack={() => setScreen('landing')} />
+      )}
+      {screen === 'signup' && (
+        <SignUpScreen onSession={onSession} onSignIn={() => setScreen('signin')} onBack={() => setScreen('landing')} />
+      )}
+      {screen === 'forgot' && (
+        <ForgotPasswordScreen onDone={() => setScreen('signin')} onBack={() => setScreen('signin')} />
+      )}
+    </Frame>
+  );
+}
+
+export default function App() {
+  const { isAuthenticated, member, nativeTelemetry, signIn, refreshMember } = useAuth();
+
+  // After signing in the member may still need to pick a goal and switch on health data.
+  // 'checking' waits briefly for the phone to report; 'needed' shows the health screen; 'ok' goes on to Home.
+  const [healthGate, setHealthGate] = useState('checking');
+  const [currentTab, setCurrentTab] = useState('today');
+  const [activeScreen, setActiveScreen] = useState(null);
+
   const [showSosModal, setShowSosModal] = useState(false);
   const [showLogVitals, setShowLogVitals] = useState(false);
   const [vitalsType, setVitalsType] = useState('glucose');
@@ -62,92 +101,52 @@ export default function App() {
   const [showLogoutModal, setShowLogoutModal] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
 
-  // Screen routing handler
-  const handleOpenScreen = (screenId) => {
-    const cachedMember = JSON.parse(localStorage.getItem('wellness_member') || '{}');
-    const memberName = cachedMember.fullName || 'Member';
+  const memberId = member?.id ?? null;
 
+  // Re-check health access every time a member signs in (including a restored session).
+  useEffect(() => {
+    if (!isAuthenticated) { setHealthGate('checking'); return undefined; }
+    if (!isNative) { setHealthGate('ok'); return undefined; }
+    setHealthGate('checking');
+    toNative('REQUEST_NATIVE_TELEMETRY');
+    const giveUp = setTimeout(() => setHealthGate((g) => (g === 'checking' ? 'needed' : g)), 3000);
+    return () => clearTimeout(giveUp);
+  }, [isAuthenticated, memberId]);
+
+  useEffect(() => {
+    if (healthGate !== 'checking' || !hasHealthReport(nativeTelemetry)) return;
+    setHealthGate(enabledMetrics(nativeTelemetry).length > 0 ? 'ok' : 'needed');
+  }, [healthGate, nativeTelemetry]);
+
+  const handleSession = useCallback((response) => signIn(response), [signIn]);
+
+  const handleOpenScreen = (screenId) => {
     switch (screenId) {
       case 'home':
       case 'today':
       case 'dashboard':
-        if (!isAuthenticated) {
-          loginWithToken('demo-jwt-token-fitsure', {
-            phone: cachedMember.phone || '',
-            fullName: memberName,
-            wellnessScore: 91,
-          });
-        }
         setActiveScreen(null);
         setCurrentTab('today');
         break;
       case 'records':
-        if (!isAuthenticated) {
-          loginWithToken('demo-jwt-token-fitsure', {
-            phone: cachedMember.phone || '',
-            fullName: memberName,
-            wellnessScore: 91,
-          });
-        }
         setActiveScreen(null);
         setCurrentTab('records');
         break;
       case 'care':
       case 'medicines':
-        if (!isAuthenticated) {
-          loginWithToken('demo-jwt-token-fitsure', {
-            phone: cachedMember.phone || '',
-            fullName: memberName,
-            wellnessScore: 91,
-          });
-        }
         setActiveScreen(null);
         setCurrentTab('medicines');
         break;
       case 'meals':
       case 'nutrition':
-        if (!isAuthenticated) {
-          loginWithToken('demo-jwt-token-fitsure', {
-            phone: cachedMember.phone || '',
-            fullName: memberName,
-            wellnessScore: 91,
-          });
-        }
         setActiveScreen(null);
         setCurrentTab('meals');
         break;
       case 'vitals':
-        if (!isAuthenticated) {
-          loginWithToken('demo-jwt-token-fitsure', {
-            phone: cachedMember.phone || '',
-            fullName: memberName,
-            wellnessScore: 91,
-          });
-        }
-        setActiveScreen(null);
-        setCurrentTab('vitals');
-        break;
       case 'medibot':
-        if (!isAuthenticated) {
-          loginWithToken('demo-jwt-token-fitsure', {
-            phone: cachedMember.phone || '',
-            fullName: memberName,
-            wellnessScore: 91,
-          });
-        }
-        setActiveScreen(null);
-        setCurrentTab('medibot');
-        break;
       case 'more':
-        if (!isAuthenticated) {
-          loginWithToken('demo-jwt-token-fitsure', {
-            phone: cachedMember.phone || '',
-            fullName: memberName,
-            wellnessScore: 91,
-          });
-        }
         setActiveScreen(null);
-        setCurrentTab('more');
+        setCurrentTab(screenId);
         break;
       case 'emergency_sos':
       case 'sos':
@@ -177,191 +176,78 @@ export default function App() {
     setShowLogVitals(true);
   };
 
-  // Render standalone Stitch screens when selected
+  const back = () => setActiveScreen(null);
+
   const renderActiveScreen = () => {
     switch (activeScreen) {
-      case 'landing':
-        return (
-          <LandingScreen
-            onGetStarted={() => setActiveScreen('signup_dedicated')}
-            onOpenScreen={handleOpenScreen}
-          />
-        );
-      case 'signup_dedicated':
-        return (
-          <DedicatedSignupScreen
-            onNavigateNext={() => setActiveScreen('baseline_setup')}
-            onOpenScreen={handleOpenScreen}
-          />
-        );
-      case 'signup_caresync':
-        return (
-          <CaresyncSignupScreen
-            onNavigateNext={() => setActiveScreen('baseline_setup')}
-            onOpenScreen={handleOpenScreen}
-          />
-        );
-      case 'forgot_password':
-        return (
-          <ForgotPasswordScreen
-            onOpenScreen={handleOpenScreen}
-          />
-        );
+      case 'health_access':
+        return <HealthAccessScreen onContinue={() => { setHealthGate('ok'); back(); setCurrentTab('today'); }} />;
       case 'baseline_setup':
-        return (
-          <BaselineSetupScreen
-            onNavigateNext={() => setActiveScreen('wearable_sync')}
-            onOpenScreen={handleOpenScreen}
-          />
-        );
-      case 'wearable_sync':
-        return (
-          <WearableSyncScreen
-            onNavigateNext={() => setActiveScreen('launch_transition')}
-            onOpenScreen={handleOpenScreen}
-          />
-        );
-      case 'launch_transition':
-        return (
-          <LaunchTransitionScreen
-            onLaunchDashboard={() => {
-              setActiveScreen(null);
-              setCurrentTab('today');
-            }}
-            onOpenScreen={handleOpenScreen}
-          />
-        );
+        return <BaselineSetupScreen onNavigateNext={back} onOpenScreen={handleOpenScreen} />;
       case 'food_ocr_scanner':
-        return (
-          <FoodOcrScannerScreen
-            onOpenScreen={handleOpenScreen}
-            onMealLogged={() => setActiveScreen('nutrition_dashboard')}
-          />
-        );
+        return <FoodOcrScannerScreen onOpenScreen={handleOpenScreen} onMealLogged={() => setActiveScreen('nutrition_dashboard')} />;
       case 'nutrition_dashboard':
-        return (
-          <NutritionDashboardScreen
-            onOpenScreen={handleOpenScreen}
-            onOpenScanner={() => setActiveScreen('food_ocr_scanner')}
-          />
-        );
+        return <NutritionDashboardScreen onOpenScreen={handleOpenScreen} onOpenScanner={() => setActiveScreen('food_ocr_scanner')} />;
       case 'calorie_counter':
-        return (
-          <CalorieCounterScreen
-            onOpenScreen={handleOpenScreen}
-          />
-        );
+        return <CalorieCounterScreen onOpenScreen={handleOpenScreen} />;
       case 'hydration_pacing':
-        return (
-          <HydrationPacingScreen
-            onOpenScreen={handleOpenScreen}
-            onOpenSos={() => setShowSosModal(true)}
-          />
-        );
+        return <HydrationPacingScreen onOpenScreen={handleOpenScreen} onOpenSos={() => setShowSosModal(true)} />;
       case 'metabolism':
-        return (
-          <MetabolismScreen
-            onOpenScreen={handleOpenScreen}
-          />
-        );
+        return <MetabolismScreen onOpenScreen={handleOpenScreen} />;
       case 'device_diagnostics':
-        return (
-          <DeviceDiagnosticsScreen
-            onOpenScreen={handleOpenScreen}
-          />
-        );
+        return <DeviceDiagnosticsScreen onOpenScreen={handleOpenScreen} />;
       case 'guardian_setup':
-        return (
-          <GuardianSetupScreen
-            onOpenScreen={handleOpenScreen}
-            onOpenSos={() => setShowSosModal(true)}
-          />
-        );
+        return <GuardianSetupScreen onOpenScreen={handleOpenScreen} onOpenSos={() => setShowSosModal(true)} />;
       case 'physician_dossier':
-        return (
-          <PhysicianDossierScreen
-            onOpenScreen={handleOpenScreen}
-            onOpenSos={() => setShowSosModal(true)}
-          />
-        );
+        return <PhysicianDossierScreen onOpenScreen={handleOpenScreen} onOpenSos={() => setShowSosModal(true)} />;
       case 'health_analytics':
-        return (
-          <HealthAnalyticsDossierScreen
-            onOpenScreen={handleOpenScreen}
-          />
-        );
+        return <HealthAnalyticsDossierScreen onOpenScreen={handleOpenScreen} />;
       case 'clinical_alarms':
-        return (
-          <ClinicalAlarmsScreen
-            onOpenScreen={handleOpenScreen}
-          />
-        );
+        return <ClinicalAlarmsScreen onOpenScreen={handleOpenScreen} />;
       case 'clinical_security':
-        return (
-          <ClinicalSecurityScreen
-            onOpenScreen={handleOpenScreen}
-            onOpenLogout={() => setShowLogoutModal(true)}
-          />
-        );
+        return <ClinicalSecurityScreen onOpenScreen={handleOpenScreen} onOpenLogout={() => setShowLogoutModal(true)} />;
       case 'emergency_crisis_screen':
-        return (
-          <EmergencyCrisisScreen
-            onBack={() => setActiveScreen(null)}
-            onOpenScreen={handleOpenScreen}
-          />
-        );
+        return <EmergencyCrisisScreen onBack={back} onOpenScreen={handleOpenScreen} />;
       case 'add_medicine_screen':
-        return (
-          <AddMedicineScreen
-            onBack={() => setActiveScreen(null)}
-            onOpenScreen={handleOpenScreen}
-            onAddSuccess={() => {
-              setActiveScreen(null);
-              setCurrentTab('care');
-            }}
-          />
-        );
+        return <AddMedicineScreen onBack={back} onOpenScreen={handleOpenScreen} onAddSuccess={() => { back(); setCurrentTab('medicines'); }} />;
       case 'logout_screen':
-        return (
-          <LogoutScreen
-            onBack={() => setActiveScreen(null)}
-            onOpenScreen={handleOpenScreen}
-          />
-        );
+        return <LogoutScreen onBack={back} onOpenScreen={handleOpenScreen} />;
       case 'profile':
-        return (
-          <ProfileScreen
-            onBack={() => setActiveScreen(null)}
-          />
-        );
-      case 'auth':
-        return (
-          <AuthScreen
-            onOpenScreen={handleOpenScreen}
-          />
-        );
+        return <ProfileScreen onBack={back} />;
       default:
         return null;
     }
   };
 
+  // ── Signed out ────────────────────────────────────────────────
+  if (!isAuthenticated) {
+    return <ErrorBoundary><GuestFlow onSession={handleSession} /></ErrorBoundary>;
+  }
+
+  // ── Signed in, but setup is not finished ──────────────────────
+  // goal === undefined means the profile has not loaded yet; null means the member has not chosen one.
+  if (member && member.goal === undefined) {
+    return <ErrorBoundary><Frame><p className="m-auto text-sm text-slate-400">Loading your account…</p></Frame></ErrorBoundary>;
+  }
+  if (member && !member.goal) {
+    return (
+      <ErrorBoundary>
+        <Frame><GoalScreen initialName={member.fullName} onDone={() => refreshMember()} /></Frame>
+      </ErrorBoundary>
+    );
+  }
+  if (healthGate === 'checking') {
+    return <ErrorBoundary><Frame><p className="m-auto text-sm text-slate-400">Checking your health access…</p></Frame></ErrorBoundary>;
+  }
+  if (healthGate === 'needed') {
+    return <ErrorBoundary><Frame><HealthAccessScreen onContinue={() => setHealthGate('ok')} /></Frame></ErrorBoundary>;
+  }
+
+  // ── Main app ──────────────────────────────────────────────────
   return (
     <ErrorBoundary>
       {activeScreen ? (
-        activeScreen === 'landing' ? (
-          <div className="relative min-h-screen bg-[#f7fee7] flex justify-center items-center select-none">
-            <LandingScreen
-              onGetStarted={() => setActiveScreen('signup_dedicated')}
-              onOpenScreen={handleOpenScreen}
-            />
-          </div>
-        ) : (
-          <div className="relative min-h-screen bg-[#ECEEF2] flex justify-center items-start p-0 sm:py-6">
-            <div className="w-full max-w-[430px] min-h-screen sm:min-h-0 sm:h-[874px] sm:max-h-[92vh] bg-white border-x border-[#e2e8f0] sm:border-2 sm:border-slate-300 sm:rounded-[36px] shadow-xl flex flex-col overflow-y-auto">
-              {renderActiveScreen()}
-            </div>
-          </div>
-        )
+        <Frame>{renderActiveScreen()}</Frame>
       ) : (
         <MobileShell
           currentTab={currentTab}
@@ -369,71 +255,32 @@ export default function App() {
           openSosModal={() => setShowSosModal(true)}
           openNotificationsModal={() => setShowNotifications(true)}
         >
-          {/* Tab 1: Today */}
           {(currentTab === 'today' || currentTab === 'home') && (
             <HomeScreen
-              openLogVitals={handleOpenLogVitals}
               openSosModal={() => setShowSosModal(true)}
-              openOcrModal={() => setShowOcrModal(true)}
-              openPdfModal={() => setShowPdfModal(true)}
               openNotificationsModal={() => setShowNotifications(true)}
-              navigateToTab={(tab) => setCurrentTab(tab)}
               onOpenScreen={handleOpenScreen}
             />
           )}
-
-          {/* Tab 2: Records Vault */}
           {currentTab === 'records' && (
-            <RecordsScreen
-              openOcrModal={() => setShowOcrModal(true)}
-              openPdfModal={() => setShowPdfModal(true)}
-              onOpenScreen={handleOpenScreen}
-            />
+            <RecordsScreen openOcrModal={() => setShowOcrModal(true)} openPdfModal={() => setShowPdfModal(true)} onOpenScreen={handleOpenScreen} />
           )}
-
-          {/* Tab 3: Dedicated Medicines Screen (Chrono-Rx & Stock Refills) */}
           {(currentTab === 'care' || currentTab === 'medicines') && (
-            <MedicinesScreen
-              openAddMedModal={() => setShowAddMedModal(true)}
-              onOpenScreen={handleOpenScreen}
-            />
+            <MedicinesScreen openAddMedModal={() => setShowAddMedModal(true)} onOpenScreen={handleOpenScreen} />
           )}
-
-          {/* Tab 4: Dedicated Meals Screen (Camera Food Vision & Monthly Calendar) */}
           {currentTab === 'meals' && (
-            <MealsScreen
-              onBack={() => setCurrentTab('today')}
-              onOpenScreen={handleOpenScreen}
-            />
+            <MealsScreen onBack={() => setCurrentTab('today')} onOpenScreen={handleOpenScreen} />
           )}
-
-          {/* Tab 4: Vitals & Metabolism */}
           {currentTab === 'vitals' && (
-            <VitalsScreen
-              openLogVitals={handleOpenLogVitals}
-              onOpenScreen={handleOpenScreen}
-            />
+            <VitalsScreen openLogVitals={handleOpenLogVitals} onOpenScreen={handleOpenScreen} />
           )}
-
-          {/* Tab 5: Dr. MediBot AI Clinical Specialist */}
           {currentTab === 'medibot' && (
-            <MediBotScreen
-              openSosModal={() => setShowSosModal(true)}
-              openPdfModal={() => setShowPdfModal(true)}
-              onOpenScreen={handleOpenScreen}
-            />
+            <MediBotScreen openSosModal={() => setShowSosModal(true)} openPdfModal={() => setShowPdfModal(true)} onOpenScreen={handleOpenScreen} />
           )}
-
-          {/* Tab 6: More & Safety */}
           {currentTab === 'more' && (
-            <MoreScreen
-              openPdfModal={() => setShowPdfModal(true)}
-              openLogoutModal={() => setShowLogoutModal(true)}
-              onOpenScreen={handleOpenScreen}
-            />
+            <MoreScreen openPdfModal={() => setShowPdfModal(true)} openLogoutModal={() => setShowLogoutModal(true)} onOpenScreen={handleOpenScreen} />
           )}
 
-          {/* System Heads-Up Notification Banner */}
           <HeadsUpNotificationBanner
             onOpenNotificationCenter={() => setShowNotifications(true)}
             onActionClick={async (notif, label) => {
@@ -447,44 +294,13 @@ export default function App() {
         </MobileShell>
       )}
 
-      {/* Global Modals */}
-      <EmergencySosModal
-        isOpen={showSosModal}
-        onClose={() => setShowSosModal(false)}
-      />
-
-      <LogVitalsModal
-        isOpen={showLogVitals}
-        initialType={vitalsType}
-        onClose={() => setShowLogVitals(false)}
-      />
-
-      <OcrScannerModal
-        isOpen={showOcrModal}
-        onClose={() => setShowOcrModal(false)}
-        onImportSuccess={() => setCurrentTab('care')}
-      />
-
-      <FhirPdfModal
-        isOpen={showPdfModal}
-        onClose={() => setShowPdfModal(false)}
-      />
-
-      <AddMedicineModal
-        isOpen={showAddMedModal}
-        onClose={() => setShowAddMedModal(false)}
-        onAddSuccess={() => setCurrentTab('care')}
-      />
-
-      <LogoutModal
-        isOpen={showLogoutModal}
-        onClose={() => setShowLogoutModal(false)}
-      />
-
-      <NotificationCenterModal
-        isOpen={showNotifications}
-        onClose={() => setShowNotifications(false)}
-      />
+      <EmergencySosModal isOpen={showSosModal} onClose={() => setShowSosModal(false)} />
+      <LogVitalsModal isOpen={showLogVitals} initialType={vitalsType} onClose={() => setShowLogVitals(false)} />
+      <OcrScannerModal isOpen={showOcrModal} onClose={() => setShowOcrModal(false)} onImportSuccess={() => setCurrentTab('medicines')} />
+      <FhirPdfModal isOpen={showPdfModal} onClose={() => setShowPdfModal(false)} />
+      <AddMedicineModal isOpen={showAddMedModal} onClose={() => setShowAddMedModal(false)} onAddSuccess={() => setCurrentTab('medicines')} />
+      <LogoutModal isOpen={showLogoutModal} onClose={() => setShowLogoutModal(false)} />
+      <NotificationCenterModal isOpen={showNotifications} onClose={() => setShowNotifications(false)} />
     </ErrorBoundary>
   );
 }

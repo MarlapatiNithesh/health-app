@@ -19,6 +19,9 @@ export function createMemberRouter(controller, jwtSecret, memberRepo = null) {
   router.patch('/profile', asyncHandler((request, response) =>
     controller.updateProfile(request, response)));
 
+  router.put('/goal', asyncHandler((request, response) =>
+    controller.setGoal(request, response)));
+
   router.post('/consents', asyncHandler((request, response) =>
     controller.consent(request, response)));
 

@@ -41,11 +41,10 @@ export class EmailService {
     });
   }
 
-  async sendPasswordResetEmail(to, token, name = null) {
-    const link = `${this.appUrl}/reset-password?token=${encodeURIComponent(token)}`;
+  async sendPasswordResetEmail(to, code, name = null) {
     return this.brevo.sendEmail(to, EmailTemplates.RESET_PASSWORD, {
       ...this.#base(name),
-      [BrevoParams.RESET_PASSWORD_URL]: link,
+      [BrevoParams.RESET_CODE]: code,
     });
   }
 

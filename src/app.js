@@ -211,6 +211,7 @@ export function createApp(config = loadConfig()) {
     refreshTtlSeconds: config.refreshTtlSeconds,
     isProduction:      config.isProduction,
     googleClientId:    config.googleClientId,
+    facebookAppId:     config.facebookAppId,
     facebookAppSecret: config.facebookAppSecret,
   });
   const authController = new AuthController(authService);

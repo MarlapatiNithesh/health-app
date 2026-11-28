@@ -99,10 +99,12 @@ describe('auth: security edge cases', () => {
     for (const body of [{}, { token: '' }, { token: 'nope' }, { token: 'a'.repeat(10_000) }]) {
       const verify = await post('/auth/verify-email', body);
       assert.ok(verify.status >= 400 && verify.status < 500, `verify ${JSON.stringify(body).slice(0, 30)} -> ${verify.status}`);
-      const reset = await post('/auth/reset-password', { ...body, newPassword: PASSWORD });
+    }
+    for (const resetToken of [undefined, '', 'nope', 'a'.repeat(10_000), createRefreshToken('x', 'test-secret-key-at-least-32-characters-long', 60, 0)]) {
+      const reset = await post('/auth/reset-password', { resetToken, newPassword: PASSWORD });
       assert.ok(reset.status >= 400 && reset.status < 500, `reset -> ${reset.status}`);
     }
-    const weak = await post('/auth/reset-password', { token: 'x', newPassword: 'short' });
+    const weak = await post('/auth/reset-password', { resetToken: 'x', newPassword: 'short' });
     assert.ok(weak.status >= 400 && weak.status < 500);
   });
 

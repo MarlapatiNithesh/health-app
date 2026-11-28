@@ -4,7 +4,7 @@ const T = ['Auth'];
 const email = str({ format: 'email', example: 'anna@example.com' });
 const session = withStatus({
   accessToken: str({ description: 'Short-lived JWT. Send as `Authorization: Bearer <token>`.' }),
-  refreshToken: str({ description: 'Single-use. Rotates on every `/auth/refresh`. Reusing an old one revokes the whole session family.' }),
+  refreshToken: str({ description: 'Long-lived. Exchange it at `/auth/refresh` for a new access token. `/auth/logout-all` revokes every refresh token.' }),
   expiresIn: int({ description: 'Access-token lifetime in seconds' }),
   member: ref('Member'),
 });
@@ -29,12 +29,14 @@ export const authPaths = {
     summary: 'Exchange a refresh token for a new session', tags: T, auth: false, errors: [429],
     body: obj({ refreshToken: str() }, ['refreshToken']), ok: session,
   }) },
-  '/auth/logout': { post: op({ summary: 'Revoke one refresh token', tags: T, auth: false, body: obj({ refreshToken: str() }, ['refreshToken']) }) },
+  '/auth/logout': { post: op({ summary: 'Sign out this device (the app discards its tokens)', tags: T, auth: false }) },
   '/auth/logout-all': { post: op({ summary: 'Sign out of every device', tags: T }) },
   '/auth/verify-email': { post: op({ summary: 'Confirm an email address with the emailed token', tags: T, auth: false, body: obj({ token: str() }, ['token']) }) },
   '/auth/resend-verification': { post: op({ summary: 'Resend the verification email', tags: T, auth: false, errors: [429], body: obj({ email }, ['email']), description: 'Always answers the same way, so it cannot be used to discover registered emails.' }) },
-  '/auth/forgot-password': { post: op({ summary: 'Email a password-reset link', tags: T, auth: false, errors: [429], body: obj({ email }, ['email']), description: 'Always answers the same way, so it cannot be used to discover registered emails.' }) },
-  '/auth/reset-password': { post: op({ summary: 'Set a new password with the emailed token', tags: T, auth: false, errors: [429], body: obj({ token: str(), newPassword: str({ minLength: 8 }) }, ['token', 'newPassword']), description: 'Revokes all existing sessions.' }) },
+  '/auth/forgot-password': { post: op({ summary: 'Email a 6-digit password-reset code', tags: T, auth: false, errors: [429], body: obj({ email }, ['email']), description: 'Always answers the same way, so it cannot be used to discover registered emails. The code expires in 10 minutes.' }) },
+  '/auth/verify-reset-code': { post: op({ summary: 'Check the emailed code and get a short-lived reset token', tags: T, auth: false, errors: [400, 429], body: obj({ email, code: str({ pattern: '^[0-9]{6}$' }) }, ['email', 'code']), ok: withStatus({ resetToken: str(), expiresInSeconds: int() }), description: 'Five wrong guesses lock the code. A correct code works once.' }) },
+  '/auth/reset-password': { post: op({ summary: 'Set a new password with the reset token', tags: T, auth: false, errors: [400, 429], body: obj({ resetToken: str(), newPassword: str({ minLength: 8 }) }, ['resetToken', 'newPassword']), description: 'Signs the member out of every device. The reset token works once.' }) },
+  '/auth/oauth/config': { get: op({ summary: 'Public Google and Facebook client ids for the sign-in buttons', tags: T, auth: false, ok: withStatus({ googleClientId: str(), facebookAppId: str() }) }) },
   '/auth/oauth/{provider}/url': { get: op({
     summary: 'Web flow step 1: where to send the browser', tags: T, auth: false, errors: [404, 429], params: [provider],
     description: 'Returns the provider consent-screen URL and a signed `state` (valid 10 minutes).',
@@ -46,7 +48,6 @@ export const authPaths = {
   }) },
   '/auth/oauth/google': { post: op({ summary: 'Mobile: log in with a Google ID token', tags: T, auth: false, errors: [429], body: obj({ idToken: str(), acceptTerms: bool() }, ['idToken']), ok: session }) },
   '/auth/oauth/facebook': { post: op({ summary: 'Mobile: log in with a Facebook access token', tags: T, auth: false, errors: [429], body: obj({ accessToken: str(), acceptTerms: bool() }, ['accessToken']), ok: session }) },
-  '/auth/social': { post: op({ summary: 'Seamless social signup and signin with Google or Facebook', tags: T, auth: false, errors: [429], body: obj({ provider: str({ enum: ['google', 'facebook'] }), email, fullName: str(), avatarUrl: str(), goal: str(), acceptTerms: bool() }), ok: session }) },
 };
 
 export const authSchemas = {

@@ -11,8 +11,9 @@ CREATE TABLE IF NOT EXISTS members (
   password_hash             TEXT,                                  -- NULL for social-only accounts
   email_verified            BOOLEAN DEFAULT false NOT NULL,
   verification_token        TEXT,                                  -- hash of the email-verification token
-  reset_password_token      TEXT,                                  -- hash of the password-reset token
+  reset_password_token      TEXT,                                  -- hash of the 6-digit password-reset code
   reset_password_expires_at TIMESTAMPTZ,
+  reset_password_attempts   INT DEFAULT 0 NOT NULL,                -- wrong-code guesses against the live reset code
   oauth_accounts            JSONB DEFAULT '{}'::jsonb NOT NULL,    -- { google: {...}, facebook: {...} }
   status                    TEXT DEFAULT 'active' NOT NULL,
   last_login_at             TIMESTAMPTZ,

@@ -49,6 +49,7 @@ export class HomeService {
       nutritionDay,
       adherence,
       heartRate,
+      enabledMetrics,
     ] = await Promise.all([
       this.careRepo.listTasksForDate(memberId, date),
       this.vitalsRepo.getPlanState(memberId, metrics, date),
@@ -62,6 +63,7 @@ export class HomeService {
       this.nutritionService ? this.nutritionService.getDay(memberId, date) : null,
       this.careRepo.getAdherence(memberId, weekStart, now),
       this.vitalsRepo.getLatest(memberId, ['heart_rate', 'resting_heart_rate'], { source: 'any' }),
+      this.vitalsRepo.getPhoneHealthAccess(memberId),
     ]);
 
     const doses = tasks.filter((t) => t.kind === 'medication').map((t) => doseDto(t, { timeZone, now }));
@@ -168,6 +170,7 @@ export class HomeService {
         days: weeklyDays,
       },
       heartRate: latestHr ? { bpm: Math.round(latestHr.value), at: latestHr.recordedAt } : null,
+      healthAccess: { enabledMetrics },
       nutrition: nutritionDay && {
         energy: nutritionDay.energy,
         water: nutritionDay.water,
@@ -288,14 +291,14 @@ export class HomeService {
       id: appointment.id,
       doctorName: appointment.title,
       provider: appointment.title,
-      specialty: appointment.subtitle || appointment.metadata?.specialty || 'Endocrinology',
+      specialty: appointment.subtitle || appointment.metadata?.specialty || null,
       contactId: appointment.contact?.id ?? appointment.metadata?.contactId ?? null,
       at: appointment.startsAt || appointment.dueAt,
       month: appointment.month,
       day: appointment.day,
       weekday: appointment.weekday,
-      time: appointment.time || appointment.metadata?.time || '10:30',
-      timeLabel: appointment.timeLabel || `${appointment.weekday || 'Thursday'} ${appointment.day || '12'} ${appointment.month || 'Nov'} · ${appointment.time || '10:30'}`,
+      time: appointment.time || appointment.metadata?.time || null,
+      timeLabel: appointment.timeLabel || [appointment.weekday, appointment.day, appointment.month].filter(Boolean).join(' ') + (appointment.time ? ` · ${appointment.time}` : ''),
       booked: appointment.booked !== false,
       actionLabel: 'Send summary',
     };

@@ -31,6 +31,11 @@ export function createRefreshToken(memberId, secret, expiresInSeconds, version) 
   return sign({ sub: memberId, typ: 'refresh', ver: version, iat: nowSeconds(), exp: nowSeconds() + expiresInSeconds }, secret);
 }
 
+/** Proves the email code was entered correctly. `fingerprint` ties it to the current password so it works once. */
+export function createResetToken(memberId, secret, expiresInSeconds, fingerprint) {
+  return sign({ sub: memberId, typ: 'reset', pwf: fingerprint, iat: nowSeconds(), exp: nowSeconds() + expiresInSeconds }, secret);
+}
+
 /** Checks the signature and shape of a token but not its expiry. Returns the claims or null. */
 export function readToken(token, secret) {
   if (!secret || typeof token !== 'string') return null;

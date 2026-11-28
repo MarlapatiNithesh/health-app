@@ -160,39 +160,55 @@ export class AuthRepository {
     return rows[0] ?? null;
   }
 
-  async saveToken(memberId, type, tokenHash, client = this.pool) {
+  async saveVerificationToken(memberId, tokenHash, client = this.pool) {
     const { rows } = await client.query(
-      `UPDATE members
-          SET verification_token = (CASE WHEN $2 = 'email_verification' THEN $3 ELSE verification_token END),
-              reset_password_token = (CASE WHEN $2 = 'password_reset' THEN $3 ELSE reset_password_token END),
-              reset_password_expires_at = (CASE WHEN $2 = 'password_reset' THEN now() + interval '24 hours' ELSE reset_password_expires_at END),
-              updated_at = now()
-        WHERE id = $1
-      RETURNING id, (now() + interval '24 hours') AS "expiresAt"`,
-      [memberId, type, tokenHash],
+      `UPDATE members SET verification_token = $2, updated_at = now() WHERE id = $1 RETURNING id`,
+      [memberId, tokenHash],
     );
     return rows[0] ?? null;
   }
 
-  async consumeToken(tokenHash, type, client = this.pool) {
-    if (type === 'email_verification') {
-      const { rows } = await client.query(
-        `UPDATE members
-            SET verification_token = NULL, email_verified = true, updated_at = now()
-          WHERE verification_token = $1
-        RETURNING id AS "memberId"`,
-        [tokenHash],
-      );
-      return rows[0] ?? null;
-    }
+  async consumeVerificationToken(tokenHash, client = this.pool) {
     const { rows } = await client.query(
       `UPDATE members
-          SET reset_password_token = NULL, reset_password_expires_at = NULL, updated_at = now()
-        WHERE reset_password_token = $1 AND (reset_password_expires_at IS NULL OR reset_password_expires_at > now())
+          SET verification_token = NULL, email_verified = true, updated_at = now()
+        WHERE verification_token = $1
       RETURNING id AS "memberId"`,
       [tokenHash],
     );
     return rows[0] ?? null;
+  }
+
+  /* ─── Password-reset code (6 digits, stored hashed, short-lived, limited attempts) ─── */
+
+  async saveResetCode(memberId, codeHash, ttlSeconds, client = this.pool) {
+    await client.query(
+      `UPDATE members
+          SET reset_password_token = $2, reset_password_attempts = 0,
+              reset_password_expires_at = now() + make_interval(secs => $3), updated_at = now()
+        WHERE id = $1`,
+      [memberId, codeHash, ttlSeconds],
+    );
+  }
+
+  /** Counts one guess against the live code. Returns null once the code is missing, expired or out of attempts. */
+  async claimResetAttempt(email, maxAttempts, client = this.pool) {
+    const { rows } = await client.query(
+      `UPDATE members SET reset_password_attempts = reset_password_attempts + 1
+        WHERE lower(email) = lower($1) AND reset_password_token IS NOT NULL
+          AND reset_password_expires_at > now() AND reset_password_attempts < $2
+        RETURNING id AS "memberId", reset_password_token AS "codeHash", password_hash AS "passwordHash"`,
+      [email.trim(), maxAttempts],
+    );
+    return rows[0] ?? null;
+  }
+
+  async clearResetCode(memberId, client = this.pool) {
+    await client.query(
+      `UPDATE members SET reset_password_token = NULL, reset_password_expires_at = NULL, reset_password_attempts = 0
+        WHERE id = $1`,
+      [memberId],
+    );
   }
 
   /* ─── Session version: bumping it invalidates every refresh token the member holds ─── */

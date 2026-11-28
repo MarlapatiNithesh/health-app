@@ -1,15 +1,11 @@
-// Comprehensive API Client for Wellness & MediBot Health Platform
-// Connects seamlessly to backend at http://localhost:4000 (via Vite proxy or direct URL)
+// API client for the FitSure backend (relative URLs go through the Vite proxy to the server).
 import { toNative } from '../native/nativeBridge';
+import { getAccessToken, refreshSession } from './session';
 
-const BASE_URL = ''; // Relative path uses Vite proxy to localhost:4000
+const BASE_URL = '';
 
-function getAuthToken() {
-  return localStorage.getItem('wellness_token') || '';
-}
-
-async function request(endpoint, options = {}) {
-  const token = getAuthToken();
+async function request(endpoint, options = {}, canRefresh = true) {
+  const token = getAccessToken();
   const headers = {
     'Accept': 'application/json',
     ...(options.headers || {}),
@@ -34,17 +30,18 @@ async function request(endpoint, options = {}) {
     ...(body !== undefined ? { body } : {}),
   });
 
-  const contentType = response.headers.get('content-type') || '';
-  let data = null;
-  if (contentType.includes('application/json')) {
-    data = await response.json();
-  } else {
-    data = await response.text();
+  // An expired access token is renewed once, silently, then the request is repeated.
+  // Sign-in and password endpoints answer 401 for wrong credentials, so they never trigger a refresh.
+  if (response.status === 401 && token && canRefresh && !endpoint.startsWith('/auth/')) {
+    if (await refreshSession()) return request(endpoint, options, false);
   }
+
+  const contentType = response.headers.get('content-type') || '';
+  const data = contentType.includes('application/json') ? await response.json() : await response.text();
   if (!response.ok) {
-    const errorMsg = data?.error?.message || data?.message || `HTTP error ${response.status}`;
-    const err = new Error(errorMsg);
+    const err = new Error(data?.error?.message || data?.message || `HTTP error ${response.status}`);
     err.status = response.status;
+    err.code = data?.error?.code;
     err.details = data?.error?.details || data;
     throw err;
   }
@@ -86,69 +83,57 @@ export const api = {
       body: JSON.stringify({ email, password }),
     }),
 
-  signup: ({ fullName, email, password, primaryHealthGoal, goal, healthConnectEnabled, acceptTerms = true }) =>
+  signup: ({ fullName, email, password, primaryHealthGoal, goal, healthConnectEnabled, acceptTerms }) =>
     request('/auth/register', {
       method: 'POST',
       body: JSON.stringify({
         fullName,
         email,
         password,
-        primaryHealthGoal: primaryHealthGoal || goal || 'metabolic',
+        primaryHealthGoal: primaryHealthGoal || goal || null,
         healthConnectEnabled: Boolean(healthConnectEnabled),
-        acceptTerms,
+        acceptTerms: acceptTerms === true,
       }),
     }),
 
-  register: ({ fullName, email, password, primaryHealthGoal, goal, healthConnectEnabled, acceptTerms = true }) =>
+  register: ({ fullName, email, password, primaryHealthGoal, goal, healthConnectEnabled, acceptTerms }) =>
     request('/auth/register', {
       method: 'POST',
       body: JSON.stringify({
         fullName,
         email,
         password,
-        primaryHealthGoal: primaryHealthGoal || goal || 'metabolic',
+        primaryHealthGoal: primaryHealthGoal || goal || null,
         healthConnectEnabled: Boolean(healthConnectEnabled),
-        acceptTerms,
+        acceptTerms: acceptTerms === true,
       }),
     }),
 
-  forgotPassword: ({ email }) =>
-    request('/auth/forgot-password', {
-      method: 'POST',
-      body: JSON.stringify({ email }),
-    }),
+  requestPasswordReset: ({ email }) =>
+    request('/auth/forgot-password', { method: 'POST', body: { email } }),
 
-  resetPassword: ({ token, newPassword }) =>
-    request('/auth/reset-password', {
-      method: 'POST',
-      body: JSON.stringify({ token, newPassword }),
-    }),
+  verifyResetCode: ({ email, code }) =>
+    request('/auth/verify-reset-code', { method: 'POST', body: { email, code } }),
 
-  googleLogin: ({ idToken, acceptTerms = true }) =>
-    request('/auth/oauth/google', {
-      method: 'POST',
-      body: JSON.stringify({ idToken, acceptTerms }),
-    }),
+  resetPassword: ({ resetToken, newPassword }) =>
+    request('/auth/reset-password', { method: 'POST', body: { resetToken, newPassword } }),
 
-  socialLogin: (payload) =>
-    request('/auth/social', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+  oauthConfig: () => request('/auth/oauth/config'),
 
-  completeGoogleProfile: ({ idToken, email, fullName, avatarUrl, primaryHealthGoal, goal, healthConnectEnabled, acceptTerms = true }) =>
-    request('/auth/google/complete-profile', {
-      method: 'POST',
-      body: JSON.stringify({
-        idToken,
-        email,
-        fullName,
-        avatarUrl,
-        primaryHealthGoal: primaryHealthGoal || goal || 'metabolic',
-        healthConnectEnabled: Boolean(healthConnectEnabled),
-        acceptTerms,
-      }),
-    }),
+  googleLogin: ({ idToken, acceptTerms }) =>
+    request('/auth/oauth/google', { method: 'POST', body: { idToken, acceptTerms: acceptTerms === true } }),
+
+  facebookLogin: ({ accessToken, acceptTerms }) =>
+    request('/auth/oauth/facebook', { method: 'POST', body: { accessToken, acceptTerms: acceptTerms === true } }),
+
+  setGoal: (goal) => request('/v1/me/goal', { method: 'PUT', body: { goal } }),
+
+  getToday: () => request('/v1/me/today'),
+
+  takeDose: (doseId) => request(`/v1/me/care/doses/${doseId}/take`, { method: 'POST', body: {} }),
+
+  updatePhoneHealthConnection: (payload) =>
+    request('/v1/me/phone-health/connection', { method: 'PUT', body: payload }),
 
   // ── 2. Member Profile & Health ──
   getProfile: () => request('/v1/me/profile'),
@@ -742,8 +727,6 @@ export const api = {
 
   // ── Dynamic Backend Domain APIs (Zero Hardcoded Data) ──
   // 1. Profile, Care Team & Safety
-  getProfile: () => request('/api/profile'),
-  updateProfile: (data) => request('/api/profile', { method: 'PUT', body: data }),
   getCaregivers: () => request('/api/caregivers'),
   addCaregiver: (data) => request('/api/caregivers', { method: 'POST', body: data }),
   updateCaregiver: (id, data) => request(`/api/caregivers/${id}`, { method: 'PUT', body: data }),

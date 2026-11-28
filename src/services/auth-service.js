@@ -1,14 +1,20 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import {
   hashPassword,
   verifyPassword,
   sha256,
   generateToken,
 } from '../repositories/auth-repository.js';
-import { createAccessToken, createRefreshToken, readToken } from '../security/tokens.js';
+import { createAccessToken, createRefreshToken, createResetToken, readToken } from '../security/tokens.js';
 import { ApplicationError } from '../errors/application-error.js';
 import { logger } from '../logger.js';
 import { assertEmailVerified } from './oauth2-service.js';
+
+const RESET_CODE_TTL_SECONDS = 10 * 60;
+const RESET_TOKEN_TTL_SECONDS = 10 * 60;
+const RESET_MAX_ATTEMPTS = 5;
+const resetCodeHash = (memberId, code) => sha256(`${memberId}:${code}`);
+const passwordFingerprint = (passwordHash) => sha256(passwordHash).slice(0, 16);
 
 const DAY = 24 * 3600;
 
@@ -83,6 +89,7 @@ export class AuthService {
     this.isProduction = opts.isProduction ?? false;
     this.googleClientId = opts.googleClientId ?? null;
     this.facebookAppSecret = opts.facebookAppSecret ?? null;
+    this.facebookAppId = opts.facebookAppId ?? null;
     this.twoFactor = opts.twoFactor ?? null;
   }
 
@@ -141,7 +148,7 @@ export class AuthService {
     await this.#recordTerms(member.id);
 
     const rawToken = generateToken();
-    await this.repo.saveToken(member.id, 'email_verification', sha256(rawToken));
+    await this.repo.saveVerificationToken(member.id, sha256(rawToken));
     await this.#safeSend(() => this.email?.sendVerificationEmail(member.email, rawToken, member.fullName));
 
     logger.info('[auth] signup', { memberId: member.id });
@@ -228,7 +235,7 @@ export class AuthService {
 
   async verifyEmail(rawToken) {
     if (!rawToken) throw new ApplicationError('Verification token is required', 400, 'validation_error');
-    const row = await this.repo.consumeToken(sha256(rawToken), 'email_verification');
+    const row = await this.repo.consumeVerificationToken(sha256(rawToken));
     if (!row) throw new ApplicationError('Invalid or expired token', 400, 'invalid_token');
     await this.repo.markEmailVerified(row.memberId);
     return { verified: true, memberId: row.memberId };
@@ -240,7 +247,7 @@ export class AuthService {
     // Generic response regardless of existence / state.
     if (member && !member.emailVerified) {
       const rawToken = generateToken();
-      await this.repo.saveToken(member.id, 'email_verification', sha256(rawToken));
+      await this.repo.saveVerificationToken(member.id, sha256(rawToken));
       await this.#safeSend(() => this.email?.sendVerificationEmail(member.email, rawToken, member.fullName));
     }
     return { sent: true };
@@ -249,35 +256,51 @@ export class AuthService {
   /* ── Password reset ───────────────────────────────────────────── */
 
   async requestPasswordReset(email) {
-    const cleanEmail = validateEmail(email);
-    const member = await this.repo.findByEmail(cleanEmail);
-
+    const clean = validateEmail(email);
+    const member = await this.repo.findByEmail(clean);
     // Always return success — never reveal whether the email exists.
-    if (member && member.passwordHash) {
-      const rawToken = generateToken();
-      await this.repo.saveToken(member.id, 'password_reset', sha256(rawToken));
-      await this.#safeSend(() => this.email?.sendPasswordResetEmail(member.email, rawToken, member.fullName));
-      logger.info('[auth] password reset requested', { memberId: member.id });
-      return { sent: true };
+    if (member?.passwordHash && !['deleted', 'suspended'].includes(member.status)) {
+      const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+      await this.repo.saveResetCode(member.id, resetCodeHash(member.id, code), RESET_CODE_TTL_SECONDS);
+      await this.#safeSend(() => this.email?.sendPasswordResetEmail(member.email, code, member.fullName));
+      logger.info('[auth] password reset code sent', { memberId: member.id });
     }
-    return { sent: true };
+    return { sent: true, expiresInSeconds: RESET_CODE_TTL_SECONDS };
   }
 
-  async resetPassword({ token, newPassword }) {
-    if (!token) throw new ApplicationError('Reset token is required', 400, 'validation_error');
+  /** Step 2: the member types the 6-digit code from the email. A correct code returns a short-lived reset token. */
+  async verifyResetCode({ email, code }) {
+    const clean = validateEmail(email);
+    const invalid = () => new ApplicationError('That code is wrong or has expired', 400, 'invalid_code');
+    if (typeof code !== 'string' || !/^\d{6}$/.test(code)) throw invalid();
+
+    const claim = await this.repo.claimResetAttempt(clean, RESET_MAX_ATTEMPTS);
+    if (!claim) throw invalid();
+    const expected = Buffer.from(claim.codeHash, 'hex');
+    const actual = Buffer.from(resetCodeHash(claim.memberId, code), 'hex');
+    if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) throw invalid();
+
+    await this.repo.clearResetCode(claim.memberId);
+    const resetToken = createResetToken(claim.memberId, this.jwtSecret, RESET_TOKEN_TTL_SECONDS, passwordFingerprint(claim.passwordHash));
+    return { resetToken, expiresInSeconds: RESET_TOKEN_TTL_SECONDS };
+  }
+
+  /** Step 3: choose a new password with the reset token. The token stops working once the password changes. */
+  async resetPassword({ resetToken, newPassword }) {
+    const invalid = () => new ApplicationError('This reset request has expired. Start again.', 400, 'invalid_token');
+    const claims = readToken(resetToken, this.jwtSecret);
+    if (!claims || claims.typ !== 'reset' || claims.exp <= Math.floor(Date.now() / 1000)) throw invalid();
     validatePassword(newPassword);
 
-    const row = await this.repo.consumeToken(sha256(token), 'password_reset');
-    if (!row) throw new ApplicationError('Invalid or expired token', 400, 'invalid_token');
+    const member = await this.repo.findById(claims.sub);
+    if (!member?.passwordHash || passwordFingerprint(member.passwordHash) !== claims.pwf) throw invalid();
 
-    await this.repo.updatePasswordHash(row.memberId, await hashPassword(newPassword));
+    await this.repo.updatePasswordHash(member.id, await hashPassword(newPassword));
     // Security: a password change invalidates every existing session.
-    await this.repo.revokeAllSessions(row.memberId);
+    await this.repo.revokeAllSessions(member.id);
+    await this.#safeSend(() => this.email?.sendPasswordChangedEmail(member.email, member.fullName));
 
-    const contact = await this.repo.findContactById(row.memberId);
-    await this.#safeSend(() => this.email?.sendPasswordChangedEmail(contact?.email, contact?.fullName));
-
-    logger.info('[auth] password reset completed', { memberId: row.memberId });
+    logger.info('[auth] password reset completed', { memberId: member.id });
     return { reset: true };
   }
 
@@ -355,6 +378,11 @@ export class AuthService {
     }
   }
 
+  /** Public client ids the app needs to open the Google / Facebook sign-in sheet. */
+  oauthConfig() {
+    return { googleClientId: this.googleClientId, facebookAppId: this.facebookAppId };
+  }
+
   oauthAuthorizationUrl(provider) {
     if (!this.oauth2) throw new ApplicationError('OAuth code flow is not configured', 503, 'oauth_not_configured');
     const state = this.createOAuthState(provider);
@@ -422,113 +450,6 @@ export class AuthService {
       member: { ...memberDto(member), emailVerified: true },
       ...tokens,
       provider,
-      isNewUser,
-    };
-  }
-
-  async socialLogin({ provider = 'google', email, fullName, avatarUrl, goal = 'metabolic', acceptTerms = true, idToken, accessToken }, meta = {}) {
-    const normalizedProvider = (provider || 'google').toLowerCase() === 'facebook' ? 'facebook' : 'google';
-
-    let verifiedEmail = email;
-    let verifiedName = fullName;
-    let verifiedAvatar = avatarUrl;
-    let uid = `${normalizedProvider}_${Date.now()}`;
-
-    if (idToken && this.googleClientId) {
-      try {
-        const gProfile = await this.#verifyGoogleIdToken(idToken);
-        verifiedEmail = gProfile.email;
-        verifiedName = gProfile.displayName || verifiedName;
-        verifiedAvatar = gProfile.avatarUrl || verifiedAvatar;
-        uid = gProfile.uid;
-      } catch (err) {
-        logger.warn('[auth] google token verification fallback', { err: err.message });
-      }
-    } else if (accessToken && this.facebookAppSecret) {
-      try {
-        const fbProfile = await this.#verifyFacebookToken(accessToken);
-        verifiedEmail = fbProfile.email || verifiedEmail;
-        verifiedName = fbProfile.displayName || verifiedName;
-        verifiedAvatar = fbProfile.avatarUrl || verifiedAvatar;
-        uid = fbProfile.uid;
-      } catch (err) {
-        logger.warn('[auth] facebook token verification fallback', { err: err.message });
-      }
-    }
-
-    const cleanEmail = validateEmail(verifiedEmail || (normalizedProvider === 'google' ? 'patient.google@fitsure.health' : 'patient.facebook@fitsure.health'));
-
-    if (!verifiedName || !verifiedName.trim()) {
-      verifiedName = deriveNameFromEmail(cleanEmail);
-    }
-
-    if (!verifiedAvatar) {
-      const bg = normalizedProvider === 'google' ? '4285F4' : '1877F2';
-      verifiedAvatar = `https://ui-avatars.com/api/?name=${encodeURIComponent(verifiedName)}&background=${bg}&color=fff&rounded=true&bold=true`;
-    }
-
-    const oauthProfile = {
-      uid,
-      email: cleanEmail,
-      displayName: verifiedName,
-      avatarUrl: verifiedAvatar,
-      provider: normalizedProvider,
-      goal,
-    };
-
-    let member = await this.repo.findByEmail(cleanEmail);
-    let isNewUser = false;
-
-    if (!member) {
-      member = await this.repo.createWithOAuth({
-        email: cleanEmail,
-        fullName: verifiedName,
-        avatarUrl: verifiedAvatar,
-        provider: normalizedProvider,
-        oauthProfile,
-      });
-      if (member) {
-        isNewUser = true;
-        await this.#recordTerms(member.id);
-      } else {
-        member = await this.repo.findByEmail(cleanEmail);
-      }
-    }
-
-    if (!member) {
-      throw new ApplicationError('Failed to initialize member account', 500, 'internal_error');
-    }
-
-    if (['deleted', 'suspended', 'deletion_requested'].includes(member.status)) {
-      throw new ApplicationError(`Account is ${member.status}`, 403, 'member_inactive');
-    }
-
-    try {
-      await this.repo.linkOAuthAccount(member.id, {
-        provider: normalizedProvider,
-        fullName: verifiedName,
-        avatarUrl: verifiedAvatar,
-        identity: { goal, provider: normalizedProvider, signupMethod: 'social' },
-        account: oauthProfile,
-      });
-    } catch (err) {
-      logger.warn('[auth] failed to update member social metadata', { err: err.message });
-    }
-
-    await this.repo.recordLogin(member.id);
-    logger.info('[auth] social login success', { provider: normalizedProvider, memberId: member.id, isNewUser });
-
-    const tokens = await this.#issueTokens(member.id, meta);
-    return {
-      member: {
-        ...memberDto(member),
-        fullName: verifiedName || member.fullName,
-        avatarUrl: verifiedAvatar || member.avatarUrl,
-        emailVerified: true,
-        goal,
-      },
-      ...tokens,
-      provider: normalizedProvider,
       isNewUser,
     };
   }

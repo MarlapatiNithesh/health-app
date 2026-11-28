@@ -3,6 +3,8 @@ import { validateConsent, validateProfileUpdate } from '../validation/input.js';
 import { logger } from '../logger.js';
 import { MemberMapper } from '../mappers/member-mapper.js';
 
+const HEALTH_GOALS = ['metabolic', 'weight', 'cardio'];
+
 export class MemberService {
   constructor(memberRepo, jwtSecret, openWearablesClient = null) {
     this.memberRepo = memberRepo?.memberRepo ? memberRepo.memberRepo : memberRepo;
@@ -20,6 +22,14 @@ export class MemberService {
     const validProfile = validateProfileUpdate(input);
     const updated = await this.memberRepo.updateProfile(memberId, validProfile);
     return MemberMapper.toProfileUpdateDto(updated);
+  }
+
+  async setGoal(memberId, goal) {
+    await this.requireMember(memberId);
+    if (!HEALTH_GOALS.includes(goal)) {
+      throw new ApplicationError('Choose one of: metabolic, weight, cardio', 422, 'validation_error');
+    }
+    return { goal: await this.memberRepo.setGoal(memberId, goal) };
   }
 
   async recordConsent(memberId, input) {

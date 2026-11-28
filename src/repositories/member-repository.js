@@ -20,6 +20,7 @@ const MEMBER_SELECT = `
   health_consent_version AS "healthConsentVersion",
   wellness_updated_at    AS "wellnessUpdatedAt",
   health_baseline        AS "healthBaseline",
+  identity->>'goal'      AS "goal",
   last_login_at          AS "lastLoginAt",
   created_at             AS "createdAt",
   updated_at             AS "updatedAt"
@@ -52,6 +53,7 @@ export class MemberRepository {
       healthScore: wellnessScore,
       insuranceTier,
       healthBaseline: row.healthBaseline ?? {},
+      goal: row.goal ?? null,
       profile: {
         fullName: row.fullName ?? null,
         avatarUrl: row.avatarUrl ?? null,
@@ -220,6 +222,15 @@ export class MemberRepository {
       weightKg: toNumber(row.weightKg),
       changedFields: row.changedFields ?? [],
     }));
+  }
+
+  async setGoal(memberId, goal, client = this.pool) {
+    const { rows } = await client.query(
+      `UPDATE members SET identity = identity || jsonb_build_object('goal', $2::text), updated_at = now()
+        WHERE id = $1 RETURNING identity->>'goal' AS goal`,
+      [memberId, goal],
+    );
+    return rows[0]?.goal ?? null;
   }
 
   async updateHealthBaseline(memberId, baseline, client = this.pool) {
