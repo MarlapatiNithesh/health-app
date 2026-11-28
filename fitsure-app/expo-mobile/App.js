@@ -861,8 +861,9 @@ function Shell() {
       // Opens Android Health Connect Permissions Screen directly (bypassing general App Info)
       case 'OPEN_HEALTH_SETUP':
         if (Platform.OS === 'android') {
-          Linking.openURL('intent:#Intent;action=androidx.health.ACTION_HEALTH_CONNECT_SETTINGS;end')
-            .catch(() => Linking.openURL('intent:#Intent;action=android.health.connect.action.HEALTH_CONNECT_SETTINGS;end'))
+          // sendIntent starts the exact Health Connect screen; the older intent: URL could land on the wrong settings page.
+          Linking.sendIntent('androidx.health.ACTION_HEALTH_CONNECT_SETTINGS')
+            .catch(() => Linking.sendIntent('android.settings.HEALTH_CONNECT_SETTINGS'))
             .catch(() => Linking.openURL('market://details?id=com.google.android.apps.healthdata'))
             .catch(() => Linking.openSettings());
         } else {

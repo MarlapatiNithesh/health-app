@@ -54,6 +54,7 @@ export function HealthAccessScreen({ onContinue }) {
   const canContinue = enabled.length > 0 || !isNative;
   return (
     <AuthShell
+      step="Step 3 of 3"
       title="Share your health data"
       subtitle="Turn on steps, heart rate and distance in your phone's Health settings. You stay in control and can change this any time."
     >

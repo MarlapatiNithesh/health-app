@@ -25,6 +25,24 @@ describe('first-run flow: sign-in options, goal, health access, Home', () => {
     assert.equal((await env.api('GET', '/v1/me/profile', user.token)).body.goal, 'weight');
   });
 
+  it('body details are saved step by step, so an unfinished sign-up resumes where it stopped', async () => {
+    const user = await env.createUser();
+    const fresh = (await env.api('GET', '/v1/me/profile', user.token)).body;
+    assert.equal(fresh.bloodGroup, null);
+    assert.equal(fresh.gender, null);
+
+    const saved = await env.api('PATCH', '/v1/me/profile', user.token, { gender: 'female', bloodGroup: 'O+', heightCm: 162, weightKg: 68.5 });
+    assert.equal(saved.status, 200);
+    assert.equal(saved.body.bloodGroup, 'O+');
+
+    // A later session (another sign-in) sees everything that was saved.
+    const again = (await env.api('GET', '/v1/me/profile', user.token)).body;
+    assert.deepEqual([again.gender, again.bloodGroup, again.heightCm, again.weightKg], ['female', 'O+', 162, 68.5]);
+
+    const bad = await env.api('PATCH', '/v1/me/profile', user.token, { bloodGroup: 'Z+' });
+    assert.equal(bad.status, 422);
+  });
+
   it('Home lists only the health metrics the member switched on, and starts empty', async () => {
     const user = await env.createUser();
     const before = await env.api('GET', '/v1/me/today', user.token);

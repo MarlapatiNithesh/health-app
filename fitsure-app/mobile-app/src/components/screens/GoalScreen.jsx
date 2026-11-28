@@ -32,6 +32,7 @@ export function GoalScreen({ initialName, onDone }) {
   const firstName = (initialName || '').trim().split(/\s+/)[0];
   return (
     <AuthShell
+      step="Step 1 of 3"
       title={firstName ? `Welcome, ${firstName}` : 'Welcome'}
       subtitle="What is your main health goal? We will focus your home screen on it. You can change it later."
     >
@@ -47,7 +48,7 @@ export function GoalScreen({ initialName, onDone }) {
             <span className="material-symbols-outlined text-[26px] text-[#4d7c0f]">{g.icon}</span>
             <span className="flex-1">
               <span className="block font-semibold text-slate-900">{g.title}</span>
-              <span className="block text-xs text-slate-500">{g.text}</span>
+              <span className="block text-sm text-slate-600">{g.text}</span>
             </span>
             {goal === g.id && <span className="material-symbols-outlined text-[#4d7c0f]">check_circle</span>}
           </button>

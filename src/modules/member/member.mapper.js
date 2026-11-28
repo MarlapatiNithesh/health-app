@@ -7,6 +7,7 @@ export class MemberMapper {
     const lastName = nameParts.slice(1).join(' ') || null;
     const dob = member.dob || member.profile?.dob || null;
     const gender = member.gender || member.profile?.gender || null;
+    const bloodGroup = member.bloodGroup || member.blood_group || member.profile?.bloodGroup || null;
     const heightCm = member.heightCm != null ? Number(member.heightCm) : (member.height_cm != null ? Number(member.height_cm) : (member.profile?.heightCm != null ? Number(member.profile.heightCm) : null));
     const weightKg = member.weightKg != null ? Number(member.weightKg) : (member.weight_kg != null ? Number(member.weight_kg) : (member.profile?.weightKg != null ? Number(member.profile.weightKg) : null));
     const insuranceTier = member.insuranceTier || member.insurance_tier || member.profile?.insuranceTier || member.wellnessTier || 'bronze';
@@ -16,6 +17,7 @@ export class MemberMapper {
       fullName,
       dob,
       gender,
+      bloodGroup,
       heightCm,
       weightKg,
       insuranceTier,
@@ -36,6 +38,7 @@ export class MemberMapper {
       dob,
       gender,
       biologicalSex: gender,
+      bloodGroup,
       heightCm,
       weightKg,
       goal: member.goal ?? null,
@@ -62,6 +65,7 @@ export class MemberMapper {
       fullName: updated.fullName ?? null,
       dob: updated.dob ?? null,
       gender: updated.gender ?? null,
+      bloodGroup: updated.bloodGroup ?? null,
       heightCm: updated.heightCm != null ? Number(updated.heightCm) : null,
       weightKg: updated.weightKg != null ? Number(updated.weightKg) : null,
       timezone: updated.timezone ?? 'Asia/Kolkata',

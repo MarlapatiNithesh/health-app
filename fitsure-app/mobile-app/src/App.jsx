@@ -18,6 +18,7 @@ import { SignInScreen } from './components/screens/SignInScreen';
 import { SignUpScreen } from './components/screens/SignUpScreen';
 import ForgotPasswordScreen from './components/screens/ForgotPasswordScreen';
 import { GoalScreen } from './components/screens/GoalScreen';
+import { AboutYouScreen } from './components/screens/AboutYouScreen';
 import { HealthAccessScreen } from './components/screens/HealthAccessScreen';
 
 // Modals
@@ -66,6 +67,7 @@ export default function App() {
   // After signing in the member may still need to pick a goal and switch on health data.
   // 'checking' waits briefly for the phone to report; 'needed' shows the health screen; 'ok' goes on to Home.
   const [healthGate, setHealthGate] = useState('checking');
+  const [skippedAbout, setSkippedAbout] = useState(false);
   const [currentTab, setCurrentTab] = useState('today');
   const [activeScreen, setActiveScreen] = useState(null);
 
@@ -74,6 +76,8 @@ export default function App() {
   const [showNotifications, setShowNotifications] = useState(false);
 
   const memberId = member?.id ?? null;
+
+  useEffect(() => { setSkippedAbout(false); }, [memberId]);
 
   // Re-check health access every time a member signs in (including a restored session).
   useEffect(() => {
@@ -157,6 +161,15 @@ export default function App() {
     return (
       <ErrorBoundary>
         <Frame><GoalScreen initialName={member.fullName} onDone={() => refreshMember()} /></Frame>
+      </ErrorBoundary>
+    );
+  }
+  // Step 2: body details. Saved on the server when the member continues, so a restart resumes here.
+  const aboutDone = member && member.gender && member.bloodGroup && member.heightCm && member.weightKg;
+  if (member && !aboutDone && !skippedAbout) {
+    return (
+      <ErrorBoundary>
+        <Frame><AboutYouScreen member={member} onDone={() => refreshMember()} onSkip={() => setSkippedAbout(true)} /></Frame>
       </ErrorBoundary>
     );
   }

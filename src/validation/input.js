@@ -68,6 +68,7 @@ const HEALTH_METRICS = new Map([
 
 const CONSENT_TYPES = new Set(['tos', 'privacy_policy', 'health_data']);
 const GENDERS = new Set(['male', 'female', 'other', 'prefer_not_to_say']);
+const BLOOD_GROUPS = new Set(['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-']);
 
 const FUTURE_TOLERANCE_MS = 5 * 60_000;
 
@@ -127,6 +128,14 @@ export function validateProfileUpdate(input = {}) {
       errors.push({ field: 'gender', message: `gender must be one of: ${[...GENDERS].join(', ')}` });
     } else {
       profile.gender = rawGender;
+    }
+  }
+
+  if (input.bloodGroup !== undefined) {
+    if (!BLOOD_GROUPS.has(input.bloodGroup)) {
+      errors.push({ field: 'bloodGroup', message: `bloodGroup must be one of: ${[...BLOOD_GROUPS].join(', ')}` });
+    } else {
+      profile.bloodGroup = input.bloodGroup;
     }
   }
 

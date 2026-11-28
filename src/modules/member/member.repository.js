@@ -138,9 +138,10 @@ export class MemberRepository {
                 height_cm  = COALESCE($6, height_cm),
                 weight_kg  = COALESCE($7, weight_kg),
                 timezone   = COALESCE($8, timezone),
+                blood_group = COALESCE($9, blood_group),
                 updated_at = now()
           WHERE id = $1
-          RETURNING full_name AS "fullName", avatar_url AS "avatarUrl", dob, gender,
+          RETURNING full_name AS "fullName", avatar_url AS "avatarUrl", dob, gender, blood_group AS "bloodGroup",
                     height_cm AS "heightCm", weight_kg AS "weightKg", timezone,
                     wellness_score AS "wellnessScore"`,
         [
@@ -152,6 +153,7 @@ export class MemberRepository {
           profileData.heightCm ?? null,
           profileData.weightKg ?? null,
           profileData.timezone ?? null,
+          profileData.bloodGroup ?? null,
         ],
       );
       const updated = rows[0] ?? null;

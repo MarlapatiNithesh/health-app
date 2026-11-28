@@ -40,7 +40,7 @@ export function SignUpScreen({ onSession, onSignIn, onBack }) {
   };
 
   return (
-    <AuthShell title="Create your account" subtitle="It takes a minute. You choose what health data to share later." onBack={onBack}>
+    <AuthShell title="Create your account" subtitle="Your account is saved right away. If you stop part-way, sign in later and carry on where you left off." onBack={onBack}>
       <form onSubmit={submit} className="space-y-4" noValidate>
         <Field label="Full name" value={fullName} onChange={setFullName} autoComplete="name" placeholder="Your name" />
         <Field label="Email" type="email" value={email} onChange={setEmail} autoComplete="email" placeholder="you@example.com" />
