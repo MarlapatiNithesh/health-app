@@ -108,13 +108,6 @@ describe('Production Agent Loop: Food Nutrition, Wearable Steps, MediBot AI & Em
     assert.equal(nutritionDay.water.glasses, 2);
     const allMeals = nutritionDay.sections.flatMap((s) => s.meals);
     assert.ok(allMeals.some((m) => m.title === 'Mediterranean Grilled Salmon Bowl'));
-
-    // Verify Metabolic Summary reflects the intake
-    const metabolicRes = await get('/wellness/metabolic-summary');
-    assert.equal(metabolicRes.status, 200);
-    assert.equal(metabolicRes.body.status, 'ok');
-    assert.ok(metabolicRes.body.data.caloriesConsumed >= 540);
-    assert.equal(metabolicRes.body.data.waterGlasses, 2);
   });
 
   it('Step 2: Ingests wearable & phone steps, vitals, and updates live telemetry with zero duplicates', async () => {

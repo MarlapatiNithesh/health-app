@@ -15,64 +15,8 @@ const whole = (value) => (value ? Math.round(Number(value)) : null);
 
 /** Builds the wellness score from a member's latest activity, sleep, vitals and body metrics. */
 export class WellnessService {
-  constructor({ wellnessRepo, vitalsRepo = null, nutritionService = null }) {
+  constructor({ wellnessRepo }) {
     this.repo = wellnessRepo;
-    this.vitalsRepo = vitalsRepo;
-    this.nutrition = nutritionService;
-  }
-
-  /** Nutrition day totals merged with the activity-based wellness score for the metabolic dashboard. */
-  async getMetabolicSummary(memberId) {
-    const [day, metrics] = await Promise.all([
-      this.nutrition.getDay(memberId).catch(() => null),
-      this.calculateWellnessMetrics(memberId).catch(() => null),
-    ]);
-    const consumed = day?.energy?.consumedKcal ?? 0;
-    const target = day?.energy?.targetKcal ?? 2000;
-    const carbs = day?.macros?.carbs;
-    const carbsG = carbs?.grams ?? 0;
-    const carbsTarget = carbs?.targetGrams ?? 200;
-    const glycemicLoad = consumed === 0 ? 'No meals logged'
-      : carbsG <= carbsTarget * 0.75 ? 'Optimal (Low-GI)'
-        : carbsG <= carbsTarget ? 'Moderate Load' : 'Elevated Glycemic Load';
-    const waterGlasses = day?.water?.glasses ?? 0;
-    const waterTargetGlasses = day?.water?.targetGlasses ?? 8;
-
-    return {
-      caloriesConsumed: consumed,
-      caloriesTarget: target,
-      caloriesRemaining: Math.max(0, target - consumed),
-      waterIntakeMl: day?.water?.ml ?? Math.round(waterGlasses * 250),
-      waterTargetMl: waterTargetGlasses * 250,
-      waterGlasses,
-      waterTargetGlasses,
-      activeCaloriesBurned: metrics?.metrics?.activeCalories ?? 0,
-      steps: metrics?.metrics?.steps ?? 0,
-      workoutMins: metrics?.metrics?.workoutMins ?? 0,
-      macros: {
-        proteinG: day?.macros?.protein?.grams ?? 0,
-        proteinTargetG: day?.macros?.protein?.targetGrams ?? 120,
-        carbsG,
-        carbsTargetG: carbsTarget,
-        fatG: day?.macros?.fat?.grams ?? 0,
-        fatTargetG: day?.macros?.fat?.targetGrams ?? 65,
-      },
-      glycemicLoad,
-      metabolicScore: metrics?.score ?? 50,
-      tier: metrics?.tier ?? 'bronze',
-      meals: day?.meals || [],
-      sections: day?.sections || [],
-    };
-  }
-
-  /** Records manually entered exercise, then returns the refreshed score. */
-  async recordManualActivity(memberId, { activeMinutes, burnKcal }) {
-    const stamp = Date.now();
-    const rows = [];
-    if (Number(burnKcal) > 0) rows.push(['calories', Number(burnKcal), 'kcal', `manual-burn-${stamp}`]);
-    if (Number(activeMinutes) > 0) rows.push(['workout', Number(activeMinutes), 'minutes', `manual-workout-${stamp}`]);
-    if (rows.length > 0) await this.vitalsRepo.insertManualActivity(memberId, rows, new Date(stamp).toISOString());
-    return this.calculateWellnessMetrics(memberId);
   }
 
   async calculateWellnessMetrics(memberId, db) {

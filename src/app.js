@@ -36,11 +36,8 @@ import { AlarmService } from './services/alarm-service.js';
 import { GuardianService } from './services/guardian-service.js';
 import { NutritionController, SetupController, AlarmController, GuardianController } from './controllers/wellbeing-controller.js';
 import { createNutritionRouter, createSetupRouter, createAlarmRouter, createGuardianRouter } from './routes/wellbeing-routes.js';
-import { createMedicationsRouter } from './routes/medications-routes.js';
-import { createWellnessRouter } from './routes/wellness-routes.js';
 import { WellnessService } from './services/wellness-service.js';
 import { WellnessRepository } from './repositories/wellness-repository.js';
-import { WellnessController } from './controllers/wellness-controller.js';
 import { recognizeImageText } from './util/ocr.js';
 import { FoodVisionClient } from './integrations/food-vision.js';
 import { UsdaFoodDatabase } from './integrations/usda-food-database.js';
@@ -412,24 +409,9 @@ export function createApp(config = loadConfig()) {
   }
 
   // Medications and Wellness companion routes for mobile app
-  const medicationsRouter = createMedicationsRouter({
-    jwtSecret: config.jwtSecret,
-    memberRepo,
-    careService,
-    medicineScanService,
-    doseEscalation,
-  });
-  app.use('/medications', medicationsRouter);
-  app.use('/v1/medications', medicationsRouter);
 
-  const wellnessService = new WellnessService({ wellnessRepo: new WellnessRepository(pool), vitalsRepo, nutritionService });
+  const wellnessService = new WellnessService({ wellnessRepo: new WellnessRepository(pool) });
   healthService.wellnessService = wellnessService;
-  const wellnessRouter = createWellnessRouter(
-    new WellnessController({ wellnessService, nutritionService }),
-    { jwtSecret: config.jwtSecret, memberRepo },
-  );
-  app.use('/wellness', wellnessRouter);
-  app.use('/v1/wellness', wellnessRouter);
 
   const medibotRouter = createMedibotRouter({
     jwtSecret: config.jwtSecret,

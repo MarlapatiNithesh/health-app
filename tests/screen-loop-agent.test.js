@@ -148,18 +148,10 @@ describe('Looping Agent: Full Screen-by-Screen E2E Verification & Sub-10ms Concu
       });
       assert.equal(waterRes.status, 201);
 
-      // Exercise recalculation
-      const exerciseRes = await post('/wellness/exercise/recalculate', {
-        activeMinutes: 45,
-        burnKcal: 380,
-      });
-      assert.equal(exerciseRes.status, 200);
-
-      // Metabolic summary (cached endpoint)
-      const metabolic = await get('/wellness/metabolic-summary');
-      assert.equal(metabolic.status, 200);
-      assert.equal(metabolic.body.data.waterGlasses, 3);
-      assert.ok(metabolic.body.data.caloriesConsumed >= 420);
+      const day = await get('/v1/me/nutrition');
+      assert.equal(day.status, 200);
+      assert.equal(day.body.water.glasses, 3);
+      assert.ok(day.body.energy.consumedKcal >= 420);
     });
 
     it('Screen 10 & 11: Care Management, Medication Dosing, & Supply Drawdown', async () => {
@@ -216,9 +208,8 @@ describe('Looping Agent: Full Screen-by-Screen E2E Verification & Sub-10ms Concu
       const lisinopril = meds.medications.find((m) => m.id === activeMedicationId);
       assert.equal(lisinopril.supply.remaining, 59);
 
-      // Medication schedules endpoint
-      const sched = await get('/medications/schedules');
-      assert.equal(sched.status, 200);
+      const planAgain = await get('/v1/me/care/plan');
+      assert.equal(planAgain.status, 200);
     });
 
     it('Screen 12 & 13: Live Vitals Dashboard, Alarms, & Guardian Triggers', async () => {
@@ -399,8 +390,8 @@ describe('Looping Agent: Full Screen-by-Screen E2E Verification & Sub-10ms Concu
   describe('High-Concurrency Performance: 1,000 Burst Requests in Sub-10ms', () => {
     it('Sustains 1,000 requests burst with sub-10ms latency on cached and live endpoints', async () => {
       // Warm up cache
-      await get('/wellness/metabolic-summary', token);
-      await get('/medications/schedules', token);
+      await get('/v1/me/today', token);
+      await get('/v1/me/care/plan', token);
 
       const totalRequests = 1000;
       const start = performance.now();
@@ -408,8 +399,8 @@ describe('Looping Agent: Full Screen-by-Screen E2E Verification & Sub-10ms Concu
       // Launch 1,000 requests in parallel batches of 50
       const batchSize = 50;
       const endpoints = [
-        '/wellness/metabolic-summary',
-        '/medications/schedules',
+        '/v1/me/today',
+        '/v1/me/care/plan',
         '/v1/health',
       ];
 

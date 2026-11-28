@@ -105,11 +105,9 @@ describe('Phone Health Sync, Wearable XML/SDK & PostgreSQL Wellness E2E', () => 
     assert.equal(manualRes.status, 201);
     assert.equal(manualRes.body.accepted, 1);
 
-    const summary = await authReq('GET', '/wellness/metabolic-summary');
-    assert.equal(summary.status, 200);
-    assert.equal(summary.body.data.steps, 7420);
-    assert.equal(summary.body.data.activeCaloriesBurned, 315);
-    assert.equal(summary.body.data.caloriesConsumed, 0);
+    const today = await authReq('GET', '/v1/me/today');
+    assert.equal(today.status, 200);
+    assert.equal(today.body.recentActivity.steps, 7420);
   });
 
   it('supports Apple Health XML import, wearable connect/disconnect-all, SDK session/sync, and womens-health', async () => {

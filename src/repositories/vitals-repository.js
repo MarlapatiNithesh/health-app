@@ -181,15 +181,6 @@ export class VitalsRepository {
     return rows;
   }
 
-  async insertManualActivity(memberId, rows, at) {
-    for (const [metricType, value, unit, sourceId] of rows) {
-      await this.pool.query(
-        `INSERT INTO timeseries (member_id, provider, device_key, source_record_id, metric_type, aggregation, recorded_at, value, unit)
-         VALUES ($1, 'manual', '', $2, $3, 'interval', $4::timestamptz, $5, $6)
-         ON CONFLICT DO NOTHING`,
-        [memberId, sourceId, metricType, at, value, unit]);
-    }
-  }
 
   /** Metrics the member has allowed on their phone's health store (reported by the app after they switch them on). */
   async getPhoneHealthAccess(memberId) {
