@@ -304,6 +304,7 @@ function Shell() {
           battery,
           fetchedAt: new Date().toISOString(),
           isNativeApp: true, // Tells the web app to hide the fake phone frame
+          healthStoreAvailable: nativeHealthState().ok, // false in Expo Go, true in the FitSure app (Health Connect / Apple Health)
         };
 
         const state = nativeHealthState();
@@ -863,8 +864,12 @@ function Shell() {
       // Opens Android Health Connect Permissions Screen directly (bypassing general App Info)
       case 'OPEN_HEALTH_SETUP':
         if (Platform.OS === 'android') {
-          // sendIntent starts the exact Health Connect screen; the older intent: URL could land on the wrong settings page.
-          Linking.sendIntent('androidx.health.ACTION_HEALTH_CONNECT_SETTINGS')
+          // Opens Health Connect on this app's own permission page (switch Steps, Heart rate, Distance on there);
+          // falls back to the Health Connect home page.
+          Linking.sendIntent('android.health.connect.action.MANAGE_HEALTH_PERMISSIONS', [
+            { key: 'android.intent.extra.PACKAGE_NAME', value: 'com.fitsure.app' },
+          ])
+            .catch(() => Linking.sendIntent('androidx.health.ACTION_HEALTH_CONNECT_SETTINGS'))
             .catch(() => Linking.sendIntent('android.settings.HEALTH_CONNECT_SETTINGS'))
             .catch(() => Linking.openURL('market://details?id=com.google.android.apps.healthdata'))
             .catch(() => Linking.openSettings());

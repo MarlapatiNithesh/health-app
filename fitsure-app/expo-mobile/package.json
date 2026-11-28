@@ -19,7 +19,8 @@
     "react-native-webview": "14.0.1"
   },
   "scripts": {
-    "start": "node ../scripts/sync-dev-ip.js && expo start --go -c",
+    "start": "node ../scripts/sync-dev-ip.js && expo start -c",
+    "start:go": "node ../scripts/sync-dev-ip.js && expo start --go -c",
     "start:tunnel": "node ../scripts/sync-dev-ip.js && expo start --go --tunnel -c",
     "android": "node ../scripts/sync-dev-ip.js && expo run:android",
     "ios": "node ../scripts/sync-dev-ip.js && expo run:ios",

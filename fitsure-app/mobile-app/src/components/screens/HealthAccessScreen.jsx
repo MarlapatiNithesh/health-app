@@ -25,6 +25,8 @@ export function HealthAccessScreen({ onContinue }) {
   const enabled = useMemo(() => enabledMetrics(nativeTelemetry), [nativeTelemetry]);
   const platform = nativeTelemetry?.platform === 'ios' ? 'ios' : 'android';
   const stepsOn = enabled.includes('steps');
+  // true in the FitSure app (Health Connect / Apple Health); false in Expo Go, where only the step sensor can be allowed.
+  const healthStore = nativeTelemetry?.healthStoreAvailable === true;
   const denied = nativeTelemetry?.healthStatus === 'permission_denied' || nativeTelemetry?.permissionGranted === false;
 
   // Only re-ask on return from settings when the member had said "Don't allow", so the phone's own box is never re-opened by accident.
@@ -70,7 +72,7 @@ export function HealthAccessScreen({ onContinue }) {
   return (
     <AuthShell
       step="Step 3 of 3"
-      title="Let FitSure count your steps"
+      title="Let FitSure see your health"
       subtitle="This lets us show your steps, heart rate and distance on your Home page. We only read them. You can turn this off at any time."
     >
       <ul className="mb-6 space-y-3">
@@ -99,10 +101,10 @@ export function HealthAccessScreen({ onContinue }) {
               <ol className="space-y-2 rounded-2xl bg-slate-50 p-4 text-base text-slate-700">
                 <li><b>1.</b> Tap the green button below.</li>
                 <li><b>2.</b> A box from your phone will appear.</li>
-                <li><b>3.</b> Tap <b>Allow</b> in that box.</li>
+                <li><b>3.</b> Tap <b>Allow all</b> (or switch on Steps, Heart rate and Distance), then <b>Allow</b>.</li>
               </ol>
               <button type="button" onClick={askPhone} className="h-16 w-full rounded-full bg-[#84cc16] text-xl font-bold text-[#132205]">
-                Allow steps
+                Allow health access
               </button>
             </>
           )}
@@ -111,15 +113,23 @@ export function HealthAccessScreen({ onContinue }) {
             <>
               <div className="rounded-2xl bg-amber-50 p-4 text-base text-amber-900">
                 <p className="font-bold">Your phone did not allow it yet.</p>
-                <ol className="mt-2 space-y-1">
-                  <li><b>1.</b> Tap <b>Open phone settings</b> below.</li>
-                  <li><b>2.</b> Tap <b>Permissions</b>.</li>
-                  <li><b>3.</b> Tap <b>Physical activity</b>, then <b>Allow</b>.</li>
-                  <li><b>4.</b> Come back here. We will check by ourselves.</li>
-                </ol>
+                {healthStore ? (
+                  <ol className="mt-2 space-y-1">
+                    <li><b>1.</b> Tap <b>Open Health Connect</b> below.</li>
+                    <li><b>2.</b> Switch on <b>Allow all</b>.</li>
+                    <li><b>3.</b> Come back here. We will check by ourselves.</li>
+                  </ol>
+                ) : (
+                  <ol className="mt-2 space-y-1">
+                    <li><b>1.</b> Tap <b>Open phone settings</b> below.</li>
+                    <li><b>2.</b> Tap <b>Permissions</b>.</li>
+                    <li><b>3.</b> Tap <b>Physical activity</b>, then <b>Allow</b>.</li>
+                    <li><b>4.</b> Come back here. We will check by ourselves.</li>
+                  </ol>
+                )}
               </div>
-              <button type="button" onClick={() => toNative('OPEN_APP_SETTINGS')} className="h-16 w-full rounded-full bg-[#84cc16] text-xl font-bold text-[#132205]">
-                Open phone settings
+              <button type="button" onClick={() => toNative(healthStore ? 'OPEN_HEALTH_SETUP' : 'OPEN_APP_SETTINGS')} className="h-16 w-full rounded-full bg-[#84cc16] text-xl font-bold text-[#132205]">
+                {healthStore ? 'Open Health Connect' : 'Open phone settings'}
               </button>
               <button type="button" onClick={askPhone} className="h-14 w-full rounded-full border border-slate-300 text-lg font-semibold text-slate-700">
                 I did it, check again
@@ -136,7 +146,7 @@ export function HealthAccessScreen({ onContinue }) {
           {stepsOn && !enabled.includes('heart_rate') && (
             <div className="rounded-2xl border border-slate-200 p-4 text-base text-slate-700">
               <p className="font-semibold text-slate-900">Want your heart rate too?</p>
-              <p className="mt-1">Connect a smart watch, or open Health Connect and allow heart rate for FitSure.</p>
+              <p className="mt-1">{healthStore ? 'Open Health Connect and switch on Heart rate for FitSure. A smart watch or Fit app must be saving it.' : 'Connect a smart watch, or open Health Connect and allow heart rate for FitSure.'}</p>
               <button type="button" onClick={() => toNative('OPEN_HEALTH_SETUP')} className="mt-3 h-12 w-full rounded-full border border-slate-300 text-base font-semibold text-slate-700">
                 Open Health Connect
               </button>
