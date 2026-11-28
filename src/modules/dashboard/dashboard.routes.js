@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { asyncHandler } from '../../middleware/async-handler.js';
 import { requireAuthentication } from '../../middleware/authentication.js';
 
-export function createHomeRouter(homeController, jwtSecret, memberRepo = null) {
+export function createDashboardRouter(homeController, jwtSecret, memberRepo = null) {
   const router = Router();
   router.use(requireAuthentication(jwtSecret, memberRepo));
 

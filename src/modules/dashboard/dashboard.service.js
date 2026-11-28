@@ -18,7 +18,7 @@ const agoText = (minutes) => (minutes < 60
  * appointment come from CareService, and plan items from the readings, so Today,
  * Care and Vitals can never disagree.
  */
-export class HomeService {
+export class DashboardService {
   constructor({ careRepo, careService, vitalsRepo, settingsService, now = () => new Date() }) {
     this.careRepo = careRepo;
     this.careService = careService;

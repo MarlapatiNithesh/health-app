@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { asyncHandler } from '../../middleware/async-handler.js';
 import { requireAuthentication } from '../../middleware/authentication.js';
 import { rateLimit } from '../../middleware/rate-limit.js';
-import { labelUpload } from '../nutrition/wellbeing.controller.js';
+import { photoUpload } from '../../middleware/feature-access.js';
 
 /**
  * Profile hub, history, dossier, analytics, app settings, FHIR export, devices and "add medicine by photo".
@@ -36,6 +36,6 @@ export function createProfileRouter(controller, { jwtSecret, memberRepo, consent
   router.post('/devices', auth, asyncHandler(controller.addDevice));
   router.post('/devices/:id/calibrate', auth, asyncHandler(controller.calibrate));
 
-  router.post('/medicine-scan', ...clinical, scanLimit, labelUpload.single('image'), asyncHandler(controller.scanMedicine));
+  router.post('/medicine-scan', ...clinical, scanLimit, photoUpload.single('image'), asyncHandler(controller.scanMedicine));
   return router;
 }

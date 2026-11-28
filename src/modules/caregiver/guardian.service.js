@@ -2,7 +2,7 @@ import { ApplicationError } from '../../errors/application-error.js';
 import { MAX_GUARDIANS } from '../alarm/alarm.repository.js';
 import { ML_PER_GLASS } from '../../constants/vitals.js';
 import { withTransaction } from '../../database/pool.js';
-import { TRIGGER_KEYS } from '../nutrition/nutrition.validation.js';
+import { TRIGGER_KEYS } from './guardian.validation.js';
 import { firstName, friendlyDayLabel, localDate, localTime } from '../../util/time.js';
 
 // What each automatic alert watches. `threshold` is the number the member can change.

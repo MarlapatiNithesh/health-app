@@ -1,4 +1,4 @@
-export class HomeController {
+export class DashboardController {
   constructor(homeService) {
     this.svc = homeService;
   }
