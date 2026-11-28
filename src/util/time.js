@@ -62,3 +62,12 @@ export function shortName(fullName) {
   if (parts.length === 1) return parts[0];
   return `${parts[0]} ${parts[parts.length - 1][0].toUpperCase()}.`;
 }
+
+/** A day heading an older person can read at a glance: "Today", "Yesterday", "Mon 24 Nov". */
+export function friendlyDayLabel(dateString, todayString) {
+  if (dateString === todayString) return 'Today';
+  if (dateString === addDays(todayString, -1)) return 'Yesterday';
+  const noon = new Date(`${dateString}T12:00:00Z`);
+  return new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' })
+    .format(noon).replace(',', '');
+}

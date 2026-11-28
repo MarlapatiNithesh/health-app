@@ -479,4 +479,17 @@ export class CareRepository {
       [memberId, appointmentId],
     );
   }
+
+  /** Every scheduled medicine dose in a date range, newest day first. */
+  async listDoseHistory(memberId, fromDate, toDate, client = this.pool) {
+    const { rows } = await client.query(
+      `SELECT ${TASK_SELECT}
+         FROM care_tasks
+        WHERE member_id = $1 AND kind = 'medication' AND for_date BETWEEN $2::date AND $3::date
+        ORDER BY for_date DESC, due_at`,
+      [memberId, fromDate, toDate],
+    );
+    return rows;
+  }
+
 }

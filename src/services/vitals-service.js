@@ -9,7 +9,8 @@ import {
   SPO2_NORMAL_MIN,
 } from '../constants/vitals.js';
 import { buildInsight, deltaLabel, minutesLabel } from '../domain/insights.js';
-import { addDays, formatDayMonth, localDate, localTime, relativeDayLabel, weekdayShort } from '../util/time.js';
+import { describeReading } from '../domain/reading-status.js';
+import { addDays, formatDayMonth, friendlyDayLabel, localDate, localTime, relativeDayLabel, weekdayShort } from '../util/time.js';
 
 const NUMBER_WORDS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven'];
 const KG_PER_LB = 0.45359237;
@@ -277,6 +278,84 @@ export class VitalsService {
       nextCursor: rows.length > limit
         ? Buffer.from(`${new Date(last.recordedAt).toISOString()}|${last.provider}`).toString('base64url')
         : null,
+    };
+  }
+
+  /** History of one measurement over `days` days: plain status per reading, grouped by day, plus a short summary. */
+  async getHistory(memberId, { metric, days }) {
+    const { timeZone } = await this.settings.load(memberId);
+    const now = this.now();
+    const today = localDate(timeZone, now);
+    const isPressure = metric === 'blood_pressure';
+    const rows = await this.vitalsRepo.listReadingsSince(memberId, {
+      metric: isPressure ? 'blood_pressure_systolic' : metric,
+      pairMetric: isPressure ? 'blood_pressure_diastolic' : null,
+      since: new Date(now.getTime() - days * DAY_MS),
+      limit: 400,
+    });
+
+    // Watches record many samples a day; keep the latest one per day for those, and every reading the member logged.
+    const seenDeviceDay = new Set();
+    const readings = [];
+    for (const row of rows) {
+      const manual = row.provider === 'manual';
+      const day = localDate(timeZone, row.recordedAt);
+      if (!manual) {
+        if (seenDeviceDay.has(day)) continue;
+        seenDeviceDay.add(day);
+      }
+      const value = Math.round(row.value * 10) / 10;
+      const verdict = describeReading(isPressure
+        ? { metric, systolic: row.value, diastolic: row.pairValue ?? 0 }
+        : { metric, value: row.value });
+      readings.push({
+        day,
+        recordedAt: row.recordedAt,
+        time: localTime(row.recordedAt, timeZone),
+        value: isPressure ? `${Math.round(row.value)}/${Math.round(row.pairValue ?? 0)}` : String(value),
+        number: isPressure ? Math.round(row.value) : value,
+        unit: row.unit,
+        status: verdict.level,
+        statusLabel: verdict.level === 'info' ? null : verdict.label,
+        source: manual ? 'You entered this' : 'From your watch',
+      });
+    }
+
+    const byDay = new Map();
+    for (const reading of readings) {
+      if (!byDay.has(reading.day)) byDay.set(reading.day, []);
+      byDay.get(reading.day).push(reading);
+    }
+
+    const numbers = readings.map((r) => r.number);
+    const latest = readings[0] ?? null;
+    const half = Math.floor(numbers.length / 2);
+    const mean = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
+    // readings are newest first: compare the newer half with the older half
+    const trend = numbers.length >= 4 && half > 0
+      ? (() => {
+        const change = mean(numbers.slice(0, half)) - mean(numbers.slice(-half));
+        const flat = Math.abs(mean(numbers)) * 0.03;
+        return change > flat ? 'rising' : change < -flat ? 'falling' : 'steady';
+      })()
+      : null;
+
+    return {
+      metric,
+      windowDays: days,
+      summary: {
+        count: readings.length,
+        latest: latest && { value: latest.value, unit: latest.unit, status: latest.status, statusLabel: latest.statusLabel, day: friendlyDayLabel(latest.day, today), time: latest.time },
+        average: numbers.length ? Math.round(mean(numbers) * 10) / 10 : null,
+        lowest: numbers.length ? Math.min(...numbers) : null,
+        highest: numbers.length ? Math.max(...numbers) : null,
+        trend,
+      },
+      days: [...byDay.entries()].map(([date, items]) => ({
+        date,
+        label: friendlyDayLabel(date, today),
+        items: items.map(({ day, number, ...item }) => item),
+      })),
     };
   }
 

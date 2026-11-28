@@ -15,6 +15,7 @@ export function createCareRouter(controller, { jwtSecret, memberRepo, consentGat
   router.post('/doses/:id/snooze', asyncHandler(controller.snoozeDose));
   router.post('/doses/:id/skip', asyncHandler(controller.skipDose));
 
+  router.get('/history', asyncHandler(controller.getDoseHistory));
   router.get('/medications', asyncHandler(controller.listMedications));
   router.post('/medications', asyncHandler(controller.createMedication));
   router.get('/medications/:id/adherence', asyncHandler(controller.getMedicationAdherence));

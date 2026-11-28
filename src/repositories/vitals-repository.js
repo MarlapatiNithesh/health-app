@@ -201,4 +201,21 @@ export class VitalsRepository {
     );
     return rows.map((r) => r.metric).sort();
   }
+
+  /** Logged readings for one metric since a time, newest first (blood pressure pairs systolic with diastolic). */
+  async listReadingsSince(memberId, { metric, pairMetric = null, since, limit }, client = this.pool) {
+    const { rows } = await client.query(
+      `SELECT s.recorded_at AS "recordedAt", s.provider, s.value, s.unit, d.value AS "pairValue"
+         FROM timeseries s
+         LEFT JOIN timeseries d
+                ON d.member_id = s.member_id AND d.provider = s.provider AND d.device_key = s.device_key
+               AND d.aggregation = s.aggregation AND d.recorded_at = s.recorded_at AND d.metric_type = $3::text
+        WHERE s.member_id = $1 AND s.metric_type = $2 AND s.recorded_at >= $4::timestamptz
+        ORDER BY s.recorded_at DESC, s.provider DESC
+        LIMIT $5`,
+      [memberId, metric, pairMetric, since, limit],
+    );
+    return rows;
+  }
+
 }

@@ -122,6 +122,15 @@ export const medicationUpdateBody = z.object({
   purpose: optionalText(120),
 }).refine((value) => Object.keys(value).length > 0, 'Provide at least one field to update');
 
+export const historyDaysQuery = z.object({
+  days: z.coerce.number().int().min(1).max(90).default(14),
+});
+
+export const vitalsHistoryQuery = z.object({
+  metric: z.enum(['blood_pressure', 'blood_glucose', 'weight', 'heart_rate', 'spo2']),
+  days: z.coerce.number().int().min(1).max(90).default(30),
+});
+
 export const adherenceQuery = z.object({
   days: z.coerce.number().int().min(7).max(90).default(30),
 });

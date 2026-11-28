@@ -6,6 +6,7 @@ import {
   appointmentListQuery,
   appointmentUpdateBody,
   contactBody,
+  historyDaysQuery,
   idParam,
   medicationCreateBody,
   medicationUpdateBody,
@@ -74,6 +75,11 @@ export class CareController {
   requestRefill = async (req, res) => {
     const { id } = parse(idParam, req.params);
     res.json({ status: 'ok', ...(await this.care.requestRefill(req.memberId, id)) });
+  };
+
+  getDoseHistory = async (req, res) => {
+    const { days } = parse(historyDaysQuery, req.query);
+    res.json({ status: 'ok', ...(await this.care.getDoseHistory(req.memberId, { days })) });
   };
 
   getMedicationAdherence = async (req, res) => {

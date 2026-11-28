@@ -7,6 +7,7 @@ import { daysLeftPhrase, doseDto, medicationDto, supplyInfo } from '../domain/me
 import {
   addDays,
   dayOfMonth,
+  friendlyDayLabel,
   localDate,
   localTime,
   monthName,
@@ -94,6 +95,58 @@ export class CareService {
   }
 
   // Used by the Today dashboard so both screens agree on what needs a refill.
+  /** Dose-by-dose history for the last `days` days, grouped by day, with plain status words. */
+  async getDoseHistory(memberId, { days }) {
+    const { timeZone } = await this.#context(memberId);
+    const now = this.now();
+    const today = localDate(timeZone, now);
+    const from = addDays(today, -(days - 1));
+    await this.careRepo.ensureDoses(memberId, from, today, timeZone);
+    const tasks = await this.careRepo.listDoseHistory(memberId, from, today);
+
+    const LABELS = { taken: 'Taken', missed: 'Missed', skipped: 'Skipped', snoozed: 'Remind me later', due: 'Due now', upcoming: 'Coming up' };
+    const byDay = new Map();
+    for (const task of tasks) {
+      const dose = doseDto(task, { timeZone, now });
+      // A dose from an earlier day that was never taken or skipped counts as missed.
+      const status = task.forDate < today && !['taken', 'skipped'].includes(dose.status) ? 'missed' : dose.status;
+      if (!byDay.has(task.forDate)) byDay.set(task.forDate, []);
+      byDay.get(task.forDate).push({
+        id: task.id,
+        name: dose.name,
+        note: dose.note,
+        time: dose.time,
+        status,
+        statusLabel: status === 'taken' && dose.takenTime ? `Taken at ${dose.takenTime}` : LABELS[status],
+      });
+    }
+
+    const dayList = [...byDay.entries()].map(([date, items]) => {
+      const counted = items.filter((i) => !['upcoming', 'due', 'snoozed'].includes(i.status) || date < today);
+      return {
+        date,
+        label: friendlyDayLabel(date, today),
+        taken: items.filter((i) => i.status === 'taken').length,
+        total: items.length,
+        allTaken: items.length > 0 && items.every((i) => i.status === 'taken'),
+        items,
+        counted: counted.length,
+      };
+    });
+    const closed = dayList.flatMap((d) => d.items).filter((i) => ['taken', 'missed', 'skipped'].includes(i.status));
+    const taken = closed.filter((i) => i.status === 'taken').length;
+    return {
+      windowDays: days,
+      summary: {
+        taken,
+        missed: closed.filter((i) => i.status === 'missed').length,
+        total: closed.length,
+        percent: closed.length > 0 ? Math.round((taken / closed.length) * 100) : null,
+      },
+      days: dayList.map(({ counted, ...day }) => day),
+    };
+  }
+
   async getRefillAlerts(memberId, timeZone) {
     const now = this.now();
     const [medications, requested, appointments] = await Promise.all([

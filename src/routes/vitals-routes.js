@@ -11,6 +11,7 @@ export function createVitalsRouter(controller, { jwtSecret, memberRepo, consentG
 
   router.get('/', asyncHandler(controller.getDashboard));
   router.get('/sleep', asyncHandler(controller.getSleep));
+  router.get('/history', asyncHandler(controller.getHistory));
   router.get('/readings', asyncHandler(controller.listReadings));
   router.post('/readings', logLimit, asyncHandler(controller.logReading));
   router.post('/insight/accept', asyncHandler(controller.acceptInsight));

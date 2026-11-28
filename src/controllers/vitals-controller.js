@@ -1,4 +1,4 @@
-import { insightAcceptBody, parse, readingBody, readingsQuery } from '../validation/schemas.js';
+import { insightAcceptBody, parse, readingBody, readingsQuery, vitalsHistoryQuery } from '../validation/schemas.js';
 
 export class VitalsController {
   constructor(vitalsService) {
@@ -21,6 +21,10 @@ export class VitalsController {
 
   listReadings = async (req, res) => {
     res.json({ status: 'ok', ...(await this.vitals.listReadings(req.memberId, parse(readingsQuery, req.query))) });
+  };
+
+  getHistory = async (req, res) => {
+    res.json({ status: 'ok', ...(await this.vitals.getHistory(req.memberId, parse(vitalsHistoryQuery, req.query))) });
   };
 
   acceptInsight = async (req, res) => {
