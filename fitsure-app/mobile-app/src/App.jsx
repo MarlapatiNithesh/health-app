@@ -6,11 +6,8 @@ import { MobileShell } from './components/layout/MobileShell';
 import { HomeScreen } from './components/screens/HomeScreen';
 import { RecordsScreen } from './components/screens/RecordsScreen';
 import { MedicinesScreen } from './components/screens/MedicinesScreen';
-import { MealsScreen } from './components/screens/MealsScreen';
 import { VitalsScreen } from './components/screens/VitalsScreen';
-import { MediBotScreen } from './components/screens/MediBotScreen';
 import { MoreScreen } from './components/screens/MoreScreen';
-import { ProfileScreen } from './components/screens/ProfileScreen';
 
 // Sign-in journey
 import LandingScreen from './components/screens/LandingScreen';
@@ -20,34 +17,11 @@ import ForgotPasswordScreen from './components/screens/ForgotPasswordScreen';
 import { GoalScreen } from './components/screens/GoalScreen';
 import { HealthAccessScreen } from './components/screens/HealthAccessScreen';
 
-// Other full screens
-import BaselineSetupScreen from './components/screens/BaselineSetupScreen';
-import FoodOcrScannerScreen from './components/screens/FoodOcrScannerScreen';
-import NutritionDashboardScreen from './components/screens/NutritionDashboardScreen';
-import CalorieCounterScreen from './components/screens/CalorieCounterScreen';
-import HydrationPacingScreen from './components/screens/HydrationPacingScreen';
-import DeviceDiagnosticsScreen from './components/screens/DeviceDiagnosticsScreen';
-import GuardianSetupScreen from './components/screens/GuardianSetupScreen';
-import PhysicianDossierScreen from './components/screens/PhysicianDossierScreen';
-import HealthAnalyticsDossierScreen from './components/screens/HealthAnalyticsDossierScreen';
-import ClinicalAlarmsScreen from './components/screens/ClinicalAlarmsScreen';
-import ClinicalSecurityScreen from './components/screens/ClinicalSecurityScreen';
-import MetabolismScreen from './components/screens/MetabolismScreen';
-import EmergencyCrisisScreen from './components/screens/EmergencyCrisisScreen';
-import AddMedicineScreen from './components/screens/AddMedicineScreen';
-import LogoutScreen from './components/screens/LogoutScreen';
-
 // Modals
 import { EmergencySosModal } from './components/modals/EmergencySosModal';
-import { LogVitalsModal } from './components/modals/LogVitalsModal';
-import { OcrScannerModal } from './components/modals/OcrScannerModal';
-import { FhirPdfModal } from './components/modals/FhirPdfModal';
-import { AddMedicineModal } from './components/modals/AddMedicineModal';
 import { LogoutModal } from './components/modals/LogoutModal';
 import { NotificationCenterModal } from './components/screens/NotificationCenterModal';
-import { HeadsUpNotificationBanner } from './components/notifications/HeadsUpNotificationBanner';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
-import { api } from './services/api';
 
 const PHONE_FRAME = 'relative min-h-screen bg-[#ECEEF2] flex justify-center items-start p-0 sm:py-6';
 const PHONE_SCREEN = 'w-full max-w-[430px] min-h-screen sm:min-h-0 sm:h-[874px] sm:max-h-[92vh] bg-white border-x border-[#e2e8f0] sm:border-2 sm:border-slate-300 sm:rounded-[36px] shadow-xl flex flex-col overflow-y-auto';
@@ -93,11 +67,6 @@ export default function App() {
   const [activeScreen, setActiveScreen] = useState(null);
 
   const [showSosModal, setShowSosModal] = useState(false);
-  const [showLogVitals, setShowLogVitals] = useState(false);
-  const [vitalsType, setVitalsType] = useState('glucose');
-  const [showOcrModal, setShowOcrModal] = useState(false);
-  const [showPdfModal, setShowPdfModal] = useState(false);
-  const [showAddMedModal, setShowAddMedModal] = useState(false);
   const [showLogoutModal, setShowLogoutModal] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
 
@@ -124,46 +93,27 @@ export default function App() {
     switch (screenId) {
       case 'home':
       case 'today':
-      case 'dashboard':
         setActiveScreen(null);
         setCurrentTab('today');
-        break;
-      case 'records':
-        setActiveScreen(null);
-        setCurrentTab('records');
         break;
       case 'care':
       case 'medicines':
         setActiveScreen(null);
         setCurrentTab('medicines');
         break;
-      case 'meals':
-      case 'nutrition':
-        setActiveScreen(null);
-        setCurrentTab('meals');
-        break;
+      case 'records':
       case 'vitals':
-      case 'medibot':
       case 'more':
         setActiveScreen(null);
         setCurrentTab(screenId);
         break;
-      case 'emergency_sos':
       case 'sos':
+      case 'emergency_sos':
         setShowSosModal(true);
         break;
-      case 'add_medicine_modal':
-        setShowAddMedModal(true);
-        break;
-      case 'logout_modal':
       case 'logout':
+      case 'logout_modal':
         setShowLogoutModal(true);
-        break;
-      case 'ocr_modal':
-        setShowOcrModal(true);
-        break;
-      case 'pdf_modal':
-        setShowPdfModal(true);
         break;
       default:
         setActiveScreen(screenId);
@@ -171,53 +121,7 @@ export default function App() {
     }
   };
 
-  const handleOpenLogVitals = (type = 'glucose') => {
-    setVitalsType(type);
-    setShowLogVitals(true);
-  };
-
   const back = () => setActiveScreen(null);
-
-  const renderActiveScreen = () => {
-    switch (activeScreen) {
-      case 'health_access':
-        return <HealthAccessScreen onContinue={() => { setHealthGate('ok'); back(); setCurrentTab('today'); }} />;
-      case 'baseline_setup':
-        return <BaselineSetupScreen onNavigateNext={back} onOpenScreen={handleOpenScreen} />;
-      case 'food_ocr_scanner':
-        return <FoodOcrScannerScreen onOpenScreen={handleOpenScreen} onMealLogged={() => setActiveScreen('nutrition_dashboard')} />;
-      case 'nutrition_dashboard':
-        return <NutritionDashboardScreen onOpenScreen={handleOpenScreen} onOpenScanner={() => setActiveScreen('food_ocr_scanner')} />;
-      case 'calorie_counter':
-        return <CalorieCounterScreen onOpenScreen={handleOpenScreen} />;
-      case 'hydration_pacing':
-        return <HydrationPacingScreen onOpenScreen={handleOpenScreen} onOpenSos={() => setShowSosModal(true)} />;
-      case 'metabolism':
-        return <MetabolismScreen onOpenScreen={handleOpenScreen} />;
-      case 'device_diagnostics':
-        return <DeviceDiagnosticsScreen onOpenScreen={handleOpenScreen} />;
-      case 'guardian_setup':
-        return <GuardianSetupScreen onOpenScreen={handleOpenScreen} onOpenSos={() => setShowSosModal(true)} />;
-      case 'physician_dossier':
-        return <PhysicianDossierScreen onOpenScreen={handleOpenScreen} onOpenSos={() => setShowSosModal(true)} />;
-      case 'health_analytics':
-        return <HealthAnalyticsDossierScreen onOpenScreen={handleOpenScreen} />;
-      case 'clinical_alarms':
-        return <ClinicalAlarmsScreen onOpenScreen={handleOpenScreen} />;
-      case 'clinical_security':
-        return <ClinicalSecurityScreen onOpenScreen={handleOpenScreen} onOpenLogout={() => setShowLogoutModal(true)} />;
-      case 'emergency_crisis_screen':
-        return <EmergencyCrisisScreen onBack={back} onOpenScreen={handleOpenScreen} />;
-      case 'add_medicine_screen':
-        return <AddMedicineScreen onBack={back} onOpenScreen={handleOpenScreen} onAddSuccess={() => { back(); setCurrentTab('medicines'); }} />;
-      case 'logout_screen':
-        return <LogoutScreen onBack={back} onOpenScreen={handleOpenScreen} />;
-      case 'profile':
-        return <ProfileScreen onBack={back} />;
-      default:
-        return null;
-    }
-  };
 
   // ── Signed out ────────────────────────────────────────────────
   if (!isAuthenticated) {
@@ -244,61 +148,34 @@ export default function App() {
   }
 
   // ── Main app ──────────────────────────────────────────────────
+  if (activeScreen === 'health_access') {
+    return (
+      <ErrorBoundary>
+        <Frame><HealthAccessScreen onContinue={() => { setHealthGate('ok'); back(); }} /></Frame>
+      </ErrorBoundary>
+    );
+  }
+
   return (
     <ErrorBoundary>
-      {activeScreen ? (
-        <Frame>{renderActiveScreen()}</Frame>
-      ) : (
-        <MobileShell
-          currentTab={currentTab}
-          setCurrentTab={setCurrentTab}
-          openSosModal={() => setShowSosModal(true)}
-          openNotificationsModal={() => setShowNotifications(true)}
-        >
-          {(currentTab === 'today' || currentTab === 'home') && (
-            <HomeScreen
-              openSosModal={() => setShowSosModal(true)}
-              openNotificationsModal={() => setShowNotifications(true)}
-              onOpenScreen={handleOpenScreen}
-            />
-          )}
-          {currentTab === 'records' && (
-            <RecordsScreen openOcrModal={() => setShowOcrModal(true)} openPdfModal={() => setShowPdfModal(true)} onOpenScreen={handleOpenScreen} />
-          )}
-          {(currentTab === 'care' || currentTab === 'medicines') && (
-            <MedicinesScreen openAddMedModal={() => setShowAddMedModal(true)} onOpenScreen={handleOpenScreen} />
-          )}
-          {currentTab === 'meals' && (
-            <MealsScreen onBack={() => setCurrentTab('today')} onOpenScreen={handleOpenScreen} />
-          )}
-          {currentTab === 'vitals' && (
-            <VitalsScreen openLogVitals={handleOpenLogVitals} onOpenScreen={handleOpenScreen} />
-          )}
-          {currentTab === 'medibot' && (
-            <MediBotScreen openSosModal={() => setShowSosModal(true)} openPdfModal={() => setShowPdfModal(true)} onOpenScreen={handleOpenScreen} />
-          )}
-          {currentTab === 'more' && (
-            <MoreScreen openPdfModal={() => setShowPdfModal(true)} openLogoutModal={() => setShowLogoutModal(true)} onOpenScreen={handleOpenScreen} />
-          )}
-
-          <HeadsUpNotificationBanner
-            onOpenNotificationCenter={() => setShowNotifications(true)}
-            onActionClick={async (notif, label) => {
-              try {
-                await api.executeNotificationAction?.(notif.id, label);
-              } catch (e) {
-                console.warn('Action error:', e);
-              }
-            }}
-          />
-        </MobileShell>
-      )}
+      <MobileShell
+        currentTab={currentTab}
+        setCurrentTab={setCurrentTab}
+        openSosModal={() => setShowSosModal(true)}
+        openNotificationsModal={() => setShowNotifications(true)}
+      >
+        {(currentTab === 'today' || currentTab === 'home') && (
+          <HomeScreen onOpenScreen={handleOpenScreen} />
+        )}
+        {(currentTab === 'medicines' || currentTab === 'care') && <MedicinesScreen />}
+        {currentTab === 'vitals' && <VitalsScreen />}
+        {currentTab === 'records' && <RecordsScreen />}
+        {currentTab === 'more' && (
+          <MoreScreen openLogoutModal={() => setShowLogoutModal(true)} onOpenScreen={handleOpenScreen} />
+        )}
+      </MobileShell>
 
       <EmergencySosModal isOpen={showSosModal} onClose={() => setShowSosModal(false)} />
-      <LogVitalsModal isOpen={showLogVitals} initialType={vitalsType} onClose={() => setShowLogVitals(false)} />
-      <OcrScannerModal isOpen={showOcrModal} onClose={() => setShowOcrModal(false)} onImportSuccess={() => setCurrentTab('medicines')} />
-      <FhirPdfModal isOpen={showPdfModal} onClose={() => setShowPdfModal(false)} />
-      <AddMedicineModal isOpen={showAddMedModal} onClose={() => setShowAddMedModal(false)} onAddSuccess={() => setCurrentTab('medicines')} />
       <LogoutModal isOpen={showLogoutModal} onClose={() => setShowLogoutModal(false)} />
       <NotificationCenterModal isOpen={showNotifications} onClose={() => setShowNotifications(false)} />
     </ErrorBoundary>

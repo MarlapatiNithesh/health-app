@@ -1,191 +1,196 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { api } from '../../services/api';
+import {
+  BigButton, Card, ErrorBox, Loading, SectionTitle,
+} from '../ui/senior';
+
+const WHO_TOLD = {
+  sent: (n) => ({ icon: 'check_circle', text: `${n.name} was told by email`, tone: 'text-green-800' }),
+  no_email: (n) => ({ icon: 'error', text: `${n.name} has no email address saved, so they were not told`, tone: 'text-red-800' }),
+  not_configured: (n) => ({ icon: 'error', text: `Email is not set up, so ${n.name} could not be told`, tone: 'text-red-800' }),
+  failed: (n) => ({ icon: 'error', text: `We could not reach ${n.name}`, tone: 'text-red-800' }),
+};
+
+/** Where the person is right now, if the phone allows it. Never blocks the alert for long. */
+function currentLocation() {
+  return new Promise((resolve) => {
+    if (!navigator.geolocation) { resolve(null); return; }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude, accuracyMeters: Math.round(pos.coords.accuracy || 0) }),
+      () => resolve(null),
+      { enableHighAccuracy: true, timeout: 6000, maximumAge: 60000 },
+    );
+  });
+}
+
+function Protocol({ protocol }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Card className="!p-0 overflow-hidden">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="flex w-full min-h-[64px] items-center gap-3 p-4 text-left"
+      >
+        <span className="flex-1">
+          <span className="block text-xl font-bold">{protocol.title}</span>
+          <span className="block text-lg text-slate-700">{protocol.subtitle}</span>
+        </span>
+        <span className="material-symbols-outlined text-[30px]" aria-hidden="true">{open ? 'expand_less' : 'expand_more'}</span>
+      </button>
+      {open && (
+        <div className="border-t-2 border-slate-200 p-4">
+          <ol className="space-y-3">
+            {protocol.steps.map((step, i) => (
+              <li key={step.text} className="flex gap-3 text-xl">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-slate-900 text-lg font-bold text-white">{i + 1}</span>
+                <span>{step.text}</span>
+              </li>
+            ))}
+          </ol>
+          {protocol.warning && (
+            <div className="mt-4 rounded-2xl border-2 border-red-400 bg-red-50 p-4 text-lg text-red-900">
+              <p className="font-bold">{protocol.warning.title}</p>
+              <p>{protocol.warning.text}</p>
+            </div>
+          )}
+          {protocol.attribution && <p className="mt-3 text-base text-slate-600">{protocol.attribution}</p>}
+        </div>
+      )}
+    </Card>
+  );
+}
 
 export function EmergencySosModal({ isOpen, onClose }) {
-  const [countdown, setCountdown] = useState(10);
-  const [isSirenOn, setIsSirenOn] = useState(true);
-  const [dispatched, setDispatched] = useState(false);
-  const [alertSent, setAlertSent] = useState(false);
-  const [profile, setProfile] = useState(null);
-  const [caregiver, setCaregiver] = useState(null);
+  const [info, setInfo] = useState(null);
+  const [loadError, setLoadError] = useState('');
+  const [step, setStep] = useState('home'); // 'home' | 'confirm' | 'sending' | 'sent'
+  const [result, setResult] = useState(null);
+  const [sendError, setSendError] = useState('');
+
+  const load = useCallback(async () => {
+    try {
+      setInfo(await api.getEmergency());
+      setLoadError('');
+    } catch (err) {
+      setLoadError(err.message || 'Could not load your emergency details.');
+    }
+  }, []);
 
   useEffect(() => {
-    if (isOpen) {
-      api.getProfile().then((res) => setProfile(res?.profile)).catch(() => {});
-      api.getCaregivers().then((res) => {
-        if (Array.isArray(res?.caregivers) && res.caregivers.length > 0) {
-          setCaregiver(res.caregivers[0]);
-        }
-      }).catch(() => {});
-    }
-  }, [isOpen]);
-
-  useEffect(() => {
-    if (!isOpen) {
-      setCountdown(10);
-      setDispatched(false);
-      setAlertSent(false);
-      return;
-    }
-    const timer = setInterval(() => {
-      setCountdown((prev) => {
-        if (prev <= 1) {
-          clearInterval(timer);
-          setDispatched(true);
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-
-    return () => clearInterval(timer);
-  }, [isOpen]);
+    if (!isOpen) return;
+    setStep('home');
+    setResult(null);
+    setSendError('');
+    load();
+  }, [isOpen, load]);
 
   if (!isOpen) return null;
 
-  const handleCall911 = () => {
-    window.location.href = 'tel:911';
-  };
-
-  const handleAlertCaregiver = async () => {
-    setAlertSent(true);
+  const sendAlert = async () => {
+    setStep('sending');
+    setSendError('');
     try {
-      await api.triggerSos({
-        emergencyType: 'SOS_MANUAL_TRIGGER',
-        caregiverId: caregiver?.id,
-      });
-      alert(
-        `Caregiver SOS Beacon sent via SMS & Automated Phone Alert to ${
-          caregiver ? `${caregiver.name} (${caregiver.phone})` : 'Primary Caregiver'
-        }. GPS coordinates attached.`
-      );
-    } catch {
-      alert(`Emergency alert dispatched to ${caregiver?.name || 'caregiver'}.`);
+      const location = await currentLocation();
+      setResult(await api.raiseEmergencyAlert({ kind: 'sos', ...(location ? { location } : {}) }));
+      setStep('sent');
+    } catch (err) {
+      setSendError(err.message || 'The alert could not be sent. Please call for help now.');
+      setStep('home');
     }
   };
 
+  const call = info?.call;
+  const targets = info?.alertTargets ?? [];
+
   return (
-    <div className="fixed inset-0 z-50 bg-red-950/80 backdrop-blur-md flex items-center justify-center p-3 animate-fade-in select-none">
-      <div className="bg-white w-full max-w-[340px] rounded-3xl p-4 shadow-2xl border-2 border-red-500 overflow-hidden relative">
-        {/* Urgent Header */}
-        <div className="flex justify-between items-center mb-2">
-          <div className="flex items-center space-x-1.5">
-            <span className="w-3 h-3 rounded-full bg-red-600 animate-ping"></span>
-            <h3 className="text-sm font-black text-red-600 uppercase tracking-wider">
-              Emergency SOS Beacon
-            </h3>
-          </div>
-          <button 
-            onClick={onClose} 
-            className="w-7 h-7 rounded-full bg-neutral-100 hover:bg-neutral-200 text-neutral-600 flex items-center justify-center transition cursor-pointer"
-          >
-            <span className="material-symbols-outlined text-[18px]">close</span>
-          </button>
+    <div className="fixed inset-0 z-[60] flex justify-center bg-black/70" role="dialog" aria-modal="true" aria-label="Emergency help">
+      <div className="h-full w-full max-w-[430px] overflow-y-auto bg-white px-5 pb-10 pt-5">
+        <div className="mb-4 flex items-center justify-between gap-3">
+          <h1 className="text-[28px] font-extrabold text-red-800">Emergency help</h1>
+          <button type="button" onClick={onClose} className="min-h-[52px] rounded-xl border-2 border-slate-400 px-5 text-lg font-bold">Close</button>
         </div>
 
-        {/* Countdown Ring */}
-        <div className="text-center my-3">
-          <div className="relative w-24 h-24 mx-auto flex items-center justify-center">
-            <svg className="w-full h-full -rotate-90 transform" viewBox="0 0 100 100">
-              <circle cx="50" cy="50" r="42" fill="transparent" stroke="#FEE2E2" strokeWidth="8" />
-              <circle
-                cx="50"
-                cy="50"
-                r="42"
-                fill="transparent"
-                stroke="#DC2626"
-                strokeWidth="8"
-                strokeDasharray={263.9}
-                strokeDashoffset={263.9 - (263.9 * (10 - countdown)) / 10}
-                strokeLinecap="round"
-                className="transition-all duration-1000 ease-linear"
-              />
-            </svg>
-            <div className="absolute flex flex-col items-center">
-              <span className="text-3xl font-black text-red-600">{countdown}</span>
-              <span className="text-[9px] font-bold text-neutral-400 uppercase tracking-tighter">SEC</span>
-            </div>
-          </div>
-          <p className="text-[11px] font-medium text-neutral-700 mt-2">
-            {dispatched ? (
-              <span className="text-red-600 font-bold">EMERGENCY SERVICES DISPATCHED</span>
+        {step === 'sent' && result ? (
+          <div className="space-y-5">
+            <Card className="!border-green-400 bg-green-50">
+              <p className="text-2xl font-extrabold text-green-900">Your alert was sent</p>
+              <p className="mt-1 text-lg text-green-900">
+                {result.reachedAnyone ? 'Here is who was told:' : 'Nobody could be told by email. Please call for help now.'}
+              </p>
+            </Card>
+            {result.warning === 'no_contacts' ? (
+              <Card><p className="text-xl">You have no emergency contacts yet. Add a family member or carer in <strong>More</strong> so they can be told next time.</p></Card>
             ) : (
-              'Auto-dialing 911 & notifying registered caregivers...'
+              <ul className="space-y-3">
+                {result.notified.map((n) => {
+                  const line = (WHO_TOLD[n.status] ?? WHO_TOLD.failed)(n);
+                  return (
+                    <li key={n.contactId} className={`flex items-start gap-3 text-xl font-semibold ${line.tone}`}>
+                      <span className="material-symbols-outlined text-[30px]" aria-hidden="true">{line.icon}</span>
+                      <span>{line.text}</span>
+                    </li>
+                  );
+                })}
+              </ul>
             )}
-          </p>
-        </div>
-
-        {/* Live GPS Coordinates Card */}
-        <div className="bg-red-50 border border-red-200 rounded-xl p-2.5 mb-3 text-[10px]">
-          <div className="flex items-center space-x-1.5 text-red-900 font-bold mb-1">
-            <span className="material-symbols-outlined text-[15px] text-red-600 animate-pulse">location_on</span>
-            <span>Live Coordinates Broadcast</span>
+            {call && <a href={`tel:${call.number}`} className="flex min-h-[72px] w-full items-center justify-center gap-3 rounded-2xl border-2 border-red-900 bg-red-700 text-2xl font-extrabold text-white"><span className="material-symbols-outlined text-[34px]" aria-hidden="true">call</span>Call {call.number}</a>}
+            <BigButton variant="secondary" onClick={onClose}>Done</BigButton>
           </div>
-          <div className="font-mono text-neutral-700 text-[10px]">
-            37.7749° N, 122.4194° W (±3m Accuracy)
-          </div>
-          <div className="flex justify-between items-center mt-1.5 pt-1.5 border-t border-red-200/60 text-[9px]">
-            <button
-              onClick={() => setIsSirenOn(!isSirenOn)}
-              className="flex items-center space-x-1 text-red-800 font-bold hover:underline cursor-pointer"
-            >
-              <span className="material-symbols-outlined text-[13px]">
-                {isSirenOn ? 'volume_up' : 'volume_off'}
-              </span>
-              <span>{isSirenOn ? 'High-Decibel Siren ON' : 'Siren Muted'}</span>
-            </button>
-            <span className="text-red-700 font-semibold">GPS Synced</span>
-          </div>
-        </div>
+        ) : (
+          <div className="space-y-6">
+            {loadError && <ErrorBox message={loadError} onRetry={load} />}
+            {!info && !loadError && <Loading />}
 
-        {/* Patient Clinical Summary Banner */}
-        <div className="bg-neutral-50 border border-neutral-200 rounded-xl p-2.5 mb-3 text-[11px] leading-snug text-neutral-800">
-          <div className="flex justify-between items-center mb-1">
-            <strong className="text-neutral-900 font-bold">
-              {profile?.full_name || 'Active Member'} ({profile?.age || 54}F) · MRN #{profile?.medical_id || 'FIT-84920'}
-            </strong>
-            <span className="text-[9px] font-bold bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">Telemetry Active</span>
+            {call && (
+              <section>
+                <a
+                  href={`tel:${call.number}`}
+                  className="flex min-h-[88px] w-full items-center justify-center gap-3 rounded-3xl border-2 border-red-900 bg-red-700 text-3xl font-extrabold text-white active:scale-[0.99]"
+                >
+                  <span className="material-symbols-outlined text-[40px]" aria-hidden="true">call</span>
+                  Call {call.number}
+                </a>
+                <p className="mt-2 text-center text-lg text-slate-700">{call.label}: {call.hint}</p>
+              </section>
+            )}
+
+            {info && (
+              <section className="space-y-3">
+                <SectionTitle>Tell my people</SectionTitle>
+                {targets.length === 0 ? (
+                  <Card><p className="text-xl">You have not added anyone yet. Add a family member, carer or doctor in <strong>More</strong> so they can be told in an emergency.</p></Card>
+                ) : (
+                  <>
+                    <p className="text-lg text-slate-800">
+                      We will email {targets.map((t) => t.name).join(', ')} that you need help, with your location if your phone shares it.
+                    </p>
+                    <ErrorBox message={sendError} />
+                    {step === 'home' && (
+                      <BigButton variant="danger" icon="notifications_active" onClick={() => setStep('confirm')}>Send alert to my contacts</BigButton>
+                    )}
+                    {step === 'confirm' && (
+                      <Card className="!border-red-400 space-y-3">
+                        <p className="text-xl font-bold">Send the alert now?</p>
+                        <BigButton variant="danger" onClick={sendAlert}>Yes, send it</BigButton>
+                        <BigButton variant="secondary" onClick={() => setStep('home')}>No, go back</BigButton>
+                      </Card>
+                    )}
+                    {step === 'sending' && <Loading text="Sending your alert…" />}
+                  </>
+                )}
+              </section>
+            )}
+
+            {info?.protocols?.length > 0 && (
+              <section className="space-y-3">
+                <SectionTitle>What to do if you feel unwell</SectionTitle>
+                {info.protocols.map((p) => <Protocol key={p.key} protocol={p} />)}
+              </section>
+            )}
           </div>
-          <div className="text-[10px] text-neutral-600 space-y-0.5">
-            <div><strong>Conditions:</strong> {profile?.chronic_conditions || 'Type 2 Diabetes · Essential Hypertension'}</div>
-            <div><strong>Critical:</strong> Glucose 74 mg/dL · Systolic 132 mmHg</div>
-            <div><strong>Allergies:</strong> {profile?.allergies || 'Penicillin (Severe Anaphylaxis)'}</div>
-          </div>
-        </div>
-
-        {/* Action Buttons */}
-        <div className="space-y-2 mb-2">
-          <button 
-            onClick={handleCall911}
-            className="w-full py-2.5 bg-red-600 hover:bg-red-700 active:scale-95 text-white font-black text-xs rounded-xl flex items-center justify-center space-x-1.5 shadow-md transition cursor-pointer"
-          >
-            <span className="material-symbols-outlined text-[16px]">call</span>
-            <span>Call 911 Immediately</span>
-          </button>
-
-          <button 
-            onClick={handleAlertCaregiver}
-            className={`w-full py-2 border font-bold text-xs rounded-xl flex items-center justify-center space-x-1.5 transition cursor-pointer ${
-              alertSent 
-                ? 'bg-emerald-50 border-emerald-300 text-emerald-800' 
-                : 'bg-white border-neutral-300 hover:bg-neutral-50 text-neutral-800'
-            }`}
-          >
-            <span className="material-symbols-outlined text-[16px] text-amber-600">contact_emergency</span>
-            <span>
-              {alertSent 
-                ? 'Caregiver Beacon Dispatched ✓' 
-                : `Alert ${caregiver?.name || 'Caregiver'} with GPS`}
-            </span>
-          </button>
-        </div>
-
-        <button 
-          onClick={onClose}
-          className="w-full py-1 text-center text-[11px] text-neutral-500 hover:text-neutral-800 font-semibold cursor-pointer"
-        >
-          I am safe · Cancel countdown
-        </button>
+        )}
       </div>
     </div>
   );

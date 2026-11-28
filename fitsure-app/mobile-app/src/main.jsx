@@ -4,6 +4,9 @@ import App from './App.jsx';
 import { AuthProvider } from './context/AuthContext.jsx';
 import { ErrorBoundary } from './components/common/ErrorBoundary.jsx';
 import './index.css';
+import { applyTextSize } from './utils/textSize';
+
+applyTextSize();
 
 // OAuth Callback Handler for Open Wearables (/wearables/callback)
 if (typeof window !== 'undefined' && window.location.pathname.includes('/wearables/callback')) {
