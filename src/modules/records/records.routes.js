@@ -15,6 +15,15 @@ export function createRecordsRouter(controller, { jwtSecret, memberRepo, consent
   router.get('/timeline', asyncHandler(controller.getTimeline));
   router.get('/summary', asyncHandler(controller.getSummary));
   router.get('/search', asyncHandler(controller.search));
+  router.get('/calendar', asyncHandler(controller.getCalendar));
+  router.get('/day', asyncHandler(controller.getDay));
+  router.get('/range-summary', asyncHandler(controller.getRangeSummary));
+  router.get('/range-summary.pdf', asyncHandler(controller.getRangeSummaryPdf));
+  router.post('/range-summary/link', asyncHandler(controller.createSummaryLink));
+  router.post('/range-summary/send', rateLimit({ keyPrefix: 'summary-send', windowMs: 3_600_000, max: 10 }), asyncHandler(controller.sendSummaryToDoctor));
+  router.get('/documents/:id/reading', asyncHandler(controller.getReading));
+  router.post('/documents/:id/reread', rateLimit({ keyPrefix: 'doc-reread', windowMs: 60_000, max: 10 }), asyncHandler(controller.reread));
+  router.post('/documents/:id/medicines/confirm', asyncHandler(controller.confirmMedicines));
   router.post('/ask', asyncHandler(controller.ask));
   router.get('/documents/:id/file', asyncHandler(controller.getOriginalFile));
 
@@ -30,6 +39,7 @@ export function createRecordsRouter(controller, { jwtSecret, memberRepo, consent
 export function createSharedRouter(controller) {
   const router = Router();
   const openLimit = rateLimit({ keyPrefix: 'shared-open', windowMs: 60_000, max: 30 });
+  router.get('/summary/:token', openLimit, asyncHandler(controller.openSummaryLink));
   router.get('/:token', openLimit, asyncHandler(controller.resolveShared));
   return router;
 }

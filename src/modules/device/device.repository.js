@@ -5,10 +5,35 @@ export class DeviceRepository {
     const { rows } = await this.pool.query(
       `SELECT id, provider, model, status, battery_pct AS "batteryPct", metrics_provided AS "metrics",
               last_sync_at AS "lastSyncAt", connected_at AS "connectedAt", metadata
-         FROM wearable_links WHERE member_id = $1 ORDER BY (status IN ('connected','syncing')) DESC, provider`,
+         FROM wearable_links WHERE member_id = $1 AND provider NOT IN ('apple_health', 'health_connect', 'phone_pedometer')
+        ORDER BY (status IN ('connected','syncing')) DESC, provider`,
       [memberId],
     );
     return rows;
+  }
+
+  // The Bluetooth watch the member connected (one at a time): its name, battery and what it reports
+  async saveWatch(memberId, { name, bleId, batteryPct = null, metrics = ['heart_rate'] }) {
+    const { rows } = await this.pool.query(
+      `INSERT INTO wearable_links (member_id, provider, connection_type, status, model, battery_pct, metrics_provided, metadata, connected_at, last_sync_at)
+       VALUES ($1, 'ble_watch', 'ble', 'connected', $2, $3, $4::text[], $5::jsonb, now(), now())
+       ON CONFLICT (member_id, provider) DO UPDATE SET
+         status = 'connected', model = EXCLUDED.model, battery_pct = COALESCE(EXCLUDED.battery_pct, wearable_links.battery_pct),
+         metrics_provided = EXCLUDED.metrics_provided, metadata = wearable_links.metadata || EXCLUDED.metadata,
+         connected_at = now(), disconnected_at = NULL, updated_at = now()
+       RETURNING id, provider, model, status, battery_pct AS "batteryPct", metrics_provided AS metrics, last_sync_at AS "lastSyncAt", metadata`,
+      [memberId, name, batteryPct, metrics, JSON.stringify({ bleId })],
+    );
+    return rows[0];
+  }
+
+  async forgetWatch(memberId) {
+    const { rowCount } = await this.pool.query(
+      `UPDATE wearable_links SET status = 'disconnected', disconnected_at = now(), updated_at = now()
+        WHERE member_id = $1 AND provider = 'ble_watch'`,
+      [memberId],
+    );
+    return rowCount > 0;
   }
 
   async get(memberId, id) {

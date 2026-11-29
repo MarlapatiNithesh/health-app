@@ -1,3 +1,4 @@
+import { ML_PER_GLASS } from '../../constants/vitals.js';
 import { ApplicationError } from '../../errors/application-error.js';
 import {
   ADHERENCE_WINDOW_DAYS,
@@ -34,8 +35,9 @@ function decodeCursor(cursor) {
 }
 
 export class RecordsService {
-  constructor({ recordsRepo, medicationRepo, memberRepo, caregiverRepo, timeseriesRepo, now = () => new Date() }) {
+  constructor({ recordsRepo, medicationRepo, memberRepo, caregiverRepo, timeseriesRepo, medicationService = null, now = () => new Date() }) {
     this.recordsRepo = recordsRepo;
+    this.medicationService = medicationService;
     this.medicationRepo = medicationRepo;
     this.memberRepo = memberRepo;
     this.caregiverRepo = caregiverRepo;
@@ -439,6 +441,348 @@ export class RecordsService {
       suggestions: availableSuggestions.slice(0, 4),
       sources: [],
     };
+  }
+
+  /* ── calendar, one day, and a summary for a chosen range ────────── */
+
+  async #labReportsFor(memberId, documents, timeZone) {
+    const labs = documents.filter((d) => d.docType === 'lab_report').slice(0, 20);
+    const reports = await Promise.all(labs.map(async (doc) => {
+      const rows = await this.recordsRepo.getLabReportRows(memberId, doc.id);
+      const report = buildReportDto(rows, { timeZone, title: doc.title });
+      return report ? { documentId: doc.id, date: doc.filedDate, printedDate: doc.documentDate, ...report } : null;
+    }));
+    return reports.filter(Boolean);
+  }
+
+  // A record is filed on the day it was added (date, time); the date printed on the paper is kept as printedDate.
+  #docDto(row) {
+    return {
+      id: row.id,
+      kind: row.docType,
+      title: row.title,
+      date: row.filedDate ?? row.documentDate,
+      time: row.filedTime ?? null,
+      printedDate: row.documentDate ?? null,
+      typeLabel: DOCUMENT_TYPE_LABELS[row.docType] ?? DOCUMENT_TYPE_LABELS.other,
+      summary: row.summary ?? null,
+      reading: row.meta?.reading ?? null,
+      needsReread: !row.meta?.reading, // saved by an older version: reading it again gives the full, correct result
+      medicines: Array.isArray(row.meta?.reading?.medicines) ? row.meta.reading.medicines : [],
+      extractionStatus: row.extractionStatus,
+    };
+  }
+
+  // Whether a medicine from a paper is still taken is read from My Medicines, so stopping it there shows here too
+  #liveStatus(med, activeIds) {
+    if (!med.medicationId) return med.status ?? 'prescribed';
+    if (activeIds.has(med.medicationId)) return 'taking';
+    return med.status === 'taking' ? 'stopped' : med.status ?? 'prescribed';
+  }
+
+  #medicineLine(m, activeIds, activeById = new Map()) {
+    const solid = /^(tablet|capsule|tab|cap)/i.test(m.form || '');
+    const live = m.medicationId ? activeById.get(m.medicationId) : null;
+    return {
+      ...m,
+      status: this.#liveStatus(m, activeIds),
+      takeTimes: live ? live.schedule.map((e) => e.time) : [],
+      takeUntil: live?.endsOn ?? null,
+      tabletsLeft: live?.supply?.remaining ?? null,
+      totalTablets: solid && m.timesPerDay && m.durationDays ? Math.round(m.timesPerDay * m.durationDays) : null,
+    };
+  }
+
+  /** Which days in [from, to] have something saved, so the calendar can mark them. */
+  async getCalendar(memberId, { from, to }) {
+    const { timeZone } = await this.#context(memberId);
+    const [documents, conditions] = await Promise.all([
+      this.recordsRepo.listDocumentsBetween(memberId, from, to, timeZone),
+      this.recordsRepo.listConditionsBetween(memberId, from, to, timeZone),
+    ]);
+    const days = {};
+    const mark = (date, key) => {
+      days[date] ??= { documents: 0, labs: 0, conditions: 0 };
+      days[date][key] += 1;
+    };
+    for (const d of documents) { mark(d.filedDate, 'documents'); if (d.docType === 'lab_report') mark(d.filedDate, 'labs'); }
+    for (const c of conditions) mark(c.filedDate, 'conditions');
+    return { from, to, days };
+  }
+
+  /** Everything saved on one day: papers (with their time), blood reports, prescriptions with each medicine, and conditions. */
+  async getDay(memberId, date) {
+    const { timeZone } = await this.#context(memberId);
+    const [documents, conditions, active] = await Promise.all([
+      this.recordsRepo.listDocumentsBetween(memberId, date, date, timeZone),
+      this.recordsRepo.listConditionsBetween(memberId, date, date, timeZone),
+      this.medicationRepo.listMedications(memberId, this.now()),
+    ]);
+    const activeIds = new Set(active.map((m) => m.id));
+    const activeById = new Map(active.map((m) => [m.id, medicationDto(m, { now: this.now() })]));
+    // only papers that really hold measured results are blood reports, and only the results that have a value
+    const labReports = (await this.#labReportsFor(memberId, documents, timeZone))
+      .map((r) => ({ ...r, results: r.results.filter((x) => x.valueLabel != null && x.valueLabel !== 'Recorded') }))
+      .filter((r) => r.results.length > 0);
+    const prescriptions = documents.filter((d) => d.meta?.reading && d.docType !== 'lab_report').map((d) => {
+      const r = d.meta.reading;
+      return {
+        documentId: d.id, title: d.title, date: d.filedDate, time: d.filedTime, printedDate: d.documentDate, kind: d.docType,
+        clinic: r.clinic ?? null, doctorName: r.doctorName ?? null, doctorRegNo: r.doctorRegNo ?? null,
+        patient: { name: r.patientName ?? null, age: r.patientAge ?? null, sex: r.patientSex ?? null },
+        vitals: r.vitals ?? null, complaints: r.complaints ?? [], history: r.history ?? [], diagnoses: r.diagnoses ?? [],
+        testsAdvised: r.testsAdvised ?? [],
+        medicines: (r.medicines ?? []).map((m, index) => ({ ...this.#medicineLine(m, activeIds, activeById), index })),
+        advice: r.advice ?? [], plan: r.plan ?? null, followUp: r.followUp ?? null, unclear: r.unclear ?? [],
+      };
+    });
+    const conditionItems = this.#conditionsDto(conditions, timeZone).items.map((c, i) => ({ ...c, source: conditions[i].sourceTitle ?? null }));
+    return {
+      date,
+      documents: documents.map((d) => this.#docDto(d)),
+      prescriptions,
+      medicines: prescriptions.flatMap((p) => p.medicines.map((m) => ({ ...m, documentId: p.documentId }))),
+      labReports,
+      conditions: conditionItems,
+    };
+  }
+
+  async getReading(memberId, documentId) {
+    const { timeZone } = await this.#context(memberId);
+    const row = await this.recordsRepo.getDocumentReading(memberId, documentId, timeZone);
+    if (!row) throw new ApplicationError('Document not found', 404, 'not_found');
+    return { documentId: row.id, kind: row.docType, title: row.title, date: row.filedDate ?? row.documentDate, printedDate: row.documentDate, reading: row.reading ?? null };
+  }
+
+  /**
+   * The person says which medicines from a prescription they take. Only those become part of My Medicines
+   * (with their own times, food rule, end date and tablet count); the others are kept on the paper as "not taking".
+   */
+  async confirmMedicines(memberId, documentId, items) {
+    if (!this.medicationService) throw new ApplicationError('Medicines are not available', 503, 'service_unavailable');
+    const { timeZone } = await this.#context(memberId);
+    const row = await this.recordsRepo.getDocumentReading(memberId, documentId, timeZone);
+    const reading = row?.reading;
+    if (!reading) throw new ApplicationError('This document has no medicines to set up', 404, 'not_found');
+    const today = localDate(timeZone, this.now());
+    // the course starts the day the paper was added (the photo is taken today), not the date written on it
+    const startDay = row.filedDate && row.filedDate <= today ? row.filedDate : today;
+    const key = (t) => String(t ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const results = [];
+
+    for (const item of items) {
+      const med = reading.medicines[item.index];
+      if (!med) continue;
+      if (item.name && item.name.trim() && item.name.trim() !== med.name) { med.name = item.name.trim().slice(0, 120); med.userCorrected = true; med.legibility = 1; }
+      const current = (await this.medicationService.listMedications(memberId)).items;
+      const match = current.find((m) => key(m.name) && (key(m.name) === key(med.name) || key(m.name).includes(key(med.name)) || key(med.name).includes(key(m.name))));
+
+      if (!item.take) {
+        // "not taking": it must not appear anywhere; if it was switched on before, it is stopped
+        if (med.medicationId || match) await this.medicationService.stopMedication(memberId, med.medicationId ?? match.id).catch(() => {});
+        med.status = 'not_taking'; delete med.medicationId;
+        results.push({ index: item.index, status: 'not_taking' });
+        continue;
+      }
+
+      const n = Math.max(0, Math.min(4, Math.round(item.timesPerDay ?? med.timesPerDay ?? 0)));
+      const days = med.durationDays ?? null;
+      // an old paper whose course is over counts again only when the person says they still take it: the course then starts today
+      const from = item.stillTaking ? today : startDay;
+      const endDay = days ? addDays(from, days - 1) : null;
+      if (endDay && endDay < today) {
+        // the course on this paper is already over: nothing to remind about
+        med.status = 'course_over'; delete med.medicationId;
+        results.push({ index: item.index, status: 'course_over', endedOn: endDay });
+        continue;
+      }
+      const times = { 0: [], 1: ['08:00'], 2: ['08:00', '20:00'], 3: ['08:00', '14:00', '20:00'], 4: ['08:00', '12:00', '16:00', '20:00'] }[n];
+      const note = { before_meal: 'Before food', after_meal: 'After food', with_food: 'With food', empty_stomach: 'Empty stomach' }[med.mealRule];
+      const schedule = times.map((time) => ({ time, ...(note ? { note } : {}) }));
+      const solid = /^(tablet|capsule|tab|cap)/i.test(med.form || '');
+      const daysLeft = endDay ? Math.round((new Date(`${endDay}T00:00:00Z`) - new Date(`${today}T00:00:00Z`)) / 86_400_000) + 1 : null;
+      // a course counts its own tablets (times a day x days left); otherwise the usual pack size is looked up
+      const supply = solid && n > 0 && daysLeft ? { remaining: n * daysLeft, perDose: 1, unit: 'tablet' } : undefined;
+      const route = /drop|ointment|cream|gel|lotion/i.test(med.form || '') ? 'topical' : /inject/i.test(med.form || '') ? 'im' : /inhal/i.test(med.form || '') ? 'inhaled' : 'oral';
+      const frequency = { 0: 'as needed', 1: 'once daily', 2: 'twice daily', 3: 'three times daily', 4: 'four times daily' }[n];
+
+      let saved;
+      if (match) {
+        saved = (await this.medicationService.updateMedication(memberId, match.id, { ...(schedule.length ? { schedule } : {}), ...(supply ? { supply } : {}), ...(endDay ? { endsOn: endDay } : {}) })).medication;
+      } else {
+        saved = (await this.medicationService.createMedication(memberId, {
+          name: med.name, ...(med.strength ? { dose: med.strength } : {}), frequency, route,
+          ...(schedule.length ? { schedule } : {}), ...(supply ? { supply } : {}), ...(endDay ? { endsOn: endDay } : {}),
+          ...(med.instructions ? { purpose: med.instructions.slice(0, 120) } : {}),
+          startedAt: new Date(`${today}T00:00:00Z`),
+        }, { skipSupplyLookup: !solid })).medication;
+        if (!solid) await this.medicationRepo.mergeMedicationDetails(memberId, saved.id, { noCount: true });
+      }
+      med.status = 'taking'; med.medicationId = saved.id;
+      results.push({ index: item.index, status: 'taking', medicationId: saved.id, endsOn: endDay, created: !match });
+    }
+    await this.recordsRepo.setDocumentReading(memberId, documentId, reading);
+    return { results, medicines: reading.medicines.map((m, index) => ({ ...m, index })) };
+  }
+
+  /**
+   * A summary of the chosen date range for a doctor: who the patient is, what stands out, the medicines taken now,
+   * each prescription (problem, medicines with how to take them, tests advised, advice), the lab values, and doses taken.
+   */
+  async getRangeSummary(memberId, { from, to }) {
+    if (from > to) throw new ApplicationError('The start date must be before the end date', 422, 'invalid_range');
+    const { timeZone, fullName } = await this.#context(memberId);
+    const now = this.now();
+    const today = localDate(timeZone, now);
+    const [documents, newConditions, activeConditions, medicationRows, act] = await Promise.all([
+      this.recordsRepo.listDocumentsBetween(memberId, from, to, timeZone),
+      this.recordsRepo.listConditionsBetween(memberId, from, to, timeZone),
+      this.recordsRepo.listActiveConditions(memberId),
+      this.medicationRepo.listMedications(memberId, now),
+      this.recordsRepo.getActivityBetween(memberId, from, to),
+    ]);
+    const activeIds = new Set(medicationRows.map((m) => m.id));
+    const activeById = new Map(medicationRows.map((m) => [m.id, medicationDto(m, { now })]));
+    const labReports = (await this.#labReportsFor(memberId, documents, timeZone))
+      .map((r) => ({
+        documentId: r.documentId, title: r.title, date: r.date, printedDate: r.printedDate,
+        results: r.results.filter((x) => x.valueLabel != null && x.valueLabel !== 'Recorded').map((x) => ({
+          name: x.plainName || x.name, value: x.valueLabel, unit: x.unit ?? null, status: x.status, statusLabel: x.statusLabel,
+          target: x.target?.label ?? null, previous: x.previous?.label ?? null,
+        })),
+      }))
+      .filter((r) => r.results.length > 0);
+    const outsideTarget = labReports.flatMap((r) => r.results
+      .filter((x) => ['above_target', 'below_target'].includes(x.status))
+      .map((x) => ({ date: r.date, name: x.name, value: `${x.value ?? ''} ${x.unit ?? ''}`.trim(), status: x.statusLabel, target: x.target })));
+
+    const prescriptions = documents.filter((d) => d.meta?.reading && d.docType !== 'lab_report').map((d) => {
+      const r = d.meta.reading;
+      return {
+        documentId: d.id, date: d.filedDate, time: d.filedTime, printedDate: d.documentDate, doctor: r.doctorName ?? null, clinic: r.clinic ?? null,
+        patient: { name: r.patientName ?? null, age: r.patientAge ?? null, sex: r.patientSex ?? null },
+        vitals: r.vitals ?? null, complaints: r.complaints ?? [], history: r.history ?? [], diagnoses: r.diagnoses ?? [],
+        testsAdvised: r.testsAdvised ?? [], advice: r.advice ?? [], plan: r.plan ?? null, followUp: r.followUp ?? null,
+        medicines: (r.medicines ?? []).map((m) => this.#medicineLine(m, activeIds, activeById)),
+      };
+    });
+
+    // what is taken now: only medicines that are switched on
+    const takenNow = medicationRows.map((row) => {
+      const dto = medicationDto(row, { now });
+      return {
+        name: dto.name, dose: dto.dose, frequency: dto.frequency, times: dto.schedule.map((e) => e.time),
+        food: dto.schedule.find((e) => e.note)?.note ?? null, endsOn: dto.endsOn, tabletsLeft: dto.supply.remaining,
+      };
+    });
+
+    let adherence = null;
+    if (from <= today) {
+      const end = to < today ? to : today;
+      const endAt = new Date(`${end}T23:59:59Z`);
+      const row = await this.medicationRepo.getAdherence(memberId, from, endAt < now ? endAt : now);
+      if (row?.total > 0) adherence = { taken: row.taken, total: row.total, percent: Math.round((100 * row.taken) / row.total) };
+    }
+
+    const latestWho = prescriptions.find((p) => p.patient.age || p.patient.sex)?.patient ?? null;
+    const days = Math.round((new Date(`${to}T00:00:00Z`) - new Date(`${from}T00:00:00Z`)) / 86_400_000) + 1;
+    const advised = [...new Set(prescriptions.flatMap((p) => p.testsAdvised))];
+    const highlights = [];
+    if (outsideTarget.length) highlights.push(`${outsideTarget.length} lab ${outsideTarget.length === 1 ? 'result is' : 'results are'} outside target: ${outsideTarget.map((x) => `${x.name} ${x.value}`).join(', ')}`);
+    if (takenNow.length) highlights.push(`Taking ${takenNow.length} ${takenNow.length === 1 ? 'medicine' : 'medicines'} now: ${takenNow.map((m) => m.name).join(', ')}`);
+    if (adherence && adherence.percent < 80) highlights.push(`Only ${adherence.percent}% of doses were taken (${adherence.taken} of ${adherence.total})`);
+    if (advised.length) highlights.push(`Tests advised, results not saved yet: ${advised.join(', ')}`);
+    for (const p of prescriptions) if (p.followUp) highlights.push(`Follow-up (${p.date}): ${p.followUp}`);
+
+    const r1 = (n) => Math.round(n * 10) / 10;
+    const mealDays = act.meals.days || 0;
+    const bodyInfo = act.body ?? {};
+    const bmi = bodyInfo.heightCm && bodyInfo.weightKg ? r1(bodyInfo.weightKg / ((bodyInfo.heightCm / 100) ** 2)) : null;
+    const m = act.metrics;
+    const activity = {
+      body: { heightCm: bodyInfo.heightCm ?? null, weightKg: bodyInfo.weightKg ?? null, bmi, bloodGroup: bodyInfo.bloodGroup ?? null },
+      steps: act.steps.days ? { daysWithData: act.steps.days, total: Math.round(act.steps.total), averagePerDay: Math.round(act.steps.avg), bestDay: Math.round(act.steps.best) } : null,
+      heartRate: m.heart_rate ? { average: Math.round(m.heart_rate.avg), lowest: Math.round(m.heart_rate.min), highest: Math.round(m.heart_rate.max) } : null,
+      sleep: m.sleep ? { averageHours: r1(m.sleep.avg / 60) } : null,
+      glucose: m.blood_glucose ? { average: Math.round(m.blood_glucose.avg), lowest: Math.round(m.blood_glucose.min), highest: Math.round(m.blood_glucose.max) } : null,
+      bloodPressure: m.blood_pressure_systolic && m.blood_pressure_diastolic ? { systolic: Math.round(m.blood_pressure_systolic.avg), diastolic: Math.round(m.blood_pressure_diastolic.avg), readings: m.blood_pressure_systolic.n } : null,
+      water: act.water?.days ? { glassesPerDay: r1(act.water.avg / ML_PER_GLASS), daysLogged: act.water.days } : null,
+      oxygen: m.spo2 ? { average: Math.round(m.spo2.avg), lowest: Math.round(m.spo2.min) } : null,
+      nutrition: mealDays ? { daysLogged: mealDays, meals: act.meals.meals, averageCaloriesPerDay: Math.round(act.meals.calories / mealDays), averageProteinG: Math.round(act.meals.protein / mealDays), averageCarbsG: Math.round(act.meals.carbs / mealDays), averageFatG: Math.round(act.meals.fat / mealDays) } : null,
+    };
+
+    const summary = {
+      activity,
+      patient: { name: fullName, age: latestWho?.age ?? null, sex: latestWho?.sex ?? null },
+      patientName: fullName,
+      from, to, days,
+      generatedAt: now.toISOString(),
+      highlights,
+      conditions: {
+        active: activeConditions.map((c) => ({ name: c.name, since: localDate(timeZone, c.startAt).slice(0, 4), source: c.sourceTitle ?? null })),
+        newInRange: newConditions.map((c) => c.name),
+      },
+      medicinesNow: takenNow,
+      prescriptions,
+      labReports,
+      outsideTarget,
+      testsAdvised: advised,
+      documents: documents.map((d) => this.#docDto(d)),
+      adherence,
+    };
+    summary.text = this.#summaryText(summary);
+    return summary;
+  }
+
+  #summaryText(s) {
+    const L = [];
+    const food = { before_meal: 'before food', after_meal: 'after food', with_food: 'with food', empty_stomach: 'on an empty stomach' };
+    const who = [s.patient.name, s.patient.age, s.patient.sex].filter(Boolean).join(', ');
+    L.push(`HEALTH SUMMARY${who ? ` - ${who}` : ''}`, `Period: ${s.from} to ${s.to} (${s.days} days)`, '');
+    if (s.highlights.length) L.push('KEY POINTS', ...s.highlights.map((h) => `* ${h}`), '');
+    if (s.prescriptions.length) {
+      L.push('PRESCRIPTION HISTORY (newest first)');
+      for (const p of s.prescriptions) {
+        L.push(`${p.date}${p.time ? ` ${p.time}` : ''}${p.printedDate && p.printedDate !== p.date ? ` (written ${p.printedDate})` : ''}${p.doctor ? ` - Dr ${String(p.doctor).replace(/^dr\.?\s+/i, '')}` : ''}${p.clinic ? `, ${p.clinic}` : ''}`);
+        if (p.complaints.length) L.push(`  Problem: ${p.complaints.join('; ')}`);
+        if (p.diagnoses.length) L.push(`  Diagnosis: ${p.diagnoses.join('; ')}`);
+        for (const m of p.medicines) L.push(`  - ${[m.name, m.strength].filter(Boolean).join(' ')}${m.timesPerDay ? `, ${m.timesPerDay} a day` : ''}${m.durationDays ? ` for ${m.durationDays} days` : ''}${food[m.mealRule] ? `, ${food[m.mealRule]}` : ''}${m.instructions ? `, ${m.instructions}` : ''} [${m.status === 'taking' ? 'taking' : m.status === 'prescribed' ? 'not confirmed' : 'not taking'}]`);
+        if (p.testsAdvised.length) L.push(`  Tests advised: ${p.testsAdvised.join(', ')}`);
+        if (p.advice.length || p.plan) L.push(`  Advice: ${[...p.advice, p.plan].filter(Boolean).join('; ')}`);
+        if (p.followUp) L.push(`  Follow-up: ${p.followUp}`);
+        L.push('');
+      }
+    }
+    if (s.medicinesNow.length) {
+      L.push('MEDICINES TAKEN NOW', ...s.medicinesNow.map((m) => `- ${[m.name, m.dose].filter(Boolean).join(' ')}: ${m.frequency ?? ''}${m.times.length ? ` (${m.times.join(', ')})` : ''}${m.food ? `, ${m.food}` : ''}${m.endsOn ? `, until ${m.endsOn}` : ''}`), '');
+    }
+    if (s.conditions.active.length) L.push('CONDITIONS', ...s.conditions.active.map((c) => `- ${c.name}${c.since ? ` (since ${c.since})` : ''}`), '');
+    if (s.labReports.length) {
+      L.push('LAB RESULTS');
+      for (const r of s.labReports) {
+        L.push(`${r.date} ${r.title}${r.printedDate && r.printedDate !== r.date ? ` (report dated ${r.printedDate})` : ''}`);
+        for (const x of r.results) L.push(`  - ${x.name}: ${x.value ?? ''} ${x.unit ?? ''}${x.target ? ` (${x.target})` : ''}${x.status === 'in_range' || !x.statusLabel ? '' : ` - ${x.statusLabel}`}`.replace(/\s+/g, ' '));
+      }
+      L.push('');
+    }
+    const a = s.activity;
+    if (a) {
+      const rows = [];
+      if (a.body.weightKg || a.body.heightCm) rows.push(`Body: ${[a.body.heightCm && `${a.body.heightCm} cm`, a.body.weightKg && `${a.body.weightKg} kg`, a.body.bmi && `BMI ${a.body.bmi}`, a.body.bloodGroup && `blood group ${a.body.bloodGroup}`].filter(Boolean).join(', ')}`);
+      if (a.steps) rows.push(`Steps: ${a.steps.averagePerDay} a day on average (${a.steps.total} in ${a.steps.daysWithData} days, best day ${a.steps.bestDay})`);
+      if (a.heartRate) rows.push(`Heart rate: average ${a.heartRate.average}, from ${a.heartRate.lowest} to ${a.heartRate.highest} bpm`);
+      if (a.sleep) rows.push(`Sleep: about ${a.sleep.averageHours} hours`);
+      if (a.glucose) rows.push(`Blood sugar: average ${a.glucose.average}, from ${a.glucose.lowest} to ${a.glucose.highest}`);
+      if (a.bloodPressure) rows.push(`Blood pressure: average ${a.bloodPressure.systolic}/${a.bloodPressure.diastolic} mmHg (${a.bloodPressure.readings} readings)`);
+      if (a.water) rows.push(`Water: about ${a.water.glassesPerDay} glasses a day`);
+      if (a.oxygen) rows.push(`Oxygen: average ${a.oxygen.average}%, lowest ${a.oxygen.lowest}%`);
+      if (a.nutrition) rows.push(`Food: ${a.nutrition.meals} meals on ${a.nutrition.daysLogged} days, about ${a.nutrition.averageCaloriesPerDay} kcal a day (protein ${a.nutrition.averageProteinG} g, carbs ${a.nutrition.averageCarbsG} g, fat ${a.nutrition.averageFatG} g)`);
+      if (rows.length) L.push('BODY, ACTIVITY AND FOOD', ...rows.map((r) => `- ${r}`), '');
+    }
+    if (s.adherence) L.push(`DOSES TAKEN: ${s.adherence.taken} of ${s.adherence.total} (${s.adherence.percent}%)`, '');
+    if (!s.prescriptions.length && !s.labReports.length && !s.medicinesNow.length) L.push('No reports or medicines were saved in this period.', '');
+    L.push('Made with FitSure. Values were read from uploaded papers and should be checked by a doctor.');
+    return L.join('\n');
   }
 
   /* ── one-page handoff summary ──────────────────────────────────── */

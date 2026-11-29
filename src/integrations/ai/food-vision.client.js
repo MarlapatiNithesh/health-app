@@ -85,6 +85,13 @@ For each separate food or drink give:
 - confidence: from 0 to 1, how sure you are of what the food is and of its weight. Use less than 0.5 for sauces, mixed or covered dishes and unclear portions.
 - per100g: calories, protein, carbohydrate, fat, fibre, sugar (grams) and sodium (mg) per 100 g of that food as eaten. This is only a fallback if the database has no match.
 
+Portion method (do this for every item before you answer):
+1. Find a size reference in the picture (plate, bowl, spoon, cup, hand, packaging) and estimate its real size.
+2. Estimate the food's footprint and its height or depth against that reference.
+3. Convert to weight using the food's real density (seeds, nuts and dry foods are dense and light in volume; cooked rice and curry hold water; leafy vegetables are very light). A small bowl or a handful of nuts or seeds is usually 15 to 40 g, not 100 g.
+4. Never default to a standard serving. Two different photos must give different weights if the amounts differ.
+5. Give the same weight a dietitian would get from a kitchen scale, and use a wide gramsLow to gramsHigh range when you cannot tell.
+
 Rules:
 - If the image does not clearly show food or drink, set isFood to false and items to an empty list.
 - Do not invent items you cannot see, and do not add items to make a typical meal. Do not merge different foods into one entry.
@@ -130,7 +137,9 @@ export class FoodVisionClient {
       throw new ApplicationError('Meal photo analysis is not set up on this server', 503, 'vision_unavailable');
     }
     const parts = buffer
-      ? [{ inline_data: { mime_type: mimeType, data: buffer.toString('base64') } }, { text: PROMPT }]
+      ? [{ inline_data: { mime_type: mimeType, data: buffer.toString('base64') } }, { text: description ? `${PROMPT}
+
+The person says this photo shows (trust it for what the food is, but still judge the amount from the photo): "${String(description).slice(0, 300)}"` : PROMPT }]
       : [{ text: textPrompt(description) }];
 
     let response;

@@ -38,6 +38,14 @@ export class GuardianAlertService {
     return stats;
   }
 
+  /** Check one member right now (a dose was just taken, or a caregiver was just added) so a caregiver hears at once, not at the next sweep. */
+  async checkMember(memberId) {
+    try { return await this.#checkMember(memberId); } catch (err) {
+      logger.error('[GuardianAlerts] immediate check failed', { memberId, err: err.message });
+      return 0;
+    }
+  }
+
   async #checkMember(memberId) {
     const status = await this.guardians.getStatus(memberId);
     const breaches = status.breached.filter((b) => b.key !== 'missed_medication');
@@ -50,7 +58,7 @@ export class GuardianAlertService {
     let sent = 0;
 
     for (const breach of breaches) {
-      const claim = await this.repo.claimGuardianAlert(memberId, breach.key, breach.detail, this.now(), ALERT_COOLDOWN_MS);
+      const claim = await this.repo.claimGuardianAlert(memberId, breach.subject ? `${breach.key}:${breach.subject}` : breach.key, breach.detail, this.now(), ALERT_COOLDOWN_MS);
       if (!claim) continue;
       const outcomes = [];
       for (const guardian of reachable) {

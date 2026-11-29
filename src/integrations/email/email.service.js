@@ -63,6 +63,17 @@ export class EmailService {
     });
   }
 
+  async sendRecordsSummary(to, { recipientName, patientName, url, period, expiresInDays = 1 }) {
+    return this.brevo.sendEmail(to, EmailTemplates.SHARE_SUMMARY, {
+      ...this.#base(recipientName),
+      [BrevoParams.RECIPIENT_NAME]: recipientName,
+      [BrevoParams.PATIENT_NAME]: patientName,
+      [BrevoParams.SHARE_URL]: url,
+      [BrevoParams.SHARED_ITEMS]: `Health records summary, ${period}`,
+      [BrevoParams.EXPIRES_IN_DAYS]: expiresInDays,
+    });
+  }
+
   async sendEmergencyAlert(to, { recipientName, patientName, symptom, mapsUrl, vitalsSummary, medicalSummary, occurredAt }) {
     return this.brevo.sendEmail(to, EmailTemplates.EMERGENCY_ALERT, {
       ...this.#base(recipientName),

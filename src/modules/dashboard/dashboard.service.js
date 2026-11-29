@@ -105,8 +105,9 @@ export class DashboardService {
       const daySteps = Math.round(weeklySteps.get(day) ?? 0);
       const rawCal = Math.round(weeklyCalories.get(day) ?? 0);
       const rawDist = Math.round(weeklyDistance.get(day) ?? 0);
-      const dayCal = rawCal > 0 ? rawCal : Math.round(daySteps * 0.045);
-      const dayDist = rawDist > 0 ? rawDist : Math.round(daySteps * 0.75);
+      // only what the phone measured: nothing is worked out from the steps
+      const dayCal = rawCal;
+      const dayDist = rawDist;
       weeklyDays.push({
         date: day,
         weekday: offset === 0 ? 'Today' : weekdayShort(new Date(`${day}T12:00:00Z`), 'UTC'),
@@ -126,8 +127,8 @@ export class DashboardService {
 
     const liveSteps = Math.round(totals.steps ?? 0);
     const liveActiveMins = Math.round(totals.active_minutes ?? 0);
-    const calculatedCalories = Math.max(Math.round(totals.calories ?? 0), Math.round(liveSteps * 0.045 + liveActiveMins * 4.5));
-    const calculatedDistance = Math.max(Math.round(totals.distance ?? 0), Math.round(liveSteps * 0.75));
+    const calculatedCalories = Math.round(totals.calories ?? 0);
+    const calculatedDistance = Math.round(totals.distance ?? 0);
 
     const keyLabels = conditionKeys.map((key) => SUBTITLES[key]);
     return {

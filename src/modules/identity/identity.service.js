@@ -51,7 +51,10 @@ export class IdentityService {
       this.repo.getVitalAverages(memberId, addDays(today, -30), today), this.#hba1c(memberId), this.#adherence(memberId, today, at, 30),
     ]);
     if (!core) throw new ApplicationError('User not found', 404, 'user_not_found');
-    const doctors = contacts.filter((c) => c.role === 'doctor');
+    const paperDoctors = await this.repo.listPaperDoctors(memberId);
+    const saved = contacts.filter((c) => c.role === 'doctor').map((d) => ({ id: d.id, name: d.name, specialty: d.specialty }));
+    const known = new Set(saved.map((d) => String(d.name).toLowerCase().replace(/^dr\.?\s+/, '')));
+    const doctors = [...saved, ...paperDoctors.filter((d) => !known.has(d.name.toLowerCase())).map((d) => ({ id: `paper-${d.name}`, name: `Dr ${d.name}`, specialty: d.clinic ?? null }))];
     return {
       identity: {
         name: core.fullName, memberCode: memberCode(memberId), mrn: core.mrn ?? null, enrolledAt: core.enrolledAt,
@@ -64,7 +67,7 @@ export class IdentityService {
       },
       cards: {
         allergyAlert: { count: allergies.length, items: allergies.map((a) => a.name), organDonor: identity?.organDonor ?? null },
-        careTeam: { count: contacts.length, doctors: doctors.map((d) => ({ id: d.id, name: d.name, specialty: d.specialty })) },
+        careTeam: { count: contacts.length, doctors },
         devices: { connected: devices },
         records: { available: true },
         insurance: identity?.insuranceProvider ? {

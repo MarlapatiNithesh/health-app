@@ -282,6 +282,138 @@ export class VitalsService {
   }
 
   /** History of one measurement over `days` days: plain status per reading, grouped by day, plus a short summary. */
+  /**
+   * The history of one health number for the Day / Week / Month / 3 Months / Year views.
+   * Steps, calories, distance and sleep are totals (bars; longer views show the average per day).
+   * Heart rate, blood sugar and oxygen are readings (average with the lowest and highest).
+   * Nothing is invented: a period with no readings simply has no bars.
+   */
+  async getSeries(memberId, { metric, range, date }) {
+    const { timeZone, settings } = await this.settings.load(memberId);
+    const now = this.now();
+    const today = localDate(timeZone, now);
+    const anchor = date && date <= today ? date : today;
+    const SPEC = {
+      steps: { unit: 'steps', kind: 'total' }, calories: { unit: 'kcal', kind: 'total' }, distance: { unit: 'm', kind: 'total' },
+      sleep: { unit: 'min', kind: 'total' }, hydration: { unit: 'ml', kind: 'total' },
+      heart_rate: { unit: 'bpm', kind: 'reading' }, blood_glucose: { unit: 'mg/dL', kind: 'reading' }, spo2: { unit: '%', kind: 'reading' },
+    }[metric];
+    const monthStart = (d) => `${d.slice(0, 7)}-01`;
+    const addMonths = (d, n) => { const [y, m] = d.split('-').map(Number); const t = new Date(Date.UTC(y, m - 1 + n, 1)); return t.toISOString().slice(0, 10); };
+    const lastOfMonth = (d) => addDays(addMonths(d, 1), -1);
+
+    // the window, its buckets, and where "earlier" and "later" lead
+    let from; let to; let step; let prev; let next;
+    if (range === 'D') { from = anchor; to = anchor; step = 'hour'; prev = addDays(anchor, -1); next = addDays(anchor, 1); }
+    else if (range === 'W') { from = addDays(anchor, -6); to = anchor; step = 'day'; prev = addDays(anchor, -7); next = addDays(anchor, 7); }
+    else if (range === 'M') { from = monthStart(anchor); to = lastOfMonth(anchor); step = 'day'; prev = addMonths(from, -1); next = addMonths(from, 1); }
+    else if (range === '3M') { from = addDays(anchor, -90); to = anchor; step = 'week'; prev = addDays(anchor, -91); next = addDays(anchor, 91); }
+    else { from = addMonths(monthStart(anchor), -11); to = lastOfMonth(anchor); step = 'month'; prev = addMonths(monthStart(anchor), -12); next = addMonths(monthStart(anchor), 12); }
+    const hasNext = to < today;
+    if (next > today) next = to < today ? today : null;
+
+    const rows = await this.vitalsRepo.getSeriesRows(memberId, [metric], from, to > today ? today : to);
+
+    // bucket keys in order
+    const keys = [];
+    if (step === 'hour') for (let h = 0; h < 24; h += 1) keys.push(String(h).padStart(2, '0'));
+    else if (step === 'day') for (let d = from; d <= to; d = addDays(d, 1)) keys.push(d);
+    else if (step === 'week') for (let i = 0; i < 13; i += 1) keys.push(addDays(from, i * 7));
+    else for (let m = from; m <= to; m = addMonths(m, 1)) keys.push(m.slice(0, 7));
+    const keyOf = (row) => {
+      if (step === 'hour') return localTime(row.recordedAt, timeZone).slice(0, 2);
+      if (step === 'day') return row.date;
+      if (step === 'week') { const days = Math.floor((new Date(`${row.date}T00:00:00Z`) - new Date(`${from}T00:00:00Z`)) / DAY_MS); return addDays(from, Math.min(12, Math.floor(days / 7)) * 7); }
+      return row.date.slice(0, 7);
+    };
+    const label = (k) => (step === 'hour' ? `${Number(k) % 12 || 12}${Number(k) < 12 ? 'am' : 'pm'}`
+      : step === 'month' ? new Date(`${k}-01T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', timeZone: 'UTC' })
+        : step === 'week' ? formatDayMonth(new Date(`${k}T12:00:00Z`), 'UTC')
+          : range === 'M' ? String(Number(k.slice(8))) : weekdayShort(k));
+
+    const buckets = keys.map((key) => ({ key, label: label(key), value: null, min: null, max: null, count: 0 }));
+    const at = new Map(buckets.map((b) => [b.key, b]));
+    let latest = null;
+    let hourly = false;
+    let dayTotals = new Map(); // local date -> total (for totals)
+
+    if (SPEC.kind === 'reading') {
+      const sums = new Map();
+      for (const r of rows) {
+        const b = at.get(keyOf(r));
+        if (!b) continue;
+        b.count += 1; sums.set(b.key, (sums.get(b.key) ?? 0) + r.value);
+        b.min = b.min == null ? r.value : Math.min(b.min, r.value);
+        b.max = b.max == null ? r.value : Math.max(b.max, r.value);
+        latest = r;
+      }
+      for (const b of buckets) if (b.count) { b.value = Math.round((sums.get(b.key) / b.count) * 10) / 10; }
+    } else {
+      // a total per day: the provider's own daily total, else the sum of its intervals; across providers the largest (never added)
+      const perDay = new Map();
+      for (const r of rows) {
+        const slot = perDay.get(r.date) ?? new Map();
+        const prov = slot.get(r.provider) ?? { daily: null, sum: 0 };
+        if (r.aggregation === 'daily_total') prov.daily = Math.max(prov.daily ?? 0, r.value); else prov.sum += r.value;
+        slot.set(r.provider, prov); perDay.set(r.date, slot);
+      }
+      for (const [d, slot] of perDay) dayTotals.set(d, Math.max(...[...slot.values()].map((p) => p.daily ?? p.sum)));
+      if (step === 'hour') {
+        // hours of the day: only the intervals of the provider that counted the most
+        const byProv = new Map();
+        for (const r of rows.filter((x) => x.aggregation !== 'daily_total')) {
+          const m = byProv.get(r.provider) ?? new Map();
+          const k = keyOf(r); m.set(k, (m.get(k) ?? 0) + r.value); byProv.set(r.provider, m);
+        }
+        const best = [...byProv.values()].sort((a, b) => [...b.values()].reduce((s, v) => s + v, 0) - [...a.values()].reduce((s, v) => s + v, 0))[0];
+        if (best) { hourly = true; for (const [k, v] of best) { const b = at.get(k); if (b) { b.value = Math.round(v); b.count = 1; } } }
+      } else {
+        const sums = new Map(); const days = new Map();
+        for (const [d, total] of dayTotals) {
+          const b = at.get(keyOf({ date: d, recordedAt: `${d}T12:00:00Z` }));
+          if (!b) continue;
+          sums.set(b.key, (sums.get(b.key) ?? 0) + total); days.set(b.key, (days.get(b.key) ?? 0) + 1);
+          if (d <= today) latest = { value: total, recordedAt: `${d}T12:00:00Z` };
+        }
+        // W and M show each day; 3M and Y show the average per day inside each week or month
+        for (const b of buckets) {
+          const n = days.get(b.key) ?? 0;
+          if (n) { b.value = Math.round((step === 'day' ? sums.get(b.key) : sums.get(b.key) / n) * 10) / 10; b.count = n; }
+        }
+      }
+    }
+
+    const filled = buckets.filter((b) => b.value != null);
+    const values = filled.map((b) => b.value);
+    const goal = metric === 'steps' ? (Number(settings?.goals?.steps) > 0 ? Number(settings.goals.steps) : 8000) : metric === 'sleep' ? 480 : metric === 'hydration' ? 2000 : null;
+    let headline = null;
+    let headlineLabel = '';
+    if (SPEC.kind === 'total') {
+      if (range === 'D') { const t = dayTotals.get(anchor) ?? null; headline = t; headlineLabel = 'today'; }
+      else { headline = values.length ? Math.round((range === 'W' || range === 'M' ? [...dayTotals.values()].reduce((s, v) => s + v, 0) / Math.max(1, dayTotals.size) : values.reduce((s, v) => s + v, 0) / values.length)) : null; headlineLabel = 'average per day'; }
+    } else {
+      const all = rows.map((r) => r.value);
+      headline = all.length ? Math.round((all.reduce((s, v) => s + v, 0) / all.length) * 10) / 10 : null;
+      headlineLabel = 'average';
+    }
+    const readings = SPEC.kind === 'reading' ? rows.map((r) => r.value) : [...dayTotals.values()];
+    return {
+      metric, unit: SPEC.unit, range, kind: SPEC.kind, from, to, anchor,
+      prev, next: hasNext ? next : null, hourly,
+      buckets,
+      summary: {
+        headline, headlineLabel,
+        min: readings.length ? Math.min(...readings) : null,
+        max: readings.length ? Math.max(...readings) : null,
+        total: SPEC.kind === 'total' && dayTotals.size ? [...dayTotals.values()].reduce((s, v) => s + v, 0) : null,
+        days: dayTotals.size || null,
+        goal, goalPercent: goal && headline != null && SPEC.kind === 'total' ? Math.min(100, Math.round((100 * (range === 'D' ? headline : headline)) / goal)) : null,
+        latest: latest ? { value: Math.round(latest.value * 10) / 10, at: latest.recordedAt } : null,
+      },
+      hasData: filled.length > 0,
+    };
+  }
+
   async getHistory(memberId, { metric, days }) {
     const { timeZone } = await this.settings.load(memberId);
     const now = this.now();

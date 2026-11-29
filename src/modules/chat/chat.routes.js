@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import multer from 'multer';
 import { requireAuthentication } from '../../middleware/authentication.js';
 import { logger } from '../../logger.js';
 
@@ -30,6 +31,10 @@ export function createChatRouter({
     tagLogger('TAG: CLINICAL_TRIAGE_AI'),
     orchestratorController.chat
   );
+
+  // any file the person wants to talk about (photo, PDF, text...), up to 15 MB
+  const attachmentUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024 } });
+  router.post('/chat/attachment', auth, consent, tagLogger('TAG: CLINICAL_TRIAGE_AI'), attachmentUpload.single('file'), orchestratorController.chatAttachment);
 
   router.post(
     '/rag',

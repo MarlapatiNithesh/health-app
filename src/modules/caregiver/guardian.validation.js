@@ -7,7 +7,7 @@ const trigger = z.object({
   threshold: z.number().min(0).max(100000),
 }).partial().strict().refine((value) => Object.keys(value).length > 0, 'Send enabled or threshold');
 
-export const TRIGGER_KEYS = ['biometric_vitals', 'missed_medication', 'dehydration', 'excess_sugar', 'inactivity'];
+export const TRIGGER_KEYS = ['biometric_vitals', 'missed_medication', 'dehydration', 'excess_sugar', 'inactivity', 'low_medicine'];
 
 export const guardianTriggersBody = z.object(Object.fromEntries(TRIGGER_KEYS.map((key) => [key, trigger]))).partial().strict()
   .refine((body) => Object.keys(body).length > 0, 'Send at least one trigger');

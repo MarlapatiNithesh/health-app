@@ -242,6 +242,28 @@ export class MedicationRepository {
     return rows[0] ?? null;
   }
 
+  // A course that ends on a date (a 5-day prescription), or a medicine the person stopped
+  // A stopped medicine keeps the doses already taken; its waiting and skipped ones are removed
+  async removeOpenDoses(memberId, medicationId, fromDate, client = this.pool) {
+    await client.query(
+      `DELETE FROM care_tasks
+        WHERE member_id = $1 AND kind = 'medication' AND status IN ('pending', 'skipped')
+          AND for_date >= $3::date AND metadata ->> 'medicationId' = $2`,
+      [memberId, medicationId, fromDate],
+    );
+  }
+
+  async setMedicationEnd(patientId, medicationId, endAt, { stopped = false } = {}, client = this.pool) {
+    const { rows } = await client.query(
+      `UPDATE clinical_records
+          SET end_at = $3::timestamptz, status = CASE WHEN $4::boolean THEN 'stopped' ELSE status END, updated_at = now()
+        WHERE patient_id = $1 AND id = $2 AND record_type = 'medication' AND deleted_at IS NULL
+        RETURNING ${MEDICATION_SELECT}`,
+      [patientId, medicationId, endAt, stopped],
+    );
+    return rows[0] ?? null;
+  }
+
   async mergeMedicationDetails(patientId, medicationId, patch, client = this.pool) {
     const { rows } = await client.query(
       `UPDATE clinical_records

@@ -17,7 +17,7 @@ export function supplyInfo(details) {
 
 export const medicationLabel = (row) => [row.name, row.dose].filter(Boolean).join(' ');
 
-export function medicationDto(row, { refillRequested = false } = {}) {
+export function medicationDto(row, { refillRequested = false, now = new Date() } = {}) {
   const details = row.details ?? {};
   return {
     id: row.id,
@@ -29,8 +29,11 @@ export function medicationDto(row, { refillRequested = false } = {}) {
     purpose: details.purpose ?? null,
     schedule: Array.isArray(details.schedule) ? details.schedule : [],
     supply: supplyInfo(details),
+    tracksStock: details.noCount !== true, // drops, syrups and creams are not counted in tablets
     refillRequested,
     startedAt: row.startAt ?? null,
+    endsOn: row.endAt ? new Date(row.endAt).toISOString().slice(0, 10) : null, // a short course ends by itself
+    courseDaysLeft: row.endAt ? Math.max(0, Math.ceil((new Date(row.endAt) - now) / 86_400_000)) : null,
   };
 }
 

@@ -49,8 +49,9 @@ const rootDir = path.resolve(__dirname, '..');
 
 // Check possible expo-mobile locations
 const targetDirs = [
-  path.join(rootDir, 'expo-mobile'),
-  path.join(rootDir, 'fitsure-app', 'expo-mobile')
+  path.join(rootDir, 'fitsure-mobile-app', 'expo-mobile'),
+  path.join(rootDir, 'fitsure-app', 'expo-mobile'),
+  path.join(rootDir, 'expo-mobile')
 ];
 
 for (const dir of targetDirs) {

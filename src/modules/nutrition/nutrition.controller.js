@@ -1,6 +1,7 @@
 import { ApplicationError } from '../../errors/application-error.js';
 import { detectFileType } from '../../util/file-type.js';
 import { idParam, parse } from '../../validation/schemas.js';
+import { saveMealPhoto } from './meal-photo.store.js';
 import {
   barcodeBody, calculateBody, dayQuery, historyQuery, mealCreateBody, mealUpdateBody, statsQuery, waterBody,
 } from './nutrition.validation.js';
@@ -39,7 +40,12 @@ export class NutritionController {
   scanPhoto = async (req, res) => {
     const { file, type } = this.#imageUpload(req);
     const hint = typeof req.body?.dishHint === 'string' ? req.body.dishHint.trim().slice(0, 300) : '';
-    if (file) return ok(res, await this.service.scanPhoto(req.memberId, file.buffer, type.mime, hint));
+    if (file) {
+      const result = await this.service.scanPhoto(req.memberId, file.buffer, type.mime, hint);
+      // keep the photo with the estimate so the meal can be logged with its picture
+      const photoUrl = result?.status === 'needs_review' ? await saveMealPhoto(file.buffer) : null;
+      return ok(res, photoUrl ? { ...result, photoUrl } : result);
+    }
     if (hint) return ok(res, await this.service.analyzeDishText(req.memberId, hint));
     throw new ApplicationError('Attach a meal photo in the "image" field', 400, 'invalid_upload');
   };

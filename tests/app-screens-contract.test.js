@@ -120,6 +120,53 @@ describe('app screens: the fields each screen reads exist in the live API', () =
     assert.equal((await env.api('DELETE', `/v1/me/nutrition/meals/${meal.id}`, fresh.token)).status, 200);
   });
 
+  it('Phone app Home, Health and Meals (extra fields and request shapes the live screens use)', async () => {
+    const today = (await anna.get('/v1/me/today')).body;
+    expectFields(today, ['needsAttention.items', 'essentials.done', 'essentials.total', 'nutrition.water.glasses', 'nutrition.water.targetGlasses', 'nutrition.meals', 'recentActivity.water', 'recentActivity.calories'], 'today');
+    const attention = today.needsAttention.items.find((i) => i.kind === 'medication');
+    if (attention) expectFields(attention, ['id', 'isMed', 'title', 'status'], 'an attention row');
+    expectFields(today.essentials.items[0], ['id', 'kind', 'title', 'status', 'statusLabel'], 'an essentials row');
+    expectFields(today.nutrition.meals[0], ['mealType', 'calories', 'logged', 'titles'], 'a Home meal row');
+
+    // the Home "20 minute walk" tile logs the remaining minutes as a reading (plan items are not stored tasks)
+    const walk = today.essentials.items.find((i) => i.id === 'plan:walk');
+    if (walk) assert.deepEqual(Object.keys(walk.action).sort(), ['metric', 'type']);
+    assert.equal((await env.api('POST', '/v1/me/vitals/readings', fresh.token, { metric: 'active_minutes', value: 20 })).status, 201);
+
+    // Health: sleep chart, watch cards and the logged list
+    const vitals = (await anna.get('/v1/me/vitals')).body;
+    expectFields(vitals, ['logged', 'watch', 'sleep.days', 'sleep.goalHours', 'sleep.note', 'syncedLabel'], 'vitals');
+    expectFields(vitals.sleep.days[0], ['date', 'weekday', 'hours', 'isToday'], 'a sleep day');
+
+    // Meals: the weekly chart, the weight card and the phone connection row
+    const stats = (await anna.get('/v1/me/nutrition/stats?days=7')).body;
+    expectFields(stats, ['series', 'today.date', 'targetKcal', 'targetWaterGlasses', 'activeMinutesToday', 'averageKcal'], 'nutrition stats');
+    expectFields(stats.series[0], ['date', 'weekday', 'calories', 'percentOfTarget', 'waterGlasses'], 'a stats day');
+    expectFields((await anna.get('/v1/me/phone-health/connection')).body, ['connection'], 'phone connection');
+
+    // a meal photo link must be one the scan issued (no outside or traversal links)
+    const meal = { title: 'Dal', mealType: 'lunch', calories: 300 };
+    assert.equal((await env.api('POST', '/v1/me/nutrition/meals', fresh.token, { ...meal, photoUrl: 'http://evil.example/x.jpg' })).status, 422);
+    assert.equal((await env.api('POST', '/v1/me/nutrition/meals', fresh.token, { ...meal, photoUrl: '/uploads/meal-photos/../../x.jpg' })).status, 422);
+    const withPhoto = await env.api('POST', '/v1/me/nutrition/meals', fresh.token, { ...meal, photoUrl: '/uploads/meal-photos/0123456789abcdef0123456789abcdef.jpg' });
+    assert.equal(withPhoto.status, 201);
+    assert.equal(withPhoto.body.meal.photoUrl, '/uploads/meal-photos/0123456789abcdef0123456789abcdef.jpg');
+
+    // water: the server wants glasses OR millilitres, never both (sending both was a 422 on Home)
+    assert.equal((await env.api('POST', '/v1/me/nutrition/water', fresh.token, { ml: 250 })).status, 201);
+    assert.equal((await env.api('POST', '/v1/me/nutrition/water', fresh.token, { glasses: 1, ml: 250 })).status, 422);
+
+    // adding a medicine the way the sheet sends it, then asking for a refill
+    const created = await env.api('POST', '/v1/me/care/medications', fresh.token, {
+      name: 'Amlodipine', dose: '5 mg', frequency: 'twice daily', route: 'oral',
+      schedule: [{ time: '08:30', note: 'With Food / Dinner' }, { time: '20:30', note: 'With Food / Dinner' }],
+      supply: { remaining: 3, perDose: 1, unit: 'tablet' },
+    });
+    assert.equal(created.status, 201);
+    expectFields(created.body, ['medication.id'], 'a created medicine');
+    assert.equal((await env.api('POST', `/v1/me/care/medications/${created.body.medication.id}/refill`, fresh.token)).status, 200);
+  });
+
   it('MediBot (chat, answering a question, past chats)', async () => {
     const first = (await env.api('POST', '/v1/medibot/chat', fresh.token, { message: 'I have had a headache since this morning' })).body;
     expectFields(first, ['encounterId', 'content', 'riskLevel'], 'a MediBot reply');

@@ -1,4 +1,5 @@
 export const DEVICE_TIERS = {
+  ble_watch: 1,
   whoop: 1,
   oura: 1,
   garmin: 1,
@@ -37,7 +38,7 @@ const DEFAULT_PRIORITY = {
     'apple_health', 'health_connect',
   ],
   heart_rate: [
-    'whoop', 'garmin', 'oura',
+    'ble_watch', 'whoop', 'garmin', 'oura',
     'apple_watch', 'samsung_health', 'fitbit', 'polar', 'coros',
     'apple_health', 'health_connect',
   ],

@@ -6,6 +6,7 @@ const STARTING_PAGE = '<!DOCTYPE html><html><head><title>FitSure</title><meta ht
 
 const distPath = () => {
   const candidates = [
+    path.resolve(process.cwd(), 'fitsure-mobile-app/mobile-app/dist'),
     path.resolve(process.cwd(), 'fitsure-app/mobile-app/dist'),
     path.resolve(process.cwd(), 'mobile-app/dist'),
   ];

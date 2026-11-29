@@ -159,13 +159,46 @@ export class DocumentRepository {
   }
 
   /** The title and date the member sees in the timeline: what the report says, not the file name or the upload day. */
-  async setDocumentMeta(documentId, { title = null, documentDate = null }) {
+  // `reading` is the full structured read of the paper; it is kept in the document's own notes (meta.reading), one JSON per document
+  async setDocumentMeta(documentId, { title = null, documentDate = null, docType = null, reading = null, summary = null }) {
     await this.pool.query(
       `UPDATE health_documents
-          SET title = COALESCE($2, title), document_date = COALESCE($3::date, document_date), updated_at = now()
+          SET title = COALESCE($2, title), document_date = COALESCE($3::date, document_date),
+              doc_type = COALESCE($4, doc_type), summary = COALESCE($5, summary),
+              meta = CASE WHEN $6::jsonb IS NULL THEN meta ELSE COALESCE(meta, '{}'::jsonb) || jsonb_build_object('reading', $6::jsonb) END,
+              updated_at = now()
         WHERE id = $1`,
-      [documentId, title, documentDate],
+      [documentId, title, documentDate, docType, summary, reading ? JSON.stringify(reading) : null],
     );
+    globalCache.invalidatePrefix('document:');
+    globalCache.invalidatePrefix('documents:');
+  }
+
+  // Forget what an earlier reading of this document produced, so it can be read again cleanly
+  async hasReading(patientId, documentId) {
+    const { rows } = await this.pool.query(
+      `SELECT (meta ? 'reading') AS has FROM health_documents WHERE id = $2 AND patient_id = $1 AND deleted_at IS NULL`,
+      [patientId, documentId],
+    );
+    return rows[0]?.has === true;
+  }
+
+  async clearDerivedData(patientId, documentId) {
+    // doses already planned for medicines that came from this paper go too
+    await this.pool.query(
+      `DELETE FROM care_tasks
+        WHERE member_id = $1 AND kind = 'medication' AND status = 'pending'
+          AND metadata ->> 'medicationId' IN (SELECT id::text FROM clinical_records WHERE patient_id = $1 AND document_id = $2)`,
+      [patientId, documentId],
+    );
+    await this.pool.query(`DELETE FROM extracted_fields WHERE document_id = $2 AND patient_id = $1`, [patientId, documentId]);
+    await this.pool.query(
+      `UPDATE clinical_records SET deleted_at = now(), updated_at = now()
+        WHERE patient_id = $1 AND document_id = $2 AND deleted_at IS NULL`,
+      [patientId, documentId],
+    );
+    globalCache.invalidatePrefix('document:');
+    globalCache.invalidatePrefix('documents:');
   }
 
   async updateContentTextHash(documentId, textHash) {

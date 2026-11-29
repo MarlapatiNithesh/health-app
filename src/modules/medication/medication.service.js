@@ -12,6 +12,13 @@ import {
   weekdayName,
 } from '../../util/time.js';
 
+// the last moment of a calendar date in the member's own time zone
+function endOfLocalDay(date, timeZone) {
+  const guess = new Date(`${date}T23:59:59Z`);
+  const local = new Date(guess.toLocaleString('en-US', { timeZone }));
+  return new Date(guess.getTime() + (guess.getTime() - local.getTime()));
+}
+
 const notFound = (what) => new ApplicationError(`${what} not found`, 404, 'not_found');
 
 /** Medicines: today's doses, taking and snoozing, supply and refills, adherence and history. */
@@ -24,8 +31,11 @@ export class MedicationService {
     clinicalService,
     settingsService,
     notificationRepo = null,
+    packLookup = null,
     now = () => new Date(),
   }) {
+    this.packLookup = packLookup;
+    this.packTried = new Map(); // medicine id -> when the AI was last asked, so a failure is not retried on every load
     this.settings = settingsService;
     this.medicationRepo = medicationRepo;
     this.memberRepo = memberRepo;
@@ -159,7 +169,12 @@ export class MedicationService {
   #refillAlerts(medications, requested, nextAppointment, timeZone, now) {
     return medications
       .map((med) => ({ med, supply: supplyInfo(med.details) }))
-      .filter(({ supply }) => supply.daysLeft != null && supply.daysLeft <= REFILL_ALERT_DAYS)
+      .filter(({ med, supply }) => {
+        if (med.details?.noCount || supply.daysLeft == null || supply.daysLeft > REFILL_ALERT_DAYS) return false;
+        // a short course that ends before the tablets run out never needs a refill
+        const courseDaysLeft = med.endAt ? Math.ceil((new Date(med.endAt) - now) / 86_400_000) : null;
+        return !(courseDaysLeft != null && supply.daysLeft >= courseDaysLeft);
+      })
       .sort((a, b) => a.supply.daysLeft - b.supply.daysLeft)
       .map(({ med, supply }) => {
         const isRequested = requested.has(med.id);
@@ -202,6 +217,8 @@ export class MedicationService {
       this.medicationRepo.listDoses(memberId, today),
       this.getRefillAlerts(memberId, timeZone),
     ]);
+    // the tablets just went down: if they are now low, the caregiver is told straight away (in the background)
+    if (transitioned && alerts.length > 0) Promise.resolve(this.onLowStock?.(memberId)).catch(() => {});
     return {
       dose: doseDto(current, { timeZone, now }),
       transitioned,
@@ -256,12 +273,33 @@ export class MedicationService {
       this.medicationRepo.listMedications(memberId, now),
       this.medicationRepo.listOpenRefillMedicationIds(memberId),
     ]);
-    const mapped = medications.map((med) => medicationDto(med, { refillRequested: requested.has(med.id) }));
+    // medicines that were saved without a tablet count get the usual pack size from the AI, once
+    const missing = medications.filter((m) => !m.details?.noCount && !m.details?.supply?.remaining && m.details?.supply?.remaining !== 0
+      && !(this.packTried.get(m.id) > Date.now() - 600_000)).slice(0, 6);
+    if (this.packLookup && missing.length) {
+      await Promise.all(missing.map(async (m) => {
+        this.packTried.set(m.id, Date.now());
+        try {
+          const supply = await this.#estimatedSupply(m.name, m.dose);
+          if (supply) m.details = (await this.medicationRepo.mergeMedicationDetails(memberId, m.id, { supply }))?.details ?? { ...m.details, supply };
+        } catch { /* the count stays unknown; it is tried again later */ }
+      }));
+    }
+    const mapped = medications.map((med) => medicationDto(med, { refillRequested: requested.has(med.id), now }));
     return { items: mapped, medications: mapped };
   }
 
-  async createMedication(memberId, input) {
-    const { schedule, supply, purpose, startedAt, ...base } = input;
+  // A medicine saved with no tablet count: ask the AI for the usual pack size so the person never has to type it
+  async #estimatedSupply(name, dose, form = 'tablet') {
+    if (!this.packLookup) return undefined;
+    const found = await this.packLookup(name, dose ?? '', form);
+    return found?.count ? { remaining: found.count, perDose: 1, unit: form, estimated: true } : undefined;
+  }
+
+  async createMedication(memberId, input, { skipSupplyLookup = false } = {}) {
+    const { schedule, purpose, startedAt, endsOn, ...base } = input;
+    let { supply } = input;
+    if (supply === undefined && !skipSupplyLookup) supply = await this.#estimatedSupply(input.name, input.dose);
     const details = Object.fromEntries(
       Object.entries({ schedule, supply, purpose }).filter(([, value]) => value !== undefined),
     );
@@ -270,7 +308,19 @@ export class MedicationService {
       startedAt: startedAt?.toISOString(),
       details,
     });
+    if (endsOn) await this.medicationRepo.setMedicationEnd(memberId, record.id, endOfLocalDay(endsOn, (await this.#context(memberId)).timeZone));
     return { medication: medicationDto({ ...record, startAt: record.startAt, details }) };
+  }
+
+  /** "I do not take this (any more)": the medicine leaves every list, its coming doses are removed, the history stays. */
+  async stopMedication(memberId, medicationId) {
+    const { timeZone } = await this.#context(memberId);
+    const existing = await this.medicationRepo.getMedication(memberId, medicationId);
+    if (!existing) throw notFound('Medication');
+    await this.medicationRepo.setMedicationEnd(memberId, medicationId, this.now(), { stopped: true });
+    await this.medicationRepo.removeOpenDoses(memberId, medicationId, localDate(timeZone, this.now()));
+    await this.medicationRepo.clearRefillRequest(memberId, medicationId);
+    return { stopped: true, id: medicationId };
   }
 
   async updateMedication(memberId, medicationId, patch) {
@@ -282,6 +332,7 @@ export class MedicationService {
     if (patch.schedule) next.schedule = patch.schedule;
     if (patch.supply) next.supply = { ...(existing.details?.supply ?? {}), ...patch.supply };
     if (patch.purpose) next.purpose = patch.purpose;
+    if (patch.endsOn) await this.medicationRepo.setMedicationEnd(memberId, medicationId, endOfLocalDay(patch.endsOn, timeZone));
 
     const updated = await this.medicationRepo.mergeMedicationDetails(memberId, medicationId, next);
     const today = localDate(timeZone, this.now());

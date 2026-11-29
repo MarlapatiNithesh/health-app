@@ -69,6 +69,7 @@ import { AnalyticsService } from '../modules/analytics/analytics.service.js';
 import { DeviceRepository } from '../modules/device/device.repository.js';
 import { DeviceService } from '../modules/device/device.service.js';
 import { MedicineScanService } from '../modules/medicine-scan/medicine-scan.service.js';
+import { MedicineVisionClient } from '../integrations/ai/medicine-vision.client.js';
 import { WellnessRepository } from '../modules/wellness/wellness.repository.js';
 import { WellnessService } from '../modules/wellness/wellness.service.js';
 import { NotificationRepository } from '../modules/notification/notification.repository.js';
@@ -155,12 +156,18 @@ export function buildContainer(config) {
   });
 
   const appointmentService = new AppointmentService({ appointmentRepo, caregiverRepo, memberRepo, notificationRepo, now: config.now });
+  const medicineVision = config.medicineVision ?? new MedicineVisionClient();
+  const medicineScanService = new MedicineScanService({
+    medicationRepo, recordsRepo, recognizeText: config.recognizeText ?? recognizeImageText,
+    vision: medicineVision, now: config.now,
+  });
   const medicationService = new MedicationService({
     medicationRepo, memberRepo, caregiverRepo, appointmentService, clinicalService: medibot.resolve('clinicalService'),
     settingsService, notificationRepo, now: config.now,
+    packLookup: (name, dose, form) => medicineVision.packSize({ name, dose, form }).then((r) => (r.known && r.packSize ? { count: Math.round(r.packSize) } : null)).catch(() => null),
   });
   const caregiverService = new CaregiverService({ caregiverRepo });
-  const recordsService = new RecordsService({ recordsRepo, medicationRepo, memberRepo, caregiverRepo, timeseriesRepo: vitalsRepo, now: config.now });
+  const recordsService = new RecordsService({ recordsRepo, medicationRepo, memberRepo, caregiverRepo, timeseriesRepo: vitalsRepo, medicationService, now: config.now });
   const shareService = new ShareService({
     shareRepo, caregiverRepo, recordsService, memberRepo, emailService, appUrl: config.appUrl, isProduction: config.isProduction, now: config.now,
   });
@@ -177,8 +184,28 @@ export function buildContainer(config) {
   dashboardService.nutritionService = nutritionService;
   const baselineService = new BaselineService({ nutritionRepo, alarmRepo, deviceRepo, caregiverRepo, vitalsRepo, memberRepo, now: config.now });
   const alarmService = new AlarmService({ alarmRepo, caregiverRepo, medicationRepo, vitalsRepo, nutritionRepo, settingsService, now: config.now });
-  const guardianService = new GuardianService({ alarmRepo, caregiverRepo, medicationRepo, taskRepo, vitalsRepo, nutritionRepo, settingsService, now: config.now });
+  const guardianService = new GuardianService({ alarmRepo, caregiverRepo, medicationRepo, taskRepo, vitalsRepo, nutritionRepo, settingsService, now: config.now,
+    notifier: {
+      // Email the new caregiver; say whether they already have a FitSure account
+      inviteGuardian: async (memberId, guardian) => {
+        if (!guardian.email) return { sent: false, hasAccount: false };
+        const [{ rows }, patientName] = await Promise.all([
+          pool.query('SELECT 1 FROM members WHERE lower(email) = lower($1) LIMIT 1', [guardian.email]),
+          memberRepo.getMemberName(memberId),
+        ]);
+        const hasAccount = rows.length > 0;
+        const result = await emailService.sendEmergencyAlert(guardian.email, {
+          recipientName: guardian.name, patientName: patientName ?? 'A FitSure member', symptom: 'You were added as a caregiver',
+          mapsUrl: null, occurredAt: 'Just now', medicalSummary: '',
+          vitalsSummary: `${patientName ?? 'A FitSure member'} added you as a caregiver. You will get an email when a medicine is running low or a dose is missed.${hasAccount ? ' Open FitSure with your own account to see this.' : ''}`,
+        });
+        return { sent: Boolean(result?.delivered), hasAccount };
+      },
+    },
+  });
   const guardianAlerts = new GuardianAlertService({ caregiverRepo, memberRepo, guardianService, emailService, now: config.now });
+  medicationService.onLowStock = (memberId) => guardianAlerts.checkMember(memberId);
+  guardianService.notifier.afterEnrol = (memberId) => guardianAlerts.checkMember(memberId);
   const doseEscalation = new DoseEscalationService({ medicationRepo, caregiverRepo, notificationRepo, emailService, now: config.now });
   const notificationService = config.notificationService ?? new NotificationService({
     notificationRepo, fcmClient: config.fcmClient ?? null, apnsClient: config.apnsClient ?? null, queue: config.notificationQueue ?? null,
@@ -186,7 +213,7 @@ export function buildContainer(config) {
   healthService.notificationDispatchService = notificationService;
 
   // ── controllers ─────────────────────────────────────────────────
-  const recordsController = new RecordsController({ recordsService, shareService, documentService: medibot.resolve('documentService') });
+  const recordsController = new RecordsController({ recordsService, shareService, documentService: medibot.resolve('documentService'), signingSecret: config.jwtSecret, emailService });
   const controllers = {
     auth: new AuthController(authService),
     member: new MemberController(memberService),
@@ -204,12 +231,13 @@ export function buildContainer(config) {
     alarm: new AlarmController(alarmService),
     guardian: new GuardianController(guardianService),
     profile: new ProfileController({
+      memberRepo,
       identity: new IdentityService({ identityRepo, recordsRepo, medicationRepo, caregiverRepo, deviceRepo, settingsService, now: config.now }),
       analytics: new AnalyticsService({ analyticsRepo: new AnalyticsRepository(pool), settingsService, now: config.now }),
       settings: new SettingsService({ identityRepo, deviceRepo, vitalsRepo, recordsRepo, medicationRepo, memberRepo, now: config.now }),
       devices: new DeviceService({ deviceRepo, vitalsRepo, settingsService, now: config.now }),
       wearableService,
-      medicineScan: new MedicineScanService({ medicationRepo, recordsRepo, recognizeText: config.recognizeText ?? recognizeImageText, now: config.now }),
+      medicineScan: medicineScanService,
     }),
     notification: config.notificationController ?? new NotificationController({ notificationRepo, notificationDispatchService: notificationService }),
     // MediBot controllers come from the small container above

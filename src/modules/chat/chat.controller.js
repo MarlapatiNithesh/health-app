@@ -60,6 +60,17 @@ export class ChatController {
     res.json(response);
   });
 
+  chatAttachment = asyncHandler(async (req, res) => {
+    if (!req.file?.buffer?.length) throw new ApplicationError('Attach a file in the "file" field', 400, 'invalid_upload');
+    const { encounterId, message } = req.body ?? {};
+    res.json(await this.chatService.handleAttachment({
+      patientId: req.memberId,
+      encounterId: encounterId || null,
+      message: typeof message === 'string' ? message.slice(0, 2000) : '',
+      file: req.file,
+    }));
+  });
+
   ragQuery = asyncHandler(async (req, res) => {
     const { query } = req.body;
     if (!query) throw new ApplicationError('Query is required', 400, 'validation_error');

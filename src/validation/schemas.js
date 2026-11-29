@@ -114,12 +114,14 @@ export const medicationCreateBody = z.object({
   schedule,
   supply: supply.optional(),
   purpose: optionalText(120),
+  endsOn: dateOnly.optional(),
 });
 
 export const medicationUpdateBody = z.object({
   schedule: schedule.optional(),
   supply: supply.partial().optional(),
   purpose: optionalText(120),
+  endsOn: dateOnly.optional(),
 }).refine((value) => Object.keys(value).length > 0, 'Provide at least one field to update');
 
 export const historyDaysQuery = z.object({
@@ -129,6 +131,12 @@ export const historyDaysQuery = z.object({
 export const vitalsHistoryQuery = z.object({
   metric: z.enum(['blood_pressure', 'blood_glucose', 'weight', 'heart_rate', 'spo2']),
   days: z.coerce.number().int().min(1).max(90).default(30),
+});
+
+export const vitalsSeriesQuery = z.object({
+  metric: z.enum(['steps', 'calories', 'distance', 'sleep', 'hydration', 'heart_rate', 'blood_glucose', 'spo2']),
+  range: z.enum(['D', 'W', 'M', '3M', 'Y']).default('W'),
+  date: dateOnly.optional(),
 });
 
 export const adherenceQuery = z.object({

@@ -29,6 +29,7 @@ export class MemberMapper {
 
     return {
       id: member.id,
+      avatarUrl: member.avatarUrl ?? member.profile?.avatarUrl ?? member.avatar_url ?? null,
       email: member.email ?? null,
       emailVerified: member.emailVerified ?? false,
       status: member.status || 'active',
@@ -63,6 +64,7 @@ export class MemberMapper {
     if (!updated) return null;
     return {
       fullName: updated.fullName ?? null,
+      avatarUrl: updated.avatarUrl ?? undefined,
       dob: updated.dob ?? null,
       gender: updated.gender ?? null,
       bloodGroup: updated.bloodGroup ?? null,

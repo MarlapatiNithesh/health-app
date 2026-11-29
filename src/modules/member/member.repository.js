@@ -8,7 +8,7 @@ const MEMBER_SELECT = `
   status,
   full_name              AS "fullName",
   avatar_url             AS "avatarUrl",
-  dob,
+  dob::text              AS dob,
   gender,
   blood_group            AS "bloodGroup",
   height_cm              AS "heightCm",
@@ -141,7 +141,7 @@ export class MemberRepository {
                 blood_group = COALESCE($9, blood_group),
                 updated_at = now()
           WHERE id = $1
-          RETURNING full_name AS "fullName", avatar_url AS "avatarUrl", dob, gender, blood_group AS "bloodGroup",
+          RETURNING full_name AS "fullName", avatar_url AS "avatarUrl", dob::text AS dob, gender, blood_group AS "bloodGroup",
                     height_cm AS "heightCm", weight_kg AS "weightKg", timezone,
                     wellness_score AS "wellnessScore"`,
         [

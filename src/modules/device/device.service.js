@@ -29,6 +29,21 @@ export class DeviceService {
     };
   }
 
+  /** The member connected a watch over Bluetooth: remember which one, so it shows in Device Sync. */
+  async saveWatch(memberId, { name, bleId, batteryPct, heartRate }) {
+    const watch = await this.repo.saveWatch(memberId, {
+      name: String(name || 'Smartwatch').slice(0, 100),
+      bleId: String(bleId || '').slice(0, 120),
+      batteryPct: Number.isFinite(Number(batteryPct)) && batteryPct != null ? Math.max(0, Math.min(100, Math.round(Number(batteryPct)))) : null,
+      metrics: heartRate === false ? [] : ['heart_rate'],
+    });
+    return { device: { id: watch.id, provider: watch.provider, model: watch.model, status: watch.status, batteryPct: watch.batteryPct, metrics: watch.metrics, lastSyncAt: watch.lastSyncAt, kind: 'wearable' } };
+  }
+
+  async forgetWatch(memberId) {
+    return { removed: await this.repo.forgetWatch(memberId) };
+  }
+
   /** Compares a fingerstick meter value with the sensor's latest reading and stores the difference. */
   async calibrate(memberId, id, { meterValue, unit }) {
     const device = await this.repo.get(memberId, id);

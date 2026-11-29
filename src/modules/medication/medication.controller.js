@@ -68,6 +68,11 @@ export class MedicationController {
     res.json({ status: 'ok', ...(await this.care.updateMedication(req.memberId, id, body)) });
   };
 
+  stopMedication = async (req, res) => {
+    const { id } = parse(idParam, req.params);
+    res.json({ status: 'ok', ...(await this.care.stopMedication(req.memberId, id)) });
+  };
+
   requestRefill = async (req, res) => {
     const { id } = parse(idParam, req.params);
     res.json({ status: 'ok', ...(await this.care.requestRefill(req.memberId, id)) });

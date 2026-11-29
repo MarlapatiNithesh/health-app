@@ -6,6 +6,7 @@ import { logger } from '../../logger.js';
 import { DocumentMapper } from './document.mapper.js';
 import { globalS3Storage } from '../../integrations/storage/s3.storage.js';
 import { globalGeminiClient } from '../../integrations/ai/gemini.client.js';
+import { globalDocumentReader } from '../../integrations/ai/document-reader.client.js';
 import { ApplicationError } from '../../errors/application-error.js';
 
 const MED_REGEX = /\b([A-Z][a-z]{3,20})\s+(\d+\s*(?:mg|ml|mcg|g))\s*(daily|twice daily|od|bd|tid)?\b/gi;
@@ -18,6 +19,7 @@ export class DocumentService {
     clinicalRepo,
     s3Storage = globalS3Storage,
     geminiClient = globalGeminiClient,
+    reader = globalDocumentReader,
     uploadDir = './uploads/documents',
     confidenceAutoCommit = 0.85,
     confidenceUserConfirm = 0.60,
@@ -28,6 +30,7 @@ export class DocumentService {
     this.clinicalRepo = clinicalRepo;
     this.s3Storage = s3Storage;
     this.geminiClient = geminiClient;
+    this.reader = reader;
     this.uploadDir = uploadDir;
     this.confidenceAutoCommit = confidenceAutoCommit;
     this.confidenceUserConfirm = confidenceUserConfirm;
@@ -45,12 +48,14 @@ export class DocumentService {
     const visualHash = this.#computeVisualHash(file.buffer);
 
     const docType = file.docType || this.#inferDocType(file.originalname);
+    const autoType = !file.docType; // nothing was chosen: the type is decided from what is read in the file
 
     if (this.documentRepo?.findDocumentByHash) {
       const existing = await this.documentRepo.findDocumentByHash(patientId, sha256);
       if (existing) {
         try {
-          await this.#runExtractionPipeline(patientId, existing.id, file.buffer, file.mimetype || 'application/pdf', visualHash, docType);
+          // the same file again: keep what is saved (and what the person chose) unless it was never read properly
+          if (!(await this.documentRepo.hasReading?.(patientId, existing.id))) await this.#runExtractionPipeline(patientId, existing.id, file.buffer, file.mimetype || 'application/pdf', visualHash, docType, autoType);
         } catch (err) {
           logger.error('Document extraction re-run error', { documentId: existing.id, error: err.message });
         }
@@ -89,7 +94,7 @@ export class DocumentService {
     });
 
     try {
-      await this.#runExtractionPipeline(patientId, document.id, file.buffer, file.mimetype || 'application/pdf', visualHash, docType);
+      await this.#runExtractionPipeline(patientId, document.id, file.buffer, file.mimetype || 'application/pdf', visualHash, docType, autoType);
     } catch (err) {
       logger.error('Document extraction pipeline error', { documentId: document.id, error: err.message });
       if (typeof this.documentRepo?.updateExtractionStatus === 'function') {
@@ -233,7 +238,7 @@ export class DocumentService {
     return chunks;
   }
 
-  async #runExtractionPipeline(patientId, documentId, buffer, mimeType, visualHash, docType = 'lab_report') {
+  async #runExtractionPipeline(patientId, documentId, buffer, mimeType, visualHash, docTypeGiven = 'lab_report', autoType = false) {
     if (typeof this.documentRepo?.updateExtractionStatus === 'function') {
       await this.documentRepo.updateExtractionStatus(documentId, 'processing');
     }
@@ -241,8 +246,22 @@ export class DocumentService {
     let extractedText = '';
     const isMultimodal = mimeType?.startsWith('image/') || mimeType === 'application/pdf' || mimeType?.includes('pdf');
     let ocrEngine = isMultimodal ? 'gemini_vision' : 'raw_text';
+
+    // One careful read of the whole paper (handwriting included): what it is, the tests advised, each medicine with its own dose
+    let reading = null;
+    if (isMultimodal && this.reader?.configured) {
+      try {
+        reading = await this.reader.read({ buffer, mimeType: mimeType?.includes('pdf') ? 'application/pdf' : mimeType });
+      } catch (readErr) {
+        logger.warn('Document reader failed, falling back to plain text reading', { documentId, error: readErr.message });
+      }
+    }
+
     try {
-      if (isMultimodal) {
+      if (reading) {
+        extractedText = this.#readingToText(reading);
+        ocrEngine = 'gemini_document_reader';
+      } else if (isMultimodal) {
         extractedText = await this.geminiClient.transcribeImage(
           buffer,
           mimeType?.includes('pdf') ? 'application/pdf' : mimeType
@@ -290,7 +309,7 @@ export class DocumentService {
     const normalizedText = extractedText.toLowerCase().replace(/[^a-z0-9]/g, ' ').replace(/\s+/g, ' ').trim();
     const textHash = createHash('sha256').update(normalizedText).digest('hex');
 
-    const entities = await this.#extractEntities(extractedText);
+    const entities = reading ? this.#entitiesFromReading(reading) : await this.#extractEntities(extractedText);
     const contentFingerprint = this.#computeContentFingerprint(entities, normalizedText);
 
     let parentDocument = null;
@@ -382,6 +401,19 @@ export class DocumentService {
       });
     }
 
+    // When the person did not say what it is, the content decides: results mean a lab report, medicines a prescription.
+    const count = (name) => entities.filter((e) => e.fieldName === name).length;
+    let docType = docTypeGiven;
+    if (autoType && reading) {
+      docType = reading.documentType;
+    } else if (autoType) {
+      // plain-text fallback: results with values mean a lab report; a list of tests with no values is only advice
+      if (count('lab_value') >= 1 && count('lab_test') >= 1) docType = 'lab_report';
+      else if (count('medication_name') > 0 || count('lab_test') > 0) docType = 'prescription';
+      else if (/discharge/i.test(extractedText)) docType = 'discharge_summary';
+      else if (count('diagnosis') + count('clinical_finding') > 0) docType = 'doctor_note';
+    }
+
     const fields = entities.map((e, idx) => ({
       fieldName: e.fieldName,
       rawValue: e.rawValue,
@@ -396,7 +428,8 @@ export class DocumentService {
       await this.documentRepo.saveExtractedFields(documentId, patientId, fields, provenance?.id);
     }
 
-    const autoCommitFields = fields.filter((f) => f.confidence >= this.confidenceAutoCommit);
+    // Medicines from a paper are never switched on by themselves: the person says which ones they take
+    const autoCommitFields = fields.filter((f) => f.confidence >= this.confidenceAutoCommit && f.fieldName !== 'medication_name');
     // Show the report under the date printed on it, with a readable title, not the upload day and file name.
     const printedDate = parseReportDate(fields.find((f) => f.fieldName === 'date')?.rawValue, new Date());
     const provider = fields.find((f) => f.fieldName === 'hospital_name')?.rawValue ?? null;
@@ -404,7 +437,9 @@ export class DocumentService {
     if (typeof this.documentRepo?.setDocumentMeta === 'function') {
       await this.documentRepo.setDocumentMeta(documentId, {
         title: reportTitle({ docType, provider, doctor }),
+        docType: autoType ? docType : null,
         documentDate: printedDate ? printedDate.toISOString().slice(0, 10) : null,
+        ...(reading ? { reading: { ...reading, documentType: docType }, summary: this.#readingSummary(reading, docType) } : {}),
       }).catch((err) => logger.warn('Document title skipped', { error: err.message }));
     }
     for (const f of autoCommitFields) {
@@ -434,9 +469,9 @@ export class DocumentService {
       })
     );
 
-    const finalStatus = autoCommitFields.length === fields.length && fields.length > 0
+    const finalStatus = reading
       ? 'done'
-      : 'review_needed';
+      : (autoCommitFields.length === fields.filter((f) => f.fieldName !== 'medication_name').length && fields.length > 0 ? 'done' : 'review_needed');
 
     if (typeof this.documentRepo?.updateExtractionStatus === 'function') {
       await this.documentRepo.updateExtractionStatus(documentId, finalStatus, {
@@ -457,6 +492,65 @@ export class DocumentService {
         logger.warn('Health event recording skipped', { error: err.message });
       });
     }
+  }
+
+  // The reading as plain text: it is what gets searched and compared for duplicates
+  #readingToText(r) {
+    const lines = [`${r.documentType}`, r.clinic, r.doctorName && `Dr ${r.doctorName}`, r.patientName && `Patient ${r.patientName} ${r.patientAge ?? ''} ${r.patientSex ?? ''}`, r.documentDate && `Date ${r.documentDate}`];
+    lines.push(...r.complaints, ...r.history, ...r.diagnoses.map((d) => `Diagnosis ${d}`));
+    lines.push(...r.testsAdvised.map((t) => `Test advised ${t}`));
+    lines.push(...r.labResults.map((l) => `${l.name} ${l.value ?? ''} ${l.unit ?? ''} ${l.referenceRange ?? ''}`));
+    lines.push(...r.medicines.map((m) => `Medicine ${m.name} ${m.strength ?? ''} ${m.form} ${m.dosePattern ?? ''} ${m.durationDays ? `${m.durationDays} days` : ''} ${m.instructions ?? ''}`));
+    lines.push(...r.advice, r.plan, r.followUp);
+    return lines.filter(Boolean).map((l) => String(l).replace(/\s+/g, ' ').trim()).join('\n');
+  }
+
+  // Facts that become records of their own: who/where/when, diagnoses and printed lab values.
+  // Medicines, advised tests and complaints stay in the reading and are not turned into records.
+  #entitiesFromReading(r) {
+    const out = [];
+    const add = (fieldName, value, section, confidence = 0.95) => {
+      if (value == null || String(value).trim() === '') return;
+      out.push({ fieldName, rawValue: String(value).trim(), normalizedValue: String(value).trim(), confidence, pageNumber: 1, section });
+    };
+    add('hospital_name', r.clinic, 'header');
+    add('doctor_name', r.doctorName, 'header');
+    add('date', r.documentDate, 'header');
+    for (const d of r.diagnoses) add('diagnosis', d, 'assessment', 0.9);
+    if (r.documentType === 'lab_report') {
+      for (const l of r.labResults) {
+        if (!l.value) continue; // a test with no printed value is not a result
+        add('lab_test', l.name, 'laboratory');
+        add('lab_value', l.value, 'laboratory');
+        add('lab_unit', l.unit, 'laboratory');
+        add('lab_reference', l.referenceRange, 'laboratory');
+      }
+    }
+    return out;
+  }
+
+  #readingSummary(r, docType) {
+    const parts = [];
+    if (docType === 'prescription') {
+      if (r.medicines.length) parts.push(`${r.medicines.length} ${r.medicines.length === 1 ? 'medicine' : 'medicines'}: ${r.medicines.map((m) => m.name).join(', ')}.`);
+      if (r.testsAdvised.length) parts.push(`Tests advised: ${r.testsAdvised.join(', ')}.`);
+    } else if (docType === 'lab_report') {
+      const n = r.labResults.filter((l) => l.value).length;
+      if (n) parts.push(`${n} lab results: ${r.labResults.filter((l) => l.value).map((l) => l.name).slice(0, 8).join(', ')}.`);
+    }
+    if (r.diagnoses.length) parts.push(`Diagnosis: ${r.diagnoses.join(', ')}.`);
+    if (!parts.length && r.complaints.length) parts.push(`${r.complaints.join('; ')}.`);
+    return parts.join(' ') || null;
+  }
+
+  /** Read a saved document again (for example one that an earlier version filed wrongly): old results are cleared, then it is read afresh. */
+  async reprocess(patientId, documentId) {
+    const document = await this.documentRepo.findDocumentById(patientId, documentId);
+    if (!document) throw new ApplicationError('Document not found', 404, 'not_found');
+    const { buffer, mimeType } = await this.getOriginalFile(patientId, documentId);
+    await this.documentRepo.clearDerivedData(patientId, documentId);
+    await this.#runExtractionPipeline(patientId, documentId, buffer, mimeType || 'application/pdf', document.visualHash, document.docType, true);
+    return this.documentRepo.findDocumentById(patientId, documentId);
   }
 
   async #extractEntities(text) {

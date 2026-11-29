@@ -1,11 +1,18 @@
+import { todayCache } from './today-cache.js';
+
 export class DashboardController {
   constructor(homeService) {
     this.svc = homeService;
   }
 
   getToday = async (req, res) => {
-    const data = await this.svc.getToday(req.memberId);
-    res.json({ status: 'ok', ...data });
+    // Home is asked for often (every screen change, every refresh). The same answer is reused for a few seconds,
+    // and dropped the moment this member saves anything, so it is never out of date after a change.
+    const hit = todayCache.get(req.memberId);
+    if (hit) return res.json(hit);
+    const body = { status: 'ok', ...(await this.svc.getToday(req.memberId)) };
+    todayCache.set(req.memberId, body);
+    res.json(body);
   };
 
   markTask = async (req, res) => {

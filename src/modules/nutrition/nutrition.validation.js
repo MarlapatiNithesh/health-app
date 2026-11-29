@@ -1,9 +1,11 @@
 import { z } from 'zod';
 import { dateOnly } from '../../validation/schemas.js';
+import { MEAL_PHOTO_URL_PREFIX } from './meal-photo.store.js';
 
 const isoInstant = z.string().datetime({ offset: true }).transform((value) => new Date(value));
 const grams = z.number().min(0).max(1000);
 const text = (max) => z.string().trim().min(1).max(max);
+const photoLink = z.string().trim().max(300).refine((v) => v.startsWith(MEAL_PHOTO_URL_PREFIX) && !v.includes('..'), 'Use the photo link returned by the meal scan');
 
 export const mealItem = z.object({
   name: text(120),
@@ -31,7 +33,7 @@ export const mealCreateBody = z.object({
   title: text(200).optional(),
   name: text(200).optional(),
   dishName: text(200).optional(),
-  photoUrl: z.string().trim().max(1000).optional(),
+  photoUrl: photoLink.optional(),
   mealType: mealFields.mealType.optional(),
   source: z.enum(['manual', 'label_scan', 'barcode', 'food_photo', 'photo', 'camera']).default('manual'),
   loggedAt: isoInstant.optional(),
@@ -53,7 +55,7 @@ export const mealUpdateBody = z.object({
   glycemicIndex: mealFields.glycemicIndex,
   items: z.array(mealItem).max(30),
   notes: mealFields.notes,
-  photoUrl: z.string().trim().max(1000).optional(),
+  photoUrl: photoLink.optional(),
 }).partial().strict().refine((body) => Object.keys(body).length > 0, 'Send at least one field to change');
 
 export const dayQuery = z.object({ date: dateOnly.optional() });

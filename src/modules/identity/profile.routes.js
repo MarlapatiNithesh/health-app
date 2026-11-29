@@ -32,8 +32,11 @@ export function createProfileRouter(controller, { jwtSecret, memberRepo, consent
   router.put('/app-settings', auth, asyncHandler(controller.updateSettings));
   router.get('/export/fhir', ...clinical, exportLimit, asyncHandler(controller.exportFhir));
 
+  router.post('/avatar', auth, photoUpload.single('image'), asyncHandler(controller.uploadAvatar));
   router.get('/devices', auth, asyncHandler(controller.listDevices));
   router.post('/devices', auth, asyncHandler(controller.addDevice));
+  router.put('/devices/watch', auth, asyncHandler(controller.saveWatch));
+  router.delete('/devices/watch', auth, asyncHandler(controller.forgetWatch));
   router.post('/devices/:id/calibrate', auth, asyncHandler(controller.calibrate));
 
   router.post('/medicine-scan', ...clinical, scanLimit, photoUpload.single('image'), asyncHandler(controller.scanMedicine));

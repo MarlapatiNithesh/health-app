@@ -40,6 +40,14 @@ export const PROVIDER_CAPABILITIES = {
     via: 'health_connect',
     tier: 3,
   },
+  ble_watch: {
+    name: 'Bluetooth watch',
+    type: 'phone_sdk',
+    connectionType: 'ble',
+    via: 'ble_watch',
+    tier: 1,
+    instructions: 'Connect the watch over Bluetooth from Device Sync.',
+  },
   phone_pedometer: {
     name: 'Phone Motion Sensor',
     type: 'phone_sdk',

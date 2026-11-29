@@ -8,6 +8,18 @@ export class IdentityRepository {
     this.pool = pool;
   }
 
+  // Doctors named on the prescriptions the member uploaded (newest first, once each)
+  async listPaperDoctors(memberId) {
+    const { rows } = await this.pool.query(
+      `SELECT DISTINCT ON (lower(name)) name, clinic FROM (
+         SELECT btrim(regexp_replace(meta->'reading'->>'doctorName', '^dr\.?\s+', '', 'i')) AS name, meta->'reading'->>'clinic' AS clinic, uploaded_at
+           FROM health_documents WHERE patient_id = $1 AND deleted_at IS NULL AND meta->'reading'->>'doctorName' IS NOT NULL
+       ) d WHERE name <> '' ORDER BY lower(name), uploaded_at DESC LIMIT 10`,
+      [memberId],
+    );
+    return rows;
+  }
+
   async getIdentity(memberId, client = this.pool) {
     const { rows } = await client.query(
       `SELECT identity FROM members WHERE id = $1`,

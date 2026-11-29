@@ -1,5 +1,10 @@
+import crypto from 'node:crypto';
+import { z } from 'zod';
+import { ApplicationError } from '../../errors/application-error.js';
+import { renderRecordsSummaryPdf } from '../../integrations/pdf/pdf-report.js';
 import {
   askBody,
+  dateOnly,
   idParam,
   includeBody,
   includeQuery,
@@ -9,11 +14,96 @@ import {
   timelineQuery,
 } from '../../validation/schemas.js';
 
+const rangeQuery = z.object({ from: dateOnly, to: dateOnly });
+const confirmBody = z.object({
+  items: z.array(z.object({
+    index: z.number().int().min(0).max(60),
+    take: z.boolean(),
+    name: z.string().trim().min(1).max(120).optional(),
+    timesPerDay: z.number().int().min(0).max(4).optional(),
+    stillTaking: z.boolean().optional(),
+  })).min(1).max(60),
+});
+const doctorBody = z.object({ from: dateOnly, to: dateOnly, name: z.string().trim().min(1).max(120), email: z.string().trim().email().max(254) });
+const dayQuery = z.object({ date: dateOnly });
+
 export class RecordsController {
-  constructor({ recordsService, shareService, documentService }) {
+  constructor({ recordsService, shareService, documentService, signingSecret = '', emailService = null }) {
+    this.signingSecret = signingSecret;
+        this.email = emailService;
     this.records = recordsService;
     this.shares = shareService;
     this.documents = documentService;
+  }
+
+  getCalendar = async (req, res) => {
+    res.json({ status: 'ok', ...(await this.records.getCalendar(req.memberId, parse(rangeQuery, req.query))) });
+  };
+
+  getDay = async (req, res) => {
+    res.json({ status: 'ok', ...(await this.records.getDay(req.memberId, parse(dayQuery, req.query).date)) });
+  };
+
+  getRangeSummary = async (req, res) => {
+    res.json({ status: 'ok', summary: await this.records.getRangeSummary(req.memberId, parse(rangeQuery, req.query)) });
+  };
+
+  // The member's own download of the summary PDF
+  getRangeSummaryPdf = async (req, res) => {
+    const summary = await this.records.getRangeSummary(req.memberId, parse(rangeQuery, req.query));
+    this.#sendPdf(res, await renderRecordsSummaryPdf({ summary }), `fitsure-records-${summary.from}-to-${summary.to}.pdf`);
+  };
+
+  // A link that opens the summary PDF for 24 hours, to send to a doctor. It is signed, so it cannot be guessed or changed.
+  async #summaryLink(req, from, to) {
+    await this.records.getRangeSummary(req.memberId, { from, to });
+    const expires = Date.now() + 24 * 3_600_000;
+    const payload = Buffer.from(JSON.stringify({ m: req.memberId, f: from, t: to, e: expires })).toString('base64url');
+    const sig = crypto.createHmac('sha256', this.signingSecret).update(payload).digest('base64url');
+    return { url: `${req.protocol}://${req.get('host')}/v1/shared/summary/${payload}.${sig}`, expiresAt: new Date(expires).toISOString() };
+  }
+
+  createSummaryLink = async (req, res) => {
+    const { from, to } = parse(rangeQuery, req.body ?? {});
+    res.status(201).json({ status: 'ok', ...(await this.#summaryLink(req, from, to)) });
+  };
+
+  // Email the summary link to a doctor: the name and email are typed by the member. The answer says whether it was really sent.
+  sendSummaryToDoctor = async (req, res) => {
+    const { from, to, name, email } = parse(doctorBody, req.body ?? {});
+    const { url, expiresAt } = await this.#summaryLink(req, from, to);
+    let delivery = 'not_configured';
+    if (this.email?.sendRecordsSummary) {
+      try {
+        const patient = (await this.records.getRangeSummary(req.memberId, { from, to })).patientName;
+        const result = await this.email.sendRecordsSummary(email.toLowerCase(), { recipientName: name, patientName: patient ?? 'a FitSure member', url, period: `${from} to ${to}` });
+        delivery = result?.delivered ? 'sent' : 'failed';
+      } catch { delivery = 'failed'; }
+    }
+    res.status(201).json({ status: 'ok', delivery, url, expiresAt, to: { name, email: email.toLowerCase() } });
+  };
+
+  getReading = async (req, res) => {
+    const { id } = parse(idParam, req.params);
+    res.json({ status: 'ok', ...(await this.records.getReading(req.memberId, id)) });
+  };
+
+  // Read a saved paper again, clearing what an earlier reading produced
+  reread = async (req, res) => {
+    const { id } = parse(idParam, req.params);
+    await this.documents.reprocess(req.memberId, id);
+    res.json({ status: 'ok', ...(await this.records.getReading(req.memberId, id)) });
+  };
+
+  confirmMedicines = async (req, res) => {
+    const { id } = parse(idParam, req.params);
+    const { items } = parse(confirmBody, req.body ?? {});
+    res.json({ status: 'ok', ...(await this.records.confirmMedicines(req.memberId, id, items)) });
+  };
+
+  #sendPdf(res, buffer, filename) {
+    res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="${filename}"`, 'Content-Length': buffer.length, 'Cache-Control': 'private, no-store' });
+    res.send(buffer);
   }
 
   search = async (req, res) => {

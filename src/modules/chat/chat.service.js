@@ -56,6 +56,42 @@ export class ChatService {
     this.responseSafetyValidator = responseSafetyValidator || new ResponseSafetyValidator();
   }
 
+  /**
+   * A file shared in the chat (photo, PDF, text, spreadsheet text, audio...): the assistant reads it together with the
+   * person's question and their own chart, and both messages are kept in the conversation.
+   * Types the reader cannot open (for example Word files) get an honest answer instead of a guess.
+   */
+  async handleAttachment({ patientId, encounterId = null, message = '', file }) {
+    const isUuid = encounterId && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(encounterId));
+    let encounter = isUuid ? await this.encounterRepo.findEncounterById(encounterId).catch(() => null) : null;
+    if (!encounter) encounter = await this.encounterRepo.createEncounter(patientId, { intent: 'document_question' });
+    const id = encounter.id;
+
+    const name = String(file.originalname || 'file').slice(0, 120);
+    const mime = String(file.mimetype || 'application/octet-stream').toLowerCase();
+    const question = String(message || '').trim() || 'Please explain what this file shows in simple words.';
+    await this.encounterRepo.appendMessage(id, patientId, { role: 'user', content: `Shared a file: ${name}\n${question}`, meta: { attachment: { name, mime, size: file.size } } });
+
+    const readable = /^(image\/|audio\/|video\/|application\/pdf$|text\/|application\/(json|xml|csv)$)/.test(mime);
+    let reply;
+    if (!readable) {
+      reply = `I cannot open ${name} (${mime || 'unknown type'}). Please share it as a PDF, a photo or a plain text file, and I will read it.`;
+    } else if (!this.geminiClient?.apiKey) {
+      reply = 'File reading is not set up on this server.';
+    } else {
+      let context = '';
+      try { context = JSON.stringify(await this.clinicalRepo.getPatientContext(patientId)).slice(0, 2500); } catch { /* chart is optional */ }
+      const system = 'You are FitSure MediBot, a careful health assistant for an older adult. Read the shared file and answer the question in short, plain sentences. Say what the file contains (values, medicines, dates). Do not diagnose and do not change medicines. If something is serious or unclear, tell them to ask their doctor. Reply in the language of the question.' + (context ? ` The person's chart: ${context}` : '');
+      const parts = file.buffer.length < 18_000_000 && !/^text\//.test(mime) && mime !== 'application/json' && mime !== 'application/xml' && mime !== 'application/csv'
+        ? [{ inline_data: { mime_type: mime, data: file.buffer.toString('base64') } }, { text: question }]
+        : [{ text: `File ${name}:\n${file.buffer.toString('utf8').slice(0, 60_000)}\n\nQuestion: ${question}` }];
+      reply = await this.geminiClient.generateContent([{ role: 'user', parts }], system, { temperature: 0.2, maxOutputTokens: 2048 }).catch(() => '');
+      if (!reply) reply = 'I could not read that file right now. Please try again in a moment.';
+    }
+    const saved = await this.encounterRepo.appendMessage(id, patientId, { role: 'assistant', content: reply });
+    return { encounterId: id, role: 'assistant', content: reply, messageId: saved?.id ?? null, attachment: { name, mime } };
+  }
+
   // ── Main chat handler ───────────────────────────────────────────────────────
 
   async handleChatMessage({
@@ -739,9 +775,10 @@ ${symptomBlock ? '\n' + symptomBlock : ''}
 CORE BEHAVIOURAL RULES (follow always):
 
 1. GROUNDING: Base every clinical statement on the patient's records above or the uploaded documents. Never invent clinical facts.
-2. SOURCE CITATIONS: Every clinical statement must have a citation. When citing patient records: write [Record: <field name>, <date>]. When citing guidelines: write [Source: <guideline name>, <year>].
-3. NO DEFINITIVE DIAGNOSES: Say "This presentation is highly consistent with..." instead of "You have...".
-4. EMPATHY: Acknowledge what the patient is feeling before responding clinically.
+2. NO CITATION TAGS: Never write things like [Record: ...] or [Source: ...]. If it helps, say in words where it came from ("in your prescription from 23 Feb").
+3. NO DEFINITIVE DIAGNOSES: Say "this could be..." instead of "you have...".
+4. PLAIN WORDS: The reader may be elderly and anxious. Use short sentences and everyday words. No medical jargon without a few plain words explaining it. No headings, no numbered sections, no "Synthesis", "Assessment" or "Confidence" labels. Keep the whole answer under 90 words unless the person asks for detail.
+5. ONE LINE OF KINDNESS, then the answer: start with a short warm line, then what to do.
 
 ${isSymptomIntent && !assessmentComplete 
   ? `--- ACTIVE DIAGNOSTIC MODE ---
@@ -759,10 +796,10 @@ Respond in structured JSON format with this schema:
   "isComplete": false
 }`
   : `--- ASSESSMENT COMPLETE: FINAL CLINICAL RESPONSE ---
-You have gathered enough information. You must deliver your final assessment using the "Clinical Triad" format.
+You have gathered enough information. Reply in this plain shape: one warm line, then "What is likely:" in one or two short sentences, then "What to do now:" as 2 to 4 short bullet points (start each with "- "), then one short line to see the doctor if it gets worse.
 Respond in structured JSON format with this schema:
 {
-  "message": "[Your complete Clinical Triad response with **1. The Synthesis**, **2. Clinical Assessment & Confidence**, and **3. Evidence-Based Plan & Medication Suggestion**. Remind them to consult a doctor.]",
+  "message": "[Short, plain, friendly answer in the shape above. Under 90 words. No citation tags, no numbered headings.]",
   "followUp": null,
   "isComplete": true
 }`}
@@ -786,6 +823,7 @@ Respond in structured JSON format with this schema:
     }
 
     let messageText = cleaned;
+    const stripTags = (t) => String(t || '').replace(/\s*\[(?:Record|Source)s?:[^\]]*\]/gi, '');
     let interactiveQuestion = null;
     let isComplete = assessmentComplete;
 
@@ -825,7 +863,7 @@ Respond in structured JSON format with this schema:
     }
 
     return {
-      messageText: messageText || 'Could you please describe how you are feeling?',
+      messageText: stripTags(messageText) || 'Could you please describe how you are feeling?',
       interactiveQuestion,
       interactiveQuestions,
       isComplete: Boolean(isComplete),

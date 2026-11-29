@@ -21,6 +21,7 @@ export function createMedicationRouter(controller, { jwtSecret, memberRepo, cons
   router.get('/medications/:id/adherence', asyncHandler(controller.getMedicationAdherence));
   router.post('/medications/:id/side-effects', asyncHandler(controller.logMedicationSideEffect));
   router.patch('/medications/:id', asyncHandler(controller.updateMedication));
+  router.delete('/medications/:id', asyncHandler(controller.stopMedication));
   router.post('/medications/:id/refill', asyncHandler(controller.requestRefill));
 
 

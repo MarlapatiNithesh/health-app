@@ -2,6 +2,7 @@ import { ApplicationError } from '../../errors/application-error.js';
 import { MAX_GUARDIANS } from './caregiver.repository.js';
 import { ML_PER_GLASS } from '../../constants/vitals.js';
 import { withTransaction } from '../../database/pool.js';
+import { supplyInfo } from '../../domain/medication.js';
 import { TRIGGER_KEYS } from './guardian.validation.js';
 import { firstName, friendlyDayLabel, localDate, localTime } from '../../util/time.js';
 
@@ -27,6 +28,11 @@ export const TRIGGER_DEFINITIONS = Object.freeze({
     text: (t) => `More than ${t} g of sugar logged today`,
     plain: (t) => `Tell my guardians if I have eaten more than ${t} grams of sugar today.`,
   },
+  low_medicine: {
+    title: 'Medicine Running Low', plainTitle: 'A medicine is running out', unit: 'days left', threshold: 3,
+    text: (t) => `A medicine has ${t} days or fewer of tablets left`,
+    plain: (t) => `Tell my guardians when a medicine has ${t} days or fewer of tablets left, so they can help me refill it.`,
+  },
   inactivity: {
     title: 'Inactivity / Sedentary', plainTitle: 'Not moving', unit: 'hours', threshold: 4,
     text: (t) => `No movement recorded for ${t} hours`,
@@ -38,7 +44,8 @@ const notFound = () => new ApplicationError('Guardian not found', 404, 'not_foun
 const SOURCE_TAIL = ['heart_rate', 'blood_pressure_systolic', 'blood_pressure_diastolic', 'blood_glucose'];
 
 export class GuardianService {
-  constructor({ alarmRepo, caregiverRepo, medicationRepo, taskRepo, vitalsRepo, nutritionRepo, settingsService, now = () => new Date() }) {
+  constructor({ alarmRepo, caregiverRepo, medicationRepo, taskRepo, vitalsRepo, nutritionRepo, settingsService, notifier = null, now = () => new Date() }) {
+    this.notifier = notifier;
     this.alarms = alarmRepo;
     this.caregiverRepo = caregiverRepo;
     this.medicationRepo = medicationRepo;
@@ -81,7 +88,12 @@ export class GuardianService {
     const result = await withTransaction(this.caregiverRepo.pool, (client) => this.caregiverRepo.enrolGuardian(memberId, body, client));
     if (result.full) throw new ApplicationError(`You can have up to ${MAX_GUARDIANS} guardians`, 409, 'guardian_limit');
     if (!result.guardian) throw new ApplicationError('Contact not found', 404, 'not_found');
-    return { guardian: result.guardian };
+    // Tell them by email that they were added. A person who already has a FitSure account is linked to it.
+    let invite = { sent: false, hasAccount: false };
+    try { invite = (await this.notifier?.inviteGuardian(memberId, result.guardian)) ?? invite; } catch { /* the guardian is saved either way */ }
+    // if a medicine is already running low, they hear about it now
+    Promise.resolve(this.notifier?.afterEnrol?.(memberId)).catch(() => {});
+    return { guardian: result.guardian, invite };
   }
 
   async update(memberId, id, patch) {
@@ -136,6 +148,7 @@ export class GuardianService {
     const at = this.now();
     const date = localDate(timeZone, at);
     await this.medicationRepo.ensureDoses(memberId, date, date, timeZone);
+    const meds = await this.medicationRepo.listMedications(memberId, at);
     const hour = Number(new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', hourCycle: 'h23' }).format(at));
     const [triggers, latest, totals, meals, tasks, lastMove] = await Promise.all([
       this.#triggers(memberId),
@@ -147,7 +160,7 @@ export class GuardianService {
     ]);
     const by = Object.fromEntries(triggers.map((t) => [t.key, t]));
     const breached = [];
-    const flag = (key, detail) => by[key].enabled && breached.push({ key, title: by[key].title, plainTitle: by[key].plainTitle, detail });
+    const flag = (key, detail, subject = null) => by[key].enabled && breached.push({ key, title: by[key].title, plainTitle: by[key].plainTitle, detail, subject });
 
     const sys = latest.get('blood_pressure_systolic'); const glucose = latest.get('blood_glucose');
     if (sys && sys.value >= by.biometric_vitals.threshold && at - new Date(sys.recordedAt) < 6 * 3_600_000) flag('biometric_vitals', `Blood pressure ${sys.value} systolic`);
@@ -156,6 +169,14 @@ export class GuardianService {
     const overdue = tasks.filter((t) => t.kind === 'medication' && ['pending', 'upcoming'].includes(t.status) && t.dueAt
       && (at - new Date(t.dueAt)) / 60_000 > by.missed_medication.threshold);
     for (const task of overdue) flag('missed_medication', `${task.title} overdue by ${Math.round((at - new Date(task.dueAt)) / 60_000)} minutes`);
+
+    for (const med of meds) {
+      const supply = supplyInfo(med.details);
+      const courseDaysLeft = med.endAt ? Math.ceil((new Date(med.endAt) - at) / 86_400_000) : null;
+      if (med.details?.noCount || supply.daysLeft == null || supply.daysLeft > by.low_medicine.threshold) continue;
+      if (courseDaysLeft != null && supply.daysLeft >= courseDaysLeft) continue; // the course ends first
+      flag('low_medicine', `${med.name} has ${supply.daysLeft <= 0 ? 'run out' : `about ${supply.daysLeft} ${supply.daysLeft === 1 ? 'day' : 'days'} of tablets left`}`, med.name);
+    }
 
     const glasses = (totals.hydration ?? 0) / ML_PER_GLASS;
     if (hour >= 17 && glasses < by.dehydration.threshold) flag('dehydration', `${Math.round(glasses * 10) / 10} glasses logged`);

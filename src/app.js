@@ -8,6 +8,7 @@ import { requestContext } from './middleware/request-context.js';
 import { cors, rejectUnsafeInput, securityHeaders } from './middleware/http-safety.js';
 import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
 import { mountStaticApp } from './middleware/static-app.js';
+import { MEAL_PHOTO_URL_PREFIX, mealPhotoDir } from './modules/nutrition/meal-photo.store.js';
 import { globalCache } from './cache/cache-manager.js';
 import { setupSwaggerDocs } from './docs/openapi.js';
 
@@ -54,6 +55,8 @@ export function createApp(config = loadConfig()) {
 
   mountRoutes(app, container, config);
   startWorkers(app, container, config);
+  // Meal photos: random file names, so a link only works for whoever was given it
+  app.use(MEAL_PHOTO_URL_PREFIX.replace(/\/$/, ''), express.static(mealPhotoDir(), { index: false, maxAge: '30d', immutable: true }));
   mountStaticApp(app);
   app.get('/', (_request, response) => response.redirect('/docs'));
   setupSwaggerDocs(app);

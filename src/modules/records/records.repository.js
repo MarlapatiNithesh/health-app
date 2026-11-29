@@ -3,6 +3,28 @@ export class RecordsRepository {
     this.pool = pool;
   }
 
+  // What the phone and the person logged between two dates: movement, heart, sleep, sugar, oxygen, water and food.
+  async getActivityBetween(memberId, from, to) {
+    const q = (sql, params) => this.pool.query(sql, params).then((r) => r.rows);
+    const [steps, avgs, meals, body] = await Promise.all([
+      q(`SELECT count(*)::int AS days, COALESCE(sum(total),0)::float8 AS total, COALESCE(avg(total),0)::float8 AS avg, COALESCE(max(total),0)::float8 AS best FROM (
+           SELECT local_date, max(prov_total) AS total FROM (
+             SELECT local_date, provider, COALESCE(max(value) FILTER (WHERE aggregation = 'daily_total'), sum(value) FILTER (WHERE aggregation <> 'daily_total')) AS prov_total
+               FROM timeseries WHERE member_id = $1 AND metric_type = 'steps' AND local_date BETWEEN $2::date AND $3::date GROUP BY local_date, provider
+           ) x GROUP BY local_date) d WHERE total > 0`, [memberId, from, to]),
+      q(`SELECT metric_type AS metric, count(*)::int AS n, avg(value)::float8 AS avg, min(value)::float8 AS min, max(value)::float8 AS max
+           FROM timeseries WHERE member_id = $1 AND metric_type IN ('heart_rate','blood_glucose','spo2','sleep','blood_pressure_systolic','blood_pressure_diastolic') AND local_date BETWEEN $2::date AND $3::date
+          GROUP BY metric_type`, [memberId, from, to]),
+      q(`SELECT count(DISTINCT for_date)::int AS days, count(*)::int AS meals, COALESCE(sum(calories),0)::float8 AS calories, COALESCE(sum(protein_g),0)::float8 AS protein,
+                COALESCE(sum(carbs_g),0)::float8 AS carbs, COALESCE(sum(fat_g),0)::float8 AS fat
+           FROM meal_logs WHERE member_id = $1 AND for_date BETWEEN $2::date AND $3::date`, [memberId, from, to]),
+      q(`SELECT height_cm::float8 AS "heightCm", weight_kg::float8 AS "weightKg", blood_group AS "bloodGroup", dob::text AS dob FROM members WHERE id = $1`, [memberId]).catch(() => []),
+    ]);
+    const water = await q(`SELECT count(*)::int AS days, COALESCE(avg(total),0)::float8 AS avg FROM (
+        SELECT local_date, sum(value) AS total FROM timeseries WHERE member_id = $1 AND metric_type = 'hydration' AND local_date BETWEEN $2::date AND $3::date GROUP BY local_date) d`, [memberId, from, to]);
+    return { steps: steps[0], metrics: Object.fromEntries(avgs.map((r) => [r.metric, r])), meals: meals[0], body: body[0] ?? null, water: water[0] };
+  }
+
   // A report is the set of lab results sharing one source document, or, for
   // manually entered labs with no document, one collection day (UTC).
   // Each result carries its previous value for the same test in one LATERAL pass.
@@ -45,10 +67,11 @@ export class RecordsRepository {
 
   async listActiveConditions(patientId) {
     const { rows } = await this.pool.query(
-      `SELECT id, name, status, severity, start_at AS "startAt", details
-         FROM clinical_records
-        WHERE patient_id = $1 AND record_type = 'condition' AND status = 'active' AND deleted_at IS NULL
-        ORDER BY start_at, name`,
+      `SELECT cr.id, cr.name, cr.status, cr.severity, cr.start_at AS "startAt", cr.details, d.title AS "sourceTitle"
+         FROM clinical_records cr
+         LEFT JOIN health_documents d ON d.id = cr.document_id AND d.deleted_at IS NULL
+        WHERE cr.patient_id = $1 AND cr.record_type = 'condition' AND cr.status = 'active' AND cr.deleted_at IS NULL
+        ORDER BY cr.start_at, cr.name`,
       [patientId],
     );
     return rows;
@@ -128,6 +151,66 @@ export class RecordsRepository {
         ORDER BY COALESCE(d.document_date, (d.uploaded_at AT TIME ZONE 'UTC')::date) DESC, d.id DESC
         LIMIT $5`,
       [patientId, type, cursor?.date ?? null, cursor?.id ?? null, limit + 1],
+    );
+    return rows;
+  }
+
+  // Every document added on a day in [from, to] (YYYY-MM-DD, in the member's time zone).
+  // A record is filed on the day it was added; the date printed on the paper is kept as documentDate.
+  async listDocumentsBetween(patientId, from, to, timeZone = 'UTC') {
+    const { rows } = await this.pool.query(
+      `SELECT d.id, d.doc_type AS "docType",
+              COALESCE(d.title, d.original_filename) AS title,
+              d.document_date::text AS "documentDate",
+              (d.uploaded_at AT TIME ZONE $4)::date::text AS "filedDate",
+              to_char(d.uploaded_at AT TIME ZONE $4, 'HH24:MI') AS "filedTime",
+              d.summary, d.meta, d.extraction_status AS "extractionStatus"
+         FROM health_documents d
+        WHERE d.patient_id = $1 AND d.deleted_at IS NULL
+          AND (d.uploaded_at AT TIME ZONE $4)::date BETWEEN $2::date AND $3::date
+        ORDER BY d.uploaded_at DESC, d.id DESC
+        LIMIT 200`,
+      [patientId, from, to, timeZone],
+    );
+    return rows;
+  }
+
+  // The structured reading of a paper (meta.reading) and what the document is
+  async getDocumentReading(patientId, documentId, timeZone = 'UTC') {
+    const { rows } = await this.pool.query(
+      `SELECT d.id, d.doc_type AS "docType", COALESCE(d.title, d.original_filename) AS title,
+              COALESCE(d.document_date, (d.uploaded_at AT TIME ZONE 'UTC')::date)::text AS "documentDate",
+              (d.uploaded_at AT TIME ZONE $3)::date::text AS "filedDate",
+              d.meta -> 'reading' AS reading
+         FROM health_documents d
+        WHERE d.id = $2 AND d.patient_id = $1 AND d.deleted_at IS NULL`,
+      [patientId, documentId, timeZone],
+    );
+    return rows[0] ?? null;
+  }
+
+  async setDocumentReading(patientId, documentId, reading) {
+    const { rowCount } = await this.pool.query(
+      `UPDATE health_documents
+          SET meta = COALESCE(meta, '{}'::jsonb) || jsonb_build_object('reading', $3::jsonb), updated_at = now()
+        WHERE id = $2 AND patient_id = $1 AND deleted_at IS NULL`,
+      [patientId, documentId, JSON.stringify(reading)],
+    );
+    return rowCount > 0;
+  }
+
+  // Conditions filed on a day in [from, to]: those from a saved paper count on the day the paper was added
+  async listConditionsBetween(patientId, from, to, timeZone = 'UTC') {
+    const { rows } = await this.pool.query(
+      `SELECT cr.id, cr.name, cr.status, cr.severity, cr.start_at AS "startAt", cr.details,
+              d.title AS "sourceTitle", d.id AS "sourceId",
+              (COALESCE(d.uploaded_at, cr.created_at) AT TIME ZONE $4)::date::text AS "filedDate"
+         FROM clinical_records cr
+         LEFT JOIN health_documents d ON d.id = cr.document_id AND d.deleted_at IS NULL
+        WHERE cr.patient_id = $1 AND cr.record_type = 'condition' AND cr.deleted_at IS NULL
+          AND (COALESCE(d.uploaded_at, cr.created_at) AT TIME ZONE $4)::date BETWEEN $2::date AND $3::date
+        ORDER BY cr.start_at, cr.name`,
+      [patientId, from, to, timeZone],
     );
     return rows;
   }

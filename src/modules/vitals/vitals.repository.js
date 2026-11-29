@@ -83,6 +83,18 @@ export class VitalsRepository {
     }]));
   }
 
+  // Every stored reading of some metrics between two local dates, oldest first (for the history charts)
+  async getSeriesRows(memberId, metrics, fromDate, toDate, client = this.pool) {
+    const { rows } = await client.query(
+      `SELECT metric_type AS metric, provider, aggregation, recorded_at AS "recordedAt", local_date::text AS date, value
+         FROM timeseries
+        WHERE member_id = $1 AND metric_type = ANY($2::text[]) AND local_date BETWEEN $3::date AND $4::date
+        ORDER BY recorded_at`,
+      [memberId, metrics, fromDate, toDate],
+    );
+    return rows.map((r) => ({ ...r, value: Number(r.value) }));
+  }
+
   async getDailyTotals(memberId, fromDate, toDate, metric, client = this.pool) {
     const { rows } = await client.query(
       `SELECT local_date::text AS date, max(prov_total) AS total FROM (

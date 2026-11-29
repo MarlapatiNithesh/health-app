@@ -3,7 +3,7 @@ import { validateConsent, validateProfileUpdate } from '../../validation/input.j
 import { logger } from '../../logger.js';
 import { MemberMapper } from './member.mapper.js';
 
-const HEALTH_GOALS = ['metabolic', 'weight', 'cardio'];
+const HEALTH_GOALS = ['metabolic', 'weight', 'cardio', 'longevity'];
 
 export class MemberService {
   constructor(memberRepo, jwtSecret, openWearablesClient = null) {
