@@ -9,8 +9,8 @@
  */
 
 import assert from 'node:assert';
-import { IndianDrugRetriever } from './src/medibot/rag/indian-drug-retriever.js';
-import { MedicineSafetyValidator } from './src/medibot/services/medicine-safety-validator.js';
+import { IndianDrugRetriever } from '../../src/medibot/rag/indian-drug-retriever.js';
+import { MedicineSafetyValidator } from '../../src/medibot/services/medicine-safety-validator.js';
 
 console.log('========================================================================');
 console.log('  MODULE 2: INDIAN MEDICINE GUIDANCE & SAFETY MATRIX TEST SUITE');

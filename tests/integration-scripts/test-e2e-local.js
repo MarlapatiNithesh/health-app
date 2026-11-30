@@ -6,9 +6,9 @@
 
 import http from 'node:http';
 import assert from 'node:assert';
-import { createApp } from './src/app.js';
-import { loadConfig } from './src/config/env.js';
-import { PhoneVerificationRepository } from './src/repositories/phone-verification-repository.js';
+import { createApp } from '../../src/app.js';
+import { loadConfig } from '../../src/config/env.js';
+import { PhoneVerificationRepository } from '../../src/repositories/phone-verification-repository.js';
 
 process.env.ALLOW_DEV_OTP = 'true';
 process.env.DEV_OTP_CODE = '123456';

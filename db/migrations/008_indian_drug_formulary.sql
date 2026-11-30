@@ -1,4 +1,4 @@
--- 017_indian_drug_formulary.sql
+-- 008_indian_drug_formulary.sql
 -- CDSCO & Jan Aushadhi (PMBJP) Indian Medicine Formulary & Deterministic Safety Matrix
 -- Hybrid Clinical RAG with 384-dim Dense Vectors + Sparse Keyword Search
 

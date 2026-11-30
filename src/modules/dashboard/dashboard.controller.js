@@ -8,8 +8,10 @@ export class DashboardController {
   getToday = async (req, res) => {
     // Home is asked for often (every screen change, every refresh). The same answer is reused for a few seconds,
     // and dropped the moment this member saves anything, so it is never out of date after a change.
-    const hit = todayCache.get(req.memberId);
-    if (hit) return res.json(hit);
+    if (req.query.nocache === undefined && req.headers['cache-control'] !== 'no-cache') {
+      const hit = todayCache.get(req.memberId);
+      if (hit) return res.json(hit);
+    }
     const body = { status: 'ok', ...(await this.svc.getToday(req.memberId)) };
     todayCache.set(req.memberId, body);
     res.json(body);

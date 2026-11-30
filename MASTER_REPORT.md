@@ -1,4 +1,4 @@
-﻿# FITsure / MediBot: Master Research, Architecture & System Report
+# FITsure / MediBot: Master Research, Architecture & System Report
 
 > **Consolidated Master Specification Document**  
 > **Repository:** `health-app` | **Runtime:** Node.js (Express + LangGraph) + React (Vite / Expo)  
@@ -273,7 +273,7 @@ The React mobile frontend (`mobile-app/src/components/screens/MediBotScreen.jsx`
 
 ## 8. Verification & Comprehensive Test Suite Results (Phase 9)
 
-The upgraded clinical intelligence engine was benchmarked across 12 diverse clinical scenarios and adversarial tests via `test-clinical-intelligence-suite.js`:
+The upgraded clinical intelligence engine was benchmarked across 12 diverse clinical scenarios and adversarial tests via `tests/integration-scripts/test-clinical-intelligence-suite.js`:
 
 ```
 ========================================================================

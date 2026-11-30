@@ -6,10 +6,10 @@
  * 4. Circadian Lifestyle, Caloric Budgeting (BMR/TDEE) & Adaptive Exercise Safety Throttling
  */
 
-import { MedicationScheduleService } from './src/services/medication-schedule-service.js';
-import { MedicationOcrService } from './src/services/medication-ocr-service.js';
-import { TelemetryAnomalyService } from './src/services/telemetry-anomaly-service.js';
-import { MetabolicPacingService } from './src/services/metabolic-pacing-service.js';
+import { MedicationScheduleService } from '../../src/services/medication-schedule-service.js';
+import { MedicationOcrService } from '../../src/services/medication-ocr-service.js';
+import { TelemetryAnomalyService } from '../../src/services/telemetry-anomaly-service.js';
+import { MetabolicPacingService } from '../../src/services/metabolic-pacing-service.js';
 import {
   NotificationService,
   NotificationRulesService,
@@ -17,7 +17,7 @@ import {
   NotificationPushService,
   NOTIFICATION_CATEGORIES,
   NOTIFICATION_STREAMS,
-} from './src/services/notification-service.js';
+} from '../../src/services/notification-service.js';
 
 // In-Memory Repository Mock for hermetic, fast and deterministic verification
 class MockMedicationRepo {

@@ -20,10 +20,10 @@ import {
   MediBotPromptIngester,
   buildMediBotGraph,
   medibotConfig,
-} from './src/medibot/index.js';
-import { SymptomPriorityService } from './src/services/symptom-priority-service.js';
-import { ResponseSafetyValidator } from './src/services/response-safety-validator.js';
-import { ClinicalTriageMapper } from './src/mappers/clinical-triage-mapper.js';
+} from '../../src/medibot/index.js';
+import { SymptomPriorityService } from '../../src/services/symptom-priority-service.js';
+import { ResponseSafetyValidator } from '../../src/services/response-safety-validator.js';
+import { ClinicalTriageMapper } from '../../src/mappers/clinical-triage-mapper.js';
 
 console.log('========================================================================');
 console.log('  LANGCHAIN & LANGGRAPH MEDIBOT: VERIFICATION TEST SUITE');

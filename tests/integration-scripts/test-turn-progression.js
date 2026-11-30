@@ -1,7 +1,7 @@
-import { loadConfig } from './src/config/env.js';
-import { createDatabasePool } from './src/database/pool.js';
-import { createRepositories } from './src/composition/repositories.js';
-import { createAppContainer } from './src/composition/app-container.js';
+import { loadConfig } from '../../src/config/env.js';
+import { createDatabasePool } from '../../src/database/pool.js';
+import { createRepositories } from '../../src/composition/repositories.js';
+import { createAppContainer } from '../../src/composition/app-container.js';
 
 async function runMultiTurnTest() {
   console.log('=== MULTI-STEP CLINICAL INQUIRY & PROGRESSION VERIFICATION ===');

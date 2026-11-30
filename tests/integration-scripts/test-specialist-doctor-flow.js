@@ -11,10 +11,10 @@
 
 import http from 'node:http';
 import assert from 'node:assert';
-import { createApp } from './src/app.js';
-import { loadConfig } from './src/config/env.js';
-import { createDatabasePool } from './src/database/pool.js';
-import { createRepositories } from './src/repositories/index.js';
+import { createApp } from '../../src/app.js';
+import { loadConfig } from '../../src/config/env.js';
+import { createDatabasePool } from '../../src/database/pool.js';
+import { createRepositories } from '../../src/repositories/index.js';
 
 console.log('========================================================================');
 console.log('  SPECIALIST DOCTOR QUESTIONING LOOP & RLHF ACCURACY FEEDBACK TEST');

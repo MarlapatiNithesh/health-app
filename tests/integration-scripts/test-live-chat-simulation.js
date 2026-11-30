@@ -7,9 +7,9 @@
  * 4. Deterministic safety validation output
  */
 
-import { MediBotService } from './src/medibot/index.js';
-import { SymptomPriorityService } from './src/services/symptom-priority-service.js';
-import { ResponseSafetyValidator } from './src/services/response-safety-validator.js';
+import { MediBotService } from '../../src/medibot/index.js';
+import { SymptomPriorityService } from '../../src/services/symptom-priority-service.js';
+import { ResponseSafetyValidator } from '../../src/services/response-safety-validator.js';
 
 console.log('========================================================================');
 console.log('  LIVE DEMO: MULTI-TURN MEDIBOT FOLLOW-UP & MEDICINE GENERATION');

@@ -16,11 +16,11 @@
  * 12. Adversarial Drug Allergy Safety Gate (Patient with Penicillin allergy -> Blocks Augmentin)
  */
 
-import { ClinicalDomainEngine, CLINICAL_DOMAINS } from './src/medibot/clinical/clinical-domain-engine.js';
-import { SymptomPriorityService } from './src/services/symptom-priority-service.js';
-import { ClinicalSymptomProfile } from './src/medibot/schemas/clinical-symptom-profile.schema.js';
-import { IndianDrugRetriever } from './src/medibot/rag/indian-drug-retriever.js';
-import { MedicineSafetyValidator } from './src/medibot/services/medicine-safety-validator.js';
+import { ClinicalDomainEngine, CLINICAL_DOMAINS } from '../../src/medibot/clinical/clinical-domain-engine.js';
+import { SymptomPriorityService } from '../../src/services/symptom-priority-service.js';
+import { ClinicalSymptomProfile } from '../../src/medibot/schemas/clinical-symptom-profile.schema.js';
+import { IndianDrugRetriever } from '../../src/medibot/rag/indian-drug-retriever.js';
+import { MedicineSafetyValidator } from '../../src/medibot/services/medicine-safety-validator.js';
 
 let passed = 0;
 let failed = 0;

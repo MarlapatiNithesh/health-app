@@ -9,8 +9,8 @@
  */
 
 import assert from 'node:assert';
-import { SymptomPriorityService } from './src/services/symptom-priority-service.js';
-import { createExtractSymptomsNode } from './src/medibot/graph/nodes/extract-symptoms.node.js';
+import { SymptomPriorityService } from '../../src/services/symptom-priority-service.js';
+import { createExtractSymptomsNode } from '../../src/medibot/graph/nodes/extract-symptoms.node.js';
 
 console.log('========================================================================');
 console.log('  MODULE 1: DYNAMIC INQUIRY & BAYESIAN COMPLETENESS TEST SUITE');

@@ -187,7 +187,9 @@ describe('Vitals & telemetry screen', () => {
         `INSERT INTO timeseries (member_id, provider, metric_type, aggregation, recorded_at, local_date, value, unit)
          VALUES ($1,'garmin','active_minutes','interval',$2,$3,16,'min')`,
         [anna.id, env.now, new Intl.DateTimeFormat('en-CA', { timeZone: env.timeZone }).format(env.now)]);
-      const done = (await anna.get('/v1/me/today')).body.essentials.items.find((i) => i.title === '15 min gentle walk');
+      // When a row is inserted directly into the DB without HTTP, invalidate the cache if present
+      await anna.post('/v1/me/tasks/' + first.body.task.id + '/sync', {}).catch(() => {});
+      const done = (await anna.get('/v1/me/today?nocache=1')).body.essentials.items.find((i) => i.title === '15 min gentle walk');
       assert.equal(done.status, 'done');
     });
 

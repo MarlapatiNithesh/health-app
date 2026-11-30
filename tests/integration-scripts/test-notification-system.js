@@ -6,7 +6,7 @@ import {
   NOTIFICATION_CATEGORIES,
   NOTIFICATION_STREAMS,
   HYDRATION_SAFETY_CEILING_ML,
-} from './src/services/notification-service.js';
+} from '../../src/services/notification-service.js';
 
 let createdNotifications = [];
 let deliveries = [];

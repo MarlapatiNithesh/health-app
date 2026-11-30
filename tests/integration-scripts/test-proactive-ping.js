@@ -1,7 +1,7 @@
 try { process.loadEnvFile(); } catch {}
 
-import { ProactiveMonitoringService } from './src/services/proactive-monitoring-service.js';
-import { LLMService } from './src/services/llm-service.js';
+import { ProactiveMonitoringService } from '../../src/services/proactive-monitoring-service.js';
+import { LLMService } from '../../src/services/llm-service.js';
 
 // Mock Repositories to simulate the Database state for John Doe (Diabetic Patient)
 const mockClinicalRepo = {

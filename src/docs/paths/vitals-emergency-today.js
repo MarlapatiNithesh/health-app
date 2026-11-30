@@ -31,6 +31,7 @@ export const vitalsPaths = {
     description: 'Latest readings (logged vs watch), plan state, daily goals, the sleep summary, the insight and last sync time.',
   }) },
   '/v1/me/vitals/sleep': { get: op({ summary: 'Sleep series for the chart', tags: ['Vitals'], errors: consent }) },
+  '/v1/me/vitals/series': { get: op({ summary: 'Vitals time series query', tags: ['Vitals'], errors: consent }) },
   '/v1/me/vitals/history': { get: op({
     summary: 'History of one measurement, grouped by day, each reading with a plain status', tags: ['Vitals'], errors: [422, ...consent],
     description: 'Includes a short summary (latest, average, lowest, highest, trend). Statuses are general guides, not a diagnosis.',

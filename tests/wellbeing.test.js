@@ -271,11 +271,11 @@ describe('Nutrition, water, setup, alarms and guardians', () => {
 
   describe('guardians', () => {
     let sarah;
-    it('starts empty with five slots and five triggers', async () => {
+    it('starts empty with five slots and six triggers', async () => {
       const { body } = await anna.get('/v1/me/guardians');
       assert.deepEqual(body.slots, { used: 0, max: 5 });
       assert.equal(body.armed, false);
-      assert.equal(body.triggers.length, 5);
+      assert.equal(body.triggers.length, 6);
     });
 
     it('enrols an existing contact and a new person', async () => {

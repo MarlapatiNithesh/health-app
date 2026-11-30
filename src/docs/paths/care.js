@@ -54,10 +54,13 @@ export const carePaths = {
       }, ['name', 'schedule']),
     }),
   },
-  '/v1/me/care/medications/{id}': { patch: op({
-    summary: 'Change schedule, supply or purpose', tags: T, errors: [404, ...consent], params: [id],
-    body: obj({ schedule, supply, purpose: str() }),
-  }) },
+  '/v1/me/care/medications/{id}': {
+    patch: op({
+      summary: 'Change schedule, supply or purpose', tags: T, errors: [404, ...consent], params: [id],
+      body: obj({ schedule, supply, purpose: str() }),
+    }),
+    delete: op({ summary: 'Remove a medication', tags: T, errors: [404, ...consent], params: [id] }),
+  },
   '/v1/me/care/medications/{id}/refill': { post: op({ summary: 'Request a refill for one medication', tags: T, errors: [404, ...consent], params: [id] }) },
   '/v1/me/care/medications/{id}/adherence': { get: op({
     summary: 'How regularly one medication was taken', tags: T, errors: [404, ...consent], params: [id],

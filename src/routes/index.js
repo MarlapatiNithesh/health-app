@@ -1,4 +1,5 @@
 import { todayCache } from '../modules/dashboard/today-cache.js';
+import { verifyAccessToken } from '../security/tokens.js';
 import { asyncHandler } from '../middleware/async-handler.js';
 import { logger } from '../logger.js';
 import { createAuthRouter } from '../modules/auth/auth.routes.js';
@@ -30,6 +31,25 @@ export function mountRoutes(app, c, config) {
   app.use('/auth', authRouter);
   app.use('/v1/auth', authRouter);
 
+  // anything a member saves makes their cached Home answer out of date, so it is dropped as soon as the save finishes
+  app.use((req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
+      res.on('finish', () => {
+        const authHeader = req.headers.authorization;
+        const token = authHeader?.match(/^Bearer\s+(\S+)$/i)?.[1];
+        if (req.memberId) {
+          todayCache.clear(req.memberId);
+        } else if (token) {
+          try {
+            const claims = verifyAccessToken(token, jwtSecret);
+            if (claims?.sub) todayCache.clear(claims.sub);
+          } catch {}
+        }
+      });
+    }
+    next();
+  });
+
   app.use('/v1/me', createMemberRouter(controllers.member, jwtSecret, memberRepo));
   app.use('/v1/me', createHealthRouter(controllers.health, jwtSecret));
   app.use('/health', createHealthRouter(controllers.health, jwtSecret));
@@ -42,12 +62,6 @@ export function mountRoutes(app, c, config) {
     for (const prefix of ['/api/webhooks', '/v1/webhooks', '/api/v1']) app.use(prefix, webhookRouter);
     logger.info('Webhook routes registered');
   }
-
-  // anything a member saves makes their cached Home answer out of date, so it is dropped as soon as the save finishes
-  app.use('/v1', (req, res, next) => {
-    if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') res.on('finish', () => { if (req.memberId) todayCache.clear(req.memberId); });
-    next();
-  });
   app.use('/v1/me', createDashboardRouter(controllers.dashboard, jwtSecret, memberRepo));
   app.use('/v1/me/care/appointments', createAppointmentRouter(controllers.appointment, access));
   app.use('/v1/me/care/contacts', createContactRouter(controllers.caregiver, access));
