@@ -25,6 +25,105 @@ function Words({ text }) {
   });
 }
 
+function parseClinicalConsultationMessage(text) {
+  if (!text) return { introText: '', sections: {} };
+
+  let raw = text
+    .replace(/###\s*Follow-up & Feedback Questions:[\s\S]*$/i, '')
+    .replace(/^🎯\s*Primary Focus:.*$/im, '')
+    .replace(/Was this consultation helpful for you\?[\s\S]*$/i, '')
+    .replace(/Is there anything else concerning you[\s\S]*$/i, '')
+    .trim();
+
+  const sections = {};
+
+  const impressionMatch = raw.match(/###\s*🩺?\s*Clinical Impression & Differential Considerations([\s\S]*?)(?=###|$)/i);
+  if (impressionMatch) {
+    sections.clinicalImpression = impressionMatch[1].trim();
+    raw = raw.replace(impressionMatch[0], '');
+  }
+
+  const careMatch = raw.match(/###\s*🩹?\s*Practical At-Home Care & Supportive Relief([\s\S]*?)(?=###|$)/i);
+  if (careMatch) {
+    sections.atHomeCare = careMatch[1].trim();
+    raw = raw.replace(careMatch[0], '');
+  }
+
+  const redFlagMatch = raw.match(/###\s*⚠️?\s*Red Flag Warning Signs[^\n]*([\s\S]*?)(?=###|$)/i);
+  if (redFlagMatch) {
+    sections.redFlags = redFlagMatch[1].trim();
+    raw = raw.replace(redFlagMatch[0], '');
+  }
+
+  const nextStepsMatch = raw.match(/###\s*📋?\s*Recommended Next Clinical Steps([\s\S]*?)(?=###|$)/i);
+  if (nextStepsMatch) {
+    sections.nextSteps = nextStepsMatch[1].trim();
+    raw = raw.replace(nextStepsMatch[0], '');
+  }
+
+  const medMatch = raw.match(/###\s*💊?\s*(?:Validated Medication|Approved Over-The-Counter|Medication Guidance)[\s\S]*?(?=###|$)/i);
+  if (medMatch) {
+    sections.medicationGuidance = medMatch[0].replace(/###\s*💊?[^\n]*\n?/, '').trim();
+    raw = raw.replace(medMatch[0], '');
+  }
+
+  const dossierMatch = raw.match(/###\s*👨‍⚕️?\s*(?:Physician Clinical Dossier|Physician Dossier)[\s\S]*?(?=###|$)/i);
+  if (dossierMatch) {
+    sections.physicianDossier = dossierMatch[0].replace(/###\s*👨‍⚕️?[^\n]*\n?/, '').trim();
+    raw = raw.replace(dossierMatch[0], '');
+  }
+
+  const introText = raw
+    .replace(/^###.*$/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  return { introText, sections };
+}
+
+function CollapsibleCard({
+  title,
+  icon,
+  badgeText,
+  badgeBg = 'bg-slate-200',
+  badgeTextCol = 'text-slate-900',
+  borderCol = 'border-slate-200',
+  headerBg = 'bg-slate-50',
+  defaultOpen = false,
+  children,
+}) {
+  const [isOpen, setIsOpen] = useState(defaultOpen);
+
+  return (
+    <div className={`rounded-2xl border ${borderCol} overflow-hidden shadow-xs transition-all duration-200 my-1.5`}>
+      <button
+        type="button"
+        onClick={() => setIsOpen(!isOpen)}
+        className={`w-full flex items-center justify-between p-3 ${headerBg} text-left transition hover:brightness-95 cursor-pointer select-none`}
+      >
+        <span className="text-xs font-bold flex items-center gap-2 text-neutral-900">
+          <span className="material-symbols-outlined text-[18px] text-neutral-700">{icon}</span>
+          <span>{title}</span>
+        </span>
+        <div className="flex items-center gap-1.5">
+          {badgeText && (
+            <span className={`px-2 py-0.5 rounded-full text-[9px] font-extrabold ${badgeBg} ${badgeTextCol}`}>
+              {badgeText}
+            </span>
+          )}
+          <span
+            className="material-symbols-outlined text-[18px] text-neutral-500 transition-transform duration-200"
+            style={{ transform: isOpen ? 'rotate(180deg)' : 'rotate(0deg)' }}
+          >
+            expand_more
+          </span>
+        </div>
+      </button>
+      {isOpen && <div className="p-3 pt-2 text-xs text-neutral-800 leading-relaxed bg-white border-t border-slate-100">{children}</div>}
+    </div>
+  );
+}
+
 export function MediBotScreen({ openSosModal }) {
   const [encounterId, setEncounterId] = useState(() => { try { return localStorage.getItem(KEY) || null; } catch { return null; } });
   const [messages, setMessages] = useState([]);
@@ -122,18 +221,130 @@ export function MediBotScreen({ openSosModal }) {
           </div>
         ) : (
           <div className="space-y-4 pb-2">
-            {messages.map((m) => (m.role === 'user' ? (
-              <div key={m.id} className="flex justify-end">
-                <div className="max-w-[82%] rounded-2xl rounded-br-md bg-neutral-200/70 px-3.5 py-2 text-xs text-neutral-900 leading-relaxed">
-                  {m.file && <p className="text-[10px] font-bold text-neutral-500 mb-0.5 flex items-center gap-1"><span className="material-symbols-outlined text-[13px]">attach_file</span>{m.file}</p>}
-                  <Words text={m.text} />
+            {messages.map((m) => {
+              if (m.role === 'user') {
+                return (
+                  <div key={m.id} className="flex justify-end">
+                    <div className="max-w-[82%] rounded-2xl rounded-br-md bg-neutral-200/70 px-3.5 py-2 text-xs text-neutral-900 leading-relaxed">
+                      {m.file && <p className="text-[10px] font-bold text-neutral-500 mb-0.5 flex items-center gap-1"><span className="material-symbols-outlined text-[13px]">attach_file</span>{m.file}</p>}
+                      <Words text={m.text} />
+                    </div>
+                  </div>
+                );
+              }
+
+              // Assistant message
+              const parsed = parseClinicalConsultationMessage(m.text);
+              const hasSections = Object.keys(parsed.sections).length > 0;
+
+              return (
+                <div key={m.id} className={`text-xs text-neutral-800 leading-relaxed space-y-2 ${m.risk === 'high' || m.risk === 'emergency' ? 'border-l-4 border-red-400 pl-3' : ''}`}>
+                  {hasSections ? (
+                    <div className="space-y-2">
+                      {parsed.introText && (
+                        <div className="text-xs text-neutral-800 leading-relaxed mb-2">
+                          <Words text={parsed.introText} />
+                        </div>
+                      )}
+
+                      {parsed.sections.clinicalImpression && (
+                        <CollapsibleCard
+                          title="Clinical Impression & Differentials"
+                          icon="stethoscope"
+                          badgeText="Impression"
+                          badgeBg="bg-blue-100"
+                          badgeTextCol="text-blue-900"
+                          borderCol="border-blue-200"
+                          headerBg="bg-blue-50/70"
+                          defaultOpen={true}
+                        >
+                          <Words text={parsed.sections.clinicalImpression} />
+                        </CollapsibleCard>
+                      )}
+
+                      {parsed.sections.atHomeCare && (
+                        <CollapsibleCard
+                          title="Practical At-Home Care & Supportive Relief"
+                          icon="healing"
+                          badgeText="Self-Care"
+                          badgeBg="bg-teal-100"
+                          badgeTextCol="text-teal-900"
+                          borderCol="border-teal-200"
+                          headerBg="bg-teal-50/70"
+                          defaultOpen={false}
+                        >
+                          <Words text={parsed.sections.atHomeCare} />
+                        </CollapsibleCard>
+                      )}
+
+                      {parsed.sections.redFlags && (
+                        <CollapsibleCard
+                          title="Red Flag Warning Signs"
+                          icon="warning"
+                          badgeText="Emergency Warning"
+                          badgeBg="bg-red-100"
+                          badgeTextCol="text-red-900"
+                          borderCol="border-red-200"
+                          headerBg="bg-red-50/70"
+                          defaultOpen={false}
+                        >
+                          <div className="text-red-900 font-medium">
+                            <Words text={parsed.sections.redFlags} />
+                          </div>
+                        </CollapsibleCard>
+                      )}
+
+                      {parsed.sections.nextSteps && (
+                        <CollapsibleCard
+                          title="Recommended Next Clinical Steps"
+                          icon="checklist"
+                          badgeText="Next Action"
+                          badgeBg="bg-indigo-100"
+                          badgeTextCol="text-indigo-900"
+                          borderCol="border-indigo-200"
+                          headerBg="bg-indigo-50/70"
+                          defaultOpen={false}
+                        >
+                          <Words text={parsed.sections.nextSteps} />
+                        </CollapsibleCard>
+                      )}
+
+                      {parsed.sections.medicationGuidance && (
+                        <CollapsibleCard
+                          title="Validated Medication Guidance (CDSCO List O & Jan Aushadhi)"
+                          icon="medication"
+                          badgeText="Formulary Approved"
+                          badgeBg="bg-emerald-100"
+                          badgeTextCol="text-emerald-900"
+                          borderCol="border-emerald-200"
+                          headerBg="bg-emerald-50/70"
+                          defaultOpen={false}
+                        >
+                          <Words text={parsed.sections.medicationGuidance} />
+                        </CollapsibleCard>
+                      )}
+
+                      {parsed.sections.physicianDossier && (
+                        <CollapsibleCard
+                          title="Physician Clinical Dossier (Prescription Required)"
+                          icon="clinical_notes"
+                          badgeText="Schedule H / Rx"
+                          badgeBg="bg-amber-100"
+                          badgeTextCol="text-amber-900"
+                          borderCol="border-amber-200"
+                          headerBg="bg-amber-50/70"
+                          defaultOpen={false}
+                        >
+                          <Words text={parsed.sections.physicianDossier} />
+                        </CollapsibleCard>
+                      )}
+                    </div>
+                  ) : (
+                    <Words text={m.text} />
+                  )}
                 </div>
-              </div>
-            ) : (
-              <div key={m.id} className={`text-xs text-neutral-800 leading-relaxed space-y-2 ${m.risk === 'high' || m.risk === 'emergency' ? 'border-l-4 border-red-400 pl-3' : ''}`}>
-                <Words text={m.text} />
-              </div>
-            )))}
+              );
+            })}
 
             {busy && <p className="text-[11px] text-neutral-400 animate-pulse">{progress || 'Thinking…'}</p>}
 
