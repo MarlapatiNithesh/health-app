@@ -1,0 +1,916 @@
+// Comprehensive API Client for Wellness & MediBot Health Platform
+// Connects seamlessly to backend at http://localhost:4000 (via Vite proxy or direct URL)
+import { toNative } from '../native/nativeBridge';
+
+const BASE_URL = ''; // Relative path uses Vite proxy to localhost:4000
+
+function getAuthToken() {
+  return localStorage.getItem('wellness_token') || '';
+}
+
+// Access tokens last one hour. A 30-day refresh token quietly gets a new one, so people stay signed in
+// and the phone keeps syncing health data. Many requests can fail at once: they share one refresh.
+let refreshing = null;
+
+function refreshSession() {
+  const refreshToken = localStorage.getItem('wellness_refresh');
+  if (!refreshToken) return Promise.resolve(null);
+  if (!refreshing) {
+    refreshing = fetch(`${BASE_URL}/v1/auth/refresh`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ refreshToken }),
+    })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        const data = await res.json().catch(() => null);
+        if (!data?.accessToken) return null;
+        localStorage.setItem('wellness_token', data.accessToken);
+        if (data.refreshToken) localStorage.setItem('wellness_refresh', data.refreshToken);
+        try {
+          window.dispatchEvent(new CustomEvent('auth:refreshed', { detail: { token: data.accessToken } }));
+          // the phone's own uploader needs the new login too
+          toNative('SAVE_AUTH_SESSION', { token: data.accessToken, refreshToken: data.refreshToken || refreshToken });
+        } catch {}
+        return data.accessToken;
+      })
+      .catch(() => null)
+      .finally(() => { refreshing = null; });
+  }
+  return refreshing;
+}
+
+async function request(endpoint, options = {}, retried = false) {
+  const token = getAuthToken();
+  const headers = {
+    'Accept': 'application/json',
+    ...(options.headers || {}),
+  };
+
+  if (token && !headers['Authorization']) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+
+  let body = options.body;
+  if (body !== undefined && body !== null && !(body instanceof FormData) && typeof body !== 'string') {
+    body = JSON.stringify(body);
+  }
+
+  if (body && !(body instanceof FormData) && !headers['Content-Type']) {
+    headers['Content-Type'] = 'application/json';
+  }
+
+  const response = await fetch(`${BASE_URL}${endpoint}`, {
+    ...options,
+    headers,
+    ...(body !== undefined ? { body } : {}),
+  });
+
+  const contentType = response.headers.get('content-type') || '';
+  let data = null;
+  if (contentType.includes('application/json')) {
+    data = await response.json();
+  } else {
+    data = await response.text();
+  }
+  if (response.status === 401 && !retried && !endpoint.startsWith('/v1/auth/') && !endpoint.startsWith('/phone/')) {
+    const fresh = await refreshSession();
+    if (fresh) {
+      const retryHeaders = { ...(options.headers || {}) };
+      delete retryHeaders.Authorization;
+      return request(endpoint, { ...options, headers: retryHeaders }, true);
+    }
+  }
+
+  if (!response.ok) {
+    const errorMsg = data?.error?.message || data?.message || `HTTP error ${response.status}`;
+    const lowerMsg = String(errorMsg).toLowerCase();
+    const isInactiveOrDeleted = response.status === 401 || 
+      (response.status === 403 && (lowerMsg.includes('deleted') || lowerMsg.includes('inactive') || data?.error?.code === 'member_inactive')) ||
+      (response.status === 404 && lowerMsg.includes('user not found'));
+    
+    // Auto-clean zombie session if user was deleted or token expired
+    if (isInactiveOrDeleted && !endpoint.startsWith('/phone/')) {
+      try {
+        localStorage.removeItem('wellness_token');
+        localStorage.removeItem('wellness_refresh');
+        localStorage.removeItem('wellness_member');
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('auth:expired', { detail: { message: errorMsg } }));
+        }
+      } catch {}
+    }
+
+    const err = new Error(errorMsg);
+    err.status = response.status;
+    err.details = data?.error?.details || data;
+    throw err;
+  }
+
+  // A saved change anywhere (dose taken, reading logged, meal added...) tells every open screen to reload,
+  // so Home, Medicines, Health and Meals always show the same numbers.
+  const method = String(options.method || 'GET').toUpperCase();
+  if (method !== 'GET' && typeof window !== 'undefined' && endpoint.startsWith('/v1/me')) {
+    window.dispatchEvent(new CustomEvent(DATA_CHANGED_EVENT, { detail: { endpoint, method } }));
+  }
+
+  return data;
+}
+
+export const DATA_CHANGED_EVENT = 'fitsure:data-changed';
+
+/** Today's date as YYYY-MM-DD on the phone's own clock (not UTC, which is a day off for part of every night). */
+export function localDateKey(date = new Date()) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+export const api = {
+  // ── Generic HTTP Methods ──
+  post: (endpoint, body, options = {}) =>
+    request(endpoint, {
+      method: 'POST',
+      body: typeof body === 'string' ? body : JSON.stringify(body),
+      ...options,
+    }),
+
+  get: (endpoint, options = {}) =>
+    request(endpoint, {
+      method: 'GET',
+      ...options,
+    }),
+
+  // ── Authentication Endpoints ──
+  signup: (payload) =>
+    request('/v1/auth/signup', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  recordConsent: (payload) =>
+    request('/v1/me/consents', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updatePhoneHealthConnection: (payload) =>
+    request('/v1/me/phone-health/connection', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  login: (email, password) =>
+    request('/v1/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    }),
+
+  forgotPassword: (email) =>
+    request('/v1/auth/forgot-password', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    }),
+
+  verifyResetCode: (email, code) =>
+    request('/v1/auth/verify-reset-code', {
+      method: 'POST',
+      body: JSON.stringify({ email, code }),
+    }),
+
+  resetPassword: (resetToken, newPassword) =>
+    request('/v1/auth/reset-password', {
+      method: 'POST',
+      body: JSON.stringify({ resetToken, newPassword }),
+    }),
+
+  getOAuthUrl: (provider) =>
+    request(`/v1/auth/oauth/${provider}/url`),
+
+  loginWithGoogle: (idToken) =>
+    request('/v1/auth/oauth/google', {
+      method: 'POST',
+      body: JSON.stringify({ idToken, acceptTerms: true }),
+    }),
+
+  loginWithFacebook: (accessToken) =>
+    request('/v1/auth/oauth/facebook', {
+      method: 'POST',
+      body: JSON.stringify({ accessToken, acceptTerms: true }),
+    }),
+
+  uploadHealthSamples: (samples) =>
+    request('/v1/me/phone-health/sync', {
+      method: 'POST',
+      body: JSON.stringify(Array.isArray(samples) ? { samples } : samples),
+    }),
+
+  // ── 1. Phone Authentication ──
+  sendOtp: (phone, channel = 'sms') => 
+    request('/phone/send-otp', {
+      method: 'POST',
+      body: JSON.stringify({ phone, channel }),
+    }),
+
+  verifyOtp: (phone, code, profile = {}) =>
+    request('/phone/verify-otp', {
+      method: 'POST',
+      body: JSON.stringify({ phone, code, ...profile }),
+    }),
+
+  // ── 2. Member Profile & Health ──
+  getProfile: () => request('/v1/me/profile'),
+
+  updateProfile: (data) =>
+    request('/v1/me/profile', {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    }),
+
+  updateMemberProfile: (data) =>
+    request('/v1/me/profile', {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    }),
+
+  getDailySummary: () => request('/v1/me/daily-summary'),
+
+  getProfileHistory: () => request('/v1/me/profile/history'),
+
+  getWeightProgress: () => request('/v1/me/profile/weight-progress'),
+
+  recordMemberConsent: (type = 'health_data', granted = true, version = '1.0') =>
+    request('/v1/me/consents', {
+      method: 'POST',
+      body: JSON.stringify({ type, granted, version }),
+    }),
+  getMemberConsent: (type = 'health_data') => request(`/v1/me/consents/${type}`),
+
+  getPhoneHealthConnection: () => request('/v1/me/phone-health/connection'),
+
+  updatePhoneHealthConnection: (data = {}) => {
+    const isIOS = typeof navigator !== 'undefined' && /iphone|ipad|ipod/i.test(navigator.userAgent || '');
+    return request('/v1/me/phone-health/connection', {
+      method: 'PUT',
+      body: JSON.stringify({
+        provider: isIOS ? 'apple_health' : 'health_connect',
+        platform: isIOS ? 'ios' : 'android',
+        permissions: ['steps', 'heart_rate', 'sleep', 'hydration', 'blood_glucose', 'blood_pressure_systolic', 'spo2', 'temperature', 'weight'],
+        status: 'connected',
+        ...data,
+      }),
+    });
+  },
+
+  syncPhoneHealth: (samples) =>
+    request('/v1/me/phone-health/sync', {
+      method: 'POST',
+      body: JSON.stringify(Array.isArray(samples) ? { samples } : samples),
+    }),
+  logManualHealthSamples: (samples) =>
+    request('/v1/me/health/manual', {
+      method: 'POST',
+      body: JSON.stringify({ samples }),
+    }),
+
+  deleteAccount: () => request('/v1/me', { method: 'DELETE' }),
+
+  // ── OpenWearables Provider Integration ──
+  getWearableProviders: () => request('/v1/wearables/providers'),
+  getWearableConnections: () => request('/v1/wearables/connections'),
+  createWearableConnectSession: (brand, redirectUrl) =>
+    request('/v1/wearables/connect-session', {
+      method: 'POST',
+      body: JSON.stringify({ brand, redirectUrl }),
+    }),
+  connectWearableProvider: (provider, options = {}) =>
+    request(`/v1/wearables/connections/${encodeURIComponent(provider)}/connect`, {
+      method: 'POST',
+      body: JSON.stringify(options),
+    }),
+  syncWearableProvider: (provider, options = {}) =>
+    request(`/v1/wearables/connections/${encodeURIComponent(provider)}/sync`, {
+      method: 'POST',
+      body: JSON.stringify(options),
+    }),
+  disconnectWearableProvider: (provider) =>
+    request(`/v1/wearables/connections/${encodeURIComponent(provider)}`, {
+      method: 'DELETE',
+    }),
+  disconnectAllWearableProviders: () =>
+    request('/v1/wearables/connections', {
+      method: 'DELETE',
+    }),
+  getWearableDevices: () => request('/v1/wearables/devices'),
+  createWearableSdkSession: () => request('/v1/wearables/sdk-session', { method: 'POST' }),
+  syncWearableSdkData: () => request('/v1/wearables/sdk-sync', { method: 'POST' }),
+  disconnectWearableSdkProvider: (provider) =>
+    request(`/v1/wearables/sdk-connection/${encodeURIComponent(provider)}`, { method: 'DELETE' }),
+  getWearableSyncRuns: () => request('/v1/wearables/sync/runs'),
+  getWearableSyncRecent: (limit = 50) => request(`/v1/wearables/sync/recent?limit=${limit}`),
+  getWearableTimeseries: (params = {}) => request(`/v1/wearables/timeseries?${new URLSearchParams(params).toString()}`),
+  getWearableWorkouts: (params = {}) => request(`/v1/wearables/workouts?${new URLSearchParams(params).toString()}`),
+  getWearableSleep: (params = {}) => request(`/v1/wearables/sleep?${new URLSearchParams(params).toString()}`),
+  getWearableHealthScores: (params = {}) => request(`/v1/wearables/health-scores?${new URLSearchParams(params).toString()}`),
+  getWearableWomensHealth: (params = {}) => request(`/v1/wearables/womens-health?${new URLSearchParams(params).toString()}`),
+  importAppleXml: async (file, onProgress) => {
+    const token = getAuthToken();
+    const filename = file?.name || 'export.xml';
+    const headers = {
+      'Content-Type': 'application/octet-stream',
+      'X-Filename': filename,
+    };
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+
+    if (typeof XMLHttpRequest !== 'undefined' && typeof onProgress === 'function') {
+      return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', `${BASE_URL}/v1/wearables/import/apple/xml?filename=${encodeURIComponent(filename)}`);
+        Object.entries(headers).forEach(([k, v]) => xhr.setRequestHeader(k, v));
+
+        xhr.upload.onprogress = (evt) => {
+          if (evt.lengthComputable) {
+            const percent = Math.round((evt.loaded / evt.total) * 100);
+            onProgress(percent, evt.loaded, evt.total);
+          }
+        };
+
+        xhr.onload = () => {
+          try {
+            const json = JSON.parse(xhr.responseText);
+            if (xhr.status >= 200 && xhr.status < 300) {
+              resolve(json);
+            } else {
+              reject(new Error(json?.error?.message || json?.message || `Upload failed with status ${xhr.status}`));
+            }
+          } catch {
+            if (xhr.status >= 200 && xhr.status < 300) {
+              resolve({ status: 'completed' });
+            } else {
+              reject(new Error(`Upload failed with status ${xhr.status}`));
+            }
+          }
+        };
+
+        xhr.onerror = () => reject(new Error('Network error during Apple Health XML upload'));
+        xhr.send(file);
+      });
+    }
+
+    const response = await fetch(`${BASE_URL}/v1/wearables/import/apple/xml?filename=${encodeURIComponent(filename)}`, {
+      method: 'POST',
+      headers,
+      body: file,
+    });
+
+    if (!response.ok) {
+      const errText = await response.text();
+      let errJson;
+      try { errJson = JSON.parse(errText); } catch { errJson = { message: errText }; }
+      throw new Error(errJson?.error?.message || errJson?.message || `HTTP error ${response.status}`);
+    }
+
+    return response.json();
+  },
+
+  // ── 3. Clinical Consents ──
+  setGlobalConsent: (scope = 'global', granted = true, version = '1.0') =>
+    request('/medibot/consents', {
+      method: 'POST',
+      body: JSON.stringify({ scope, granted, version }),
+    }),
+
+  setScopedConsent: (scope, granted = true) =>
+    request(`/medibot/consents/${scope}`, {
+      method: 'POST',
+      body: JSON.stringify({ granted }),
+    }),
+
+  getScopedConsent: (scope) => request(`/medibot/consents/${scope}`),
+
+  getScopedConsents: async () => {
+    try {
+      const [ai, doc, health] = await Promise.all([
+        request('/medibot/consents/ai_processing').catch(() => ({ consent: { granted: true } })),
+        request('/medibot/consents/document_upload').catch(() => ({ consent: { granted: true } })),
+        request('/v1/me/consents/health_data').catch(() => ({ consent: { granted: false } })),
+      ]);
+      return {
+        consents: {
+          ai_processing: ai?.consent?.granted ?? true,
+          document_upload: doc?.consent?.granted ?? true,
+          health_data: health?.consent?.granted ?? false,
+          global: true,
+          data_access: true,
+        },
+      };
+    } catch {
+      return {
+        consents: {
+          ai_processing: true,
+          document_upload: true,
+          health_data: false,
+          global: true,
+          data_access: true,
+        },
+      };
+    }
+  },
+
+  // ── 4. Clinical Documents & OCR Vault ──
+  // docType is optional: left out, the server decides from what it reads in the file
+  uploadDocument: (file, docType = null) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    if (docType) formData.append('docType', docType);
+    return request('/medibot/documents', {
+      method: 'POST',
+      body: formData,
+    });
+  },
+
+  listDocuments: () => request('/medibot/documents'),
+
+  getDocument: (id) => request(`/medibot/documents/${id}`),
+
+  commitDocumentFields: (id, fieldIds = []) =>
+    request(`/medibot/documents/${id}/commit`, {
+      method: 'POST',
+      body: JSON.stringify({ fieldIds }),
+    }),
+
+  // ── 5. Clinical Encounters ──
+  createEncounter: ({ intent = 'symptom', riskLevel = 'low', chiefComplaint, symptoms = [] }) =>
+    request('/medibot/encounters', {
+      method: 'POST',
+      body: JSON.stringify({ intent, riskLevel, chiefComplaint, symptoms }),
+    }),
+
+  listEncounters: () => request('/medibot/encounters'),
+
+  getEncounter: (id) => request(`/medibot/encounters/${id}`),
+
+  postEncounterMessage: (id, role = 'patient', content, meta = {}) =>
+    request(`/medibot/encounters/${id}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ role, content, meta }),
+    }),
+
+  updateEncounterStatus: (id, data) =>
+    request(`/medibot/encounters/${id}/status`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    }),
+
+  getSymptomState: (id) => request(`/medibot/encounters/${id}/symptom-state`),
+
+  updateSymptomState: (id, data) =>
+    request(`/medibot/encounters/${id}/symptom-state`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    }),
+
+  // ── 6. MediBot AI Clinical Services ──
+  // share any file in the chat (photo, PDF, text...): the assistant reads it with the question
+  chatAttachment: (file, message = '', encounterId = null) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    if (message) fd.append('message', message);
+    if (encounterId) fd.append('encounterId', encounterId);
+    return request('/medibot/chat/attachment', { method: 'POST', body: fd });
+  },
+
+  chatTriage: (message, encounterId = null, model = 'gemini') =>
+    request('/medibot/chat', {
+      method: 'POST',
+      body: JSON.stringify({ message, ...(encounterId ? { encounterId } : {}), model }),
+    }),
+
+  chatTriageStream: async ({ message, encounterId = null, model = 'gemini', onProgress, onComplete, onError }) => {
+    const token = getAuthToken();
+    const headers = {
+      'Content-Type': 'application/json',
+      'Accept': 'text/event-stream',
+    };
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+
+    try {
+      const response = await fetch(`${BASE_URL}/medibot/chat`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ message, encounterId, model, stream: true }),
+      });
+
+      if (!response.ok) {
+        const errText = await response.text();
+        throw new Error(`HTTP ${response.status}: ${errText}`);
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buffer = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop(); // keep last incomplete line in buffer
+
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (trimmed.startsWith('data:')) {
+            try {
+              const payload = JSON.parse(trimmed.slice(5).trim());
+              if (payload.event === 'progress' && onProgress) {
+                onProgress(payload.message);
+              } else if (payload.event === 'complete' && onComplete) {
+                onComplete(payload.data);
+              } else if (payload.event === 'error' && onError) {
+                onError(new Error(payload.message));
+              }
+            } catch {}
+          }
+        }
+      }
+    } catch (err) {
+      if (onError) onError(err);
+      else throw err;
+    }
+  },
+
+  submitChatFeedback: ({ messageId, encounterId = null, rating, feedbackText = null, tags = [] }) => {
+    const normalizedRating = (rating === 1 || rating === 'thumbs_up' || rating === 'up') ? 'thumbs_up' : 'thumbs_down';
+    return request('/medibot/chat/feedback', {
+      method: 'POST',
+      body: JSON.stringify({ messageId, encounterId, rating: normalizedRating, feedbackText, tags }),
+    });
+  },
+
+  summarizeChat: (encounterId) =>
+    request('/medibot/chat/summarize', {
+      method: 'POST',
+      body: JSON.stringify({ encounterId }),
+    }),
+
+  ragQuery: (query, limit = 5) =>
+    request('/medibot/rag', {
+      method: 'POST',
+      body: JSON.stringify({ query, limit }),
+    }),
+
+  validateDrugRules: (medication, patientAllergies = [], existingConditions = []) =>
+    request('/medibot/rules/validate', {
+      method: 'POST',
+      body: JSON.stringify({
+        medication,
+        drug: medication,
+        patientAllergies,
+        existingConditions,
+      }),
+    }),
+
+  getMediBotStatus: () => request('/medibot/status'),
+
+  // ── 7. Patient 360 & Longitudinal Records ──
+  getPatientChart: (patientId) => request(`/medibot/patients/${patientId}`),
+
+  updatePatientProfile: (patientId, data) =>
+    request(`/medibot/patients/${patientId}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    }),
+
+  getAllergies: (patientId) => request(`/medibot/patients/${patientId}/allergies`),
+
+  recordAllergy: (patientId, data) =>
+    request(`/medibot/patients/${patientId}/allergies`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  getConditions: (patientId) => request(`/medibot/patients/${patientId}/conditions`),
+
+  recordCondition: (patientId, data) =>
+    request(`/medibot/patients/${patientId}/conditions`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  getClinicalContext: (patientId) => request(`/medibot/patients/${patientId}/context`),
+
+  getLabs: (patientId) => request(`/medibot/patients/${patientId}/labs`),
+
+  recordLab: (patientId, data) =>
+    request(`/medibot/patients/${patientId}/labs`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  getMedications: (patientId) => request(`/medibot/patients/${patientId}/medications`),
+
+  recordMedication: (patientId, data) =>
+    request(`/medibot/patients/${patientId}/medications`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  getTimeline: (patientId) => request(`/medibot/patients/${patientId}/timeline`),
+
+  getProactiveInsights: (patientId = 'me') => request(`/medibot/patients/${patientId}/proactive-insights`),
+
+  // Health Summary PDF Generation & Download
+  getHealthSummaryPdfUrl: (patientId = 'me') => {
+    const safePid = (!patientId || patientId === 'undefined' || patientId === 'null') ? 'me' : patientId;
+    const token = getAuthToken();
+    const origin = (typeof window !== 'undefined' && window.location?.origin) ? window.location.origin : '';
+    const prefix = BASE_URL || origin;
+    return `${prefix}/medibot/patients/${safePid}/summary-pdf${token ? `?token=${encodeURIComponent(token)}` : ''}`;
+  },
+
+  downloadHealthSummaryPdf: async (patientId = 'me') => {
+    const safePid = (!patientId || patientId === 'undefined' || patientId === 'null') ? 'me' : patientId;
+    const token = getAuthToken();
+    const origin = (typeof window !== 'undefined' && window.location?.origin) ? window.location.origin : '';
+    const directUrl = `${origin}${BASE_URL}/medibot/patients/${safePid}/summary-pdf${token ? `?token=${encodeURIComponent(token)}` : ''}`;
+    
+    // Safety abort timeout of 20 seconds so download state never hangs indefinitely
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 20000);
+
+    // If running inside React Native WebView (Expo app), notify native shell to invoke Linking.openURL
+    if (typeof window !== 'undefined' && (window.ReactNativeWebView || window.__IS_NATIVE_APP__)) {
+      toNative('DOWNLOAD_PDF', { url: directUrl, filename: 'Patient_Health_Summary.pdf' });
+    }
+
+    try {
+      const headers = {};
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+
+      const res = await fetch(`${BASE_URL}/medibot/patients/${safePid}/summary-pdf`, {
+        headers,
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+
+      if (!res.ok) {
+        let errBody = '';
+        try { errBody = await res.text(); } catch (_) {}
+        throw new Error(`Server returned status ${res.status}: ${errBody || 'Unable to generate PDF'}`);
+      }
+
+      const blobData = await res.blob();
+      const contentDisposition = res.headers.get('content-disposition') || '';
+      let filename = 'Patient_Health_Summary.pdf';
+      const match = contentDisposition.match(/filename="?([^"]+)"?/);
+      if (match && match[1]) {
+        filename = match[1];
+      }
+
+      const pdfBlob = new Blob([blobData], { type: 'application/pdf' });
+      const blobUrl = window.URL.createObjectURL(pdfBlob);
+
+      // Trigger standard browser download
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.download = filename;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      document.body.appendChild(link);
+      link.click();
+
+      setTimeout(() => {
+        try {
+          document.body.removeChild(link);
+          window.URL.revokeObjectURL(blobUrl);
+        } catch (_) {}
+      }, 5000);
+
+      return { success: true, filename, directUrl, blobUrl };
+    } catch (err) {
+      clearTimeout(timeoutId);
+      console.warn('Direct blob fetch failed or timed out, trying direct browser open:', err);
+
+      // Mobile or fallback: attempt opening direct URL
+      const link = document.createElement('a');
+      link.href = directUrl;
+      link.download = 'Patient_Health_Summary.pdf';
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      document.body.appendChild(link);
+      link.click();
+      setTimeout(() => {
+        try { document.body.removeChild(link); } catch (_) {}
+      }, 3000);
+
+      if (err.name === 'AbortError') {
+        throw new Error('Download timed out after 20 seconds. Please try the direct link or check server connection.');
+      }
+      throw err;
+    }
+  },
+
+  // Phone health sample sync
+  getSystemHealth: () => request('/health'),
+
+  // ── AI Health Notification System (4 Streams: Emergency, Circadian, MediBot Regimen, Sleep Guard) ──
+  getNotifications: (params = {}) => {
+    const q = new URLSearchParams(params).toString();
+    return request(`/v1/notifications${q ? `?${q}` : ''}`);
+  },
+  getNotificationStats: (days = 7) => request(`/v1/notifications/stats?days=${days}`),
+  getStreamsSummary: () => request('/v1/notifications/streams/summary'),
+  recordNotificationEngagement: (id, eventType) =>
+    request(`/v1/notifications/${id}/engage`, {
+      method: 'POST',
+      body: { eventType },
+    }),
+  executeNotificationAction: (id, actionLabel, payload = {}) =>
+    request(`/v1/notifications/${id}/action`, {
+      method: 'POST',
+      body: { actionLabel, payload },
+    }),
+  simulateNotificationStream: (streamKey, options = {}) =>
+    request('/v1/notifications/simulate-stream', {
+      method: 'POST',
+      body: { streamKey, options },
+    }),
+  createChronoRegimen: (payload = {}) =>
+    request('/v1/notifications/chrono-regimen', {
+      method: 'POST',
+      body: payload,
+    }),
+  getNotificationPreferences: () => request('/v1/notifications/preferences'),
+  updateNotificationPreference: (category, pref) =>
+    request(`/v1/notifications/preferences/${category}`, {
+      method: 'PUT',
+      body: pref,
+    }),
+  registerDeviceToken: (data) =>
+    request('/v1/notifications/tokens', {
+      method: 'POST',
+      body: data,
+    }),
+
+  // ── Today Dashboard & Essentials Endpoints ──
+  getTodayDashboard: () => request('/v1/me/today'),
+  markTodayTask: (taskId, status = 'done') =>
+    request(`/v1/me/today/tasks/${taskId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    }),
+
+  // ── Care Plan & Medication Refill APIs ──
+  getCarePlan: () => request('/v1/me/care/plan'),
+  takeCareDose: (id, body = {}) =>
+    request(`/v1/me/care/doses/${id}/take`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  snoozeCareDose: (id, minutes = 15) =>
+    request(`/v1/me/care/doses/${id}/snooze`, {
+      method: 'POST',
+      body: JSON.stringify({ minutes }),
+    }),
+  skipCareDose: (id) =>
+    request(`/v1/me/care/doses/${id}/skip`, {
+      method: 'POST',
+    }),
+  requestRefills: (medicationIds) =>
+    request('/v1/me/care/refills', {
+      method: 'POST',
+      body: JSON.stringify({ medicationIds }),
+    }),
+  requestMedicationRefill: (id) =>
+    request(`/v1/me/care/medications/${id}/refill`, {
+      method: 'POST',
+    }),
+  listCareMedications: () => request('/v1/me/care/medications'),
+  createCareMedication: (payload) =>
+    request('/v1/me/care/medications', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateCareMedication: (id, patch) =>
+    request(`/v1/me/care/medications/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  getCareHistory: (days = 14) => request(`/v1/me/care/history?days=${days}`),
+  scanMedicineLabel: (imageFileOrBlob) => {
+    const formData = new FormData();
+    formData.append('image', imageFileOrBlob);
+    return request('/v1/me/medicine-scan', { method: 'POST', body: formData });
+  },
+
+  // ── Health readings (blood pressure, glucose, weight, heart rate, SpO2, walking) ──
+  getVitals: () => request('/v1/me/vitals'),
+  getVitalsSeries: (metric, range = 'W', date = null) =>
+    request(`/v1/me/vitals/series?metric=${encodeURIComponent(metric)}&range=${range}${date ? `&date=${date}` : ''}`),
+  getVitalsHistory: (metric, days = 30) =>
+    request(`/v1/me/vitals/history?metric=${encodeURIComponent(metric)}&days=${days}`),
+  acceptVitalsInsight: (key) =>
+    request('/v1/me/vitals/insight/accept', {
+      method: 'POST',
+      body: JSON.stringify({ key }),
+    }),
+  getDevices: () => request('/v1/me/devices'),
+  getIdentityHub: () => request('/v1/me/identity'),
+  setGoal: (goal) => request('/v1/me/goal', { method: 'PUT', body: JSON.stringify({ goal }) }),
+  uploadAvatar: (file) => { const fd = new FormData(); fd.append('image', file); return request('/v1/me/avatar', { method: 'POST', body: fd }); },
+  getGuardians: () => request('/v1/me/guardians'),
+  addGuardian: (g) => request('/v1/me/guardians', { method: 'POST', body: JSON.stringify(g) }),
+  removeGuardian: (id) => request(`/v1/me/guardians/${id}`, { method: 'DELETE' }),
+  setGuardianTriggers: (t) => request('/v1/me/guardians/triggers', { method: 'PUT', body: JSON.stringify(t) }),
+  getEmergency: () => request('/v1/me/emergency'),
+  saveWatch: (watch) => request('/v1/me/devices/watch', { method: 'PUT', body: JSON.stringify(watch) }),
+  forgetWatch: () => request('/v1/me/devices/watch', { method: 'DELETE' }),
+  sendEmergencyAlert: (body) => request('/v1/me/emergency/alerts', { method: 'POST', body: JSON.stringify(body) }),
+  getRecordsOverview: () => request('/v1/me/records'),
+  getRecordsCalendar: (from, to) => request(`/v1/me/records/calendar?from=${from}&to=${to}`),
+  getRecordsDay: (date) => request(`/v1/me/records/day?date=${date}`),
+  // The summary PDF as a file the app can save (with the member's own login)
+  downloadRecordsPdf: async (from, to) => {
+    const res = await fetch(`${BASE_URL}/v1/me/records/range-summary.pdf?from=${from}&to=${to}`, { headers: { Authorization: `Bearer ${getAuthToken()}` } });
+    if (!res.ok) throw new Error('Could not make the PDF. Please try again.');
+    return res.blob();
+  },
+  getRecordsRangeSummary: (from, to) => request(`/v1/me/records/range-summary?from=${from}&to=${to}`),
+  getRecordsReading: (id) => request(`/v1/me/records/documents/${id}/reading`),
+  rereadRecord: (id) => request(`/v1/me/records/documents/${id}/reread`, { method: 'POST' }),
+  confirmRecordMedicines: (id, items) =>
+    request(`/v1/me/records/documents/${id}/medicines/confirm`, { method: 'POST', body: JSON.stringify({ items }) }),
+  stopCareMedication: (id) => request(`/v1/me/care/medications/${id}`, { method: 'DELETE' }),
+  sendRecordsSummary: ({ from, to, name, email }) =>
+    request('/v1/me/records/range-summary/send', { method: 'POST', body: JSON.stringify({ from, to, name, email }) }),
+  createRecordsSummaryLink: (from, to) =>
+    request('/v1/me/records/range-summary/link', { method: 'POST', body: JSON.stringify({ from, to }) }),
+  logVitalReading: (reading) =>
+    request('/v1/me/vitals/readings', {
+      method: 'POST',
+      body: JSON.stringify(reading),
+    }),
+
+  // ── Metabolic Pacing, Caloric Budgeting & Nutrition (PostgreSQL Backend) ──
+  getNutritionDay: (date) =>
+    request(`/v1/me/nutrition/day${date ? `?date=${encodeURIComponent(date)}` : ''}`),
+  getNutritionHistory: (days = 30) =>
+    request(`/v1/me/nutrition/history?days=${days}`),
+  getNutritionStats: (days = 7) =>
+    request(`/v1/me/nutrition/stats?days=${days}`),
+  logNutritionMeal: (payload) =>
+    request('/v1/me/nutrition/meals', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateNutritionMeal: (id, patch) =>
+    request(`/v1/me/nutrition/meals/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  deleteNutritionMeal: (id) =>
+    request(`/v1/me/nutrition/meals/${id}`, {
+      method: 'DELETE',
+    }),
+  // The server wants glasses OR millilitres, never both.
+  logNutritionWater: (glasses = 1, ml = null) =>
+    request('/v1/me/nutrition/water', {
+      method: 'POST',
+      body: JSON.stringify(ml != null ? { ml } : { glasses }),
+    }),
+  scanFoodPhoto: (imageFileOrBlob, dishHint = '') => {
+    const formData = new FormData();
+    formData.append('image', imageFileOrBlob);
+    if (dishHint) formData.append('dishHint', dishHint);
+    return request('/v1/me/nutrition/scan/photo', {
+      method: 'POST',
+      body: formData,
+    });
+  },
+  scanFoodLabel: (imageFileOrBlob) => {
+    const formData = new FormData();
+    formData.append('image', imageFileOrBlob);
+    return request('/v1/me/nutrition/scan/label', {
+      method: 'POST',
+      body: formData,
+    });
+  },
+  searchFoodDatabase: (q) =>
+    request(`/v1/me/nutrition/search?q=${encodeURIComponent(q)}`),
+  calculateFoodNutrition: (foods) =>
+    request('/v1/me/nutrition/calculate', {
+      method: 'POST',
+      body: JSON.stringify({ foods }),
+    }),
+
+  // ── Wearables & Telemetry Anomalies ──
+  evaluateTelemetryAnomaly: (payload) =>
+    request('/wearables/telemetry/evaluate-anomaly', {
+      method: 'POST',
+      body: payload,
+    }),
+  getActiveAnomalies: () => request('/wearables/anomalies/active'),
+};
+
+export { wearableApi, getSteps, getSleepAndWorkouts, connectOAuthProvider } from './wearableApi.js';
+

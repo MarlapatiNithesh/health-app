@@ -1,0 +1,1309 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  AppState,
+  Linking,
+  LogBox,
+  NativeModules,
+  PermissionsAndroid,
+  Share,
+  Platform,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { StatusBar } from 'expo-status-bar';
+import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { WebView } from 'react-native-webview';
+import * as Battery from 'expo-battery';
+import * as ImagePicker from 'expo-image-picker';
+import * as DocumentPicker from 'expo-document-picker';
+import * as SecureStore from 'expo-secure-store';
+import {
+  SOURCE,
+  buildSamples,
+  nativeHealthState,
+  observeHealthUpdates,
+  readStepHistory,
+  readHourlyToday,
+  buildHourlySamples,
+  readToday,
+  requestHealthPermissions,
+  startLiveSteps,
+} from './health/healthService';
+import { uploadHealth, refreshAuth } from './health/uploader';
+import * as ble from './health/bleService';
+
+LogBox.ignoreAllLogs(true);
+
+let Notifications = null;
+try {
+  Notifications = require('expo-notifications');
+  if (Notifications?.setNotificationHandler) {
+    Notifications.setNotificationHandler({
+      handleNotification: async () => ({
+        shouldShowBanner: true,
+        shouldShowList: true,
+        shouldShowAlert: true,
+        shouldPlaySound: true,
+        shouldSetBadge: true,
+        priority: Notifications.AndroidNotificationPriority?.MAX,
+      }),
+    });
+  }
+} catch (e) {
+  console.log('[App] expo-notifications load notice:', e?.message);
+}
+
+async function setupNotificationChannels() {
+  if (!Notifications || Platform.OS !== 'android') return;
+  try {
+    await Notifications.setNotificationChannelAsync('critical-health-alerts', {
+      name: 'Critical Health Alerts (Emergency 0s Bypass)',
+      importance: Notifications.AndroidImportance.MAX,
+      vibrationPattern: [0, 250, 250, 250],
+      lightColor: '#FF0055',
+      lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+      bypassDnd: true,
+            enableVibrate: true,
+      showBadge: true,
+    });
+
+    await Notifications.setNotificationChannelAsync('pacing-health-alerts', {
+      name: 'Daily Pacing & Medication Reminders',
+      importance: Notifications.AndroidImportance.MAX,
+      vibrationPattern: [0, 200],
+      lightColor: '#00D1FF',
+      lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+      bypassDnd: false,
+            enableVibrate: true,
+      showBadge: true,
+    });
+    console.log('[App] Notification channels configured');
+  } catch (e) {
+    console.log('[App] setupNotificationChannels err:', e?.message);
+  }
+}
+
+async function popHeadsUpNotification({ title, body, priority = 'normal', category = 'circadian_goal', data = {} }) {
+  if (!Notifications) {
+    console.log('[App] Notifications module not available for popup');
+    return;
+  }
+  try {
+    const isCritical = priority === 'critical' || category === 'emergency_protocol';
+    await Notifications.scheduleNotificationAsync({
+      content: {
+        title: title || '⚡ Health Telemetry Update',
+        body: body || '',
+        data: data || {},
+                priority: Notifications.AndroidNotificationPriority.MAX,
+        color: isCritical ? '#FF0055' : '#00E5FF',
+      },
+      trigger: null,
+      channelId: isCritical ? 'critical-health-alerts' : 'pacing-health-alerts',
+    });
+    console.log('[App] Heads-up pop notification dispatched to OS lockscreen & tray:', title);
+  } catch (e) {
+    console.warn('[App] popHeadsUpNotification error:', e?.message);
+  }
+}
+
+const extractHost = (val) => {
+  if (!val || typeof val !== 'string') return null;
+  const match = val.match(/^https?:\/\/([^:/]+)/) || val.match(/^([^:/]+)/);
+  const host = match ? match[1] : null;
+  return host && host !== 'localhost' && host !== '127.0.0.1' && host !== '0.0.0.0' ? host : null;
+};
+
+const getDevServerHost = () => {
+  try {
+    const fromPlatform = extractHost(Platform?.constants?.ServerHost) ||
+                         extractHost(NativeModules?.PlatformConstants?.ServerHost);
+    if (fromPlatform) return fromPlatform;
+
+    const fromScript = extractHost(NativeModules?.SourceCode?.scriptURL);
+    if (fromScript) return fromScript;
+
+    const fromDev = extractHost(NativeModules?.DevSettings?.reloadWithLauncherUrl);
+    if (fromDev) return fromDev;
+
+    const expoConstants = NativeModules?.ExponentConstants;
+    const manifest = expoConstants?.manifest || expoConstants?.manifest2;
+    const fromManifest = extractHost(manifest?.debuggerHost || manifest?.extra?.expoClient?.hostUri || manifest?.extra?.expoGo?.debuggerHost);
+    if (fromManifest) return fromManifest;
+
+    return null;
+  } catch {
+    return null;
+  }
+};
+
+const isAndroid = Platform.OS === 'android';
+
+const ALL_HEALTH_METRICS = [
+  'steps',
+  'distance',
+  'calories',
+  'heart_rate',
+  'hrv',
+  'spo2',
+  'blood_pressure_systolic',
+  'blood_pressure_diastolic',
+  'blood_glucose',
+  'respiratory_rate',
+  'weight',
+  'sleep',
+];
+
+const buildCandidates = () => {
+  const devHost = getDevServerHost();
+  const devMachineIp = process.env.EXPO_PUBLIC_DEV_MACHINE_IP;
+  const envWebUrl = process.env.EXPO_PUBLIC_WEB_URL;
+  const envApiUrl = process.env.EXPO_PUBLIC_API_URL;
+  const envApiWebUrl = envApiUrl ? `${envApiUrl.replace(/\/+$/, '')}/app/` : null;
+
+  const list = [
+    isAndroid ? 'http://127.0.0.1:4000/app/' : null,
+    isAndroid ? 'http://127.0.0.1:5173/' : null,
+    devHost ? `http://${devHost}:4000/app/` : null,
+    devHost ? `http://${devHost}:5173/` : null,
+    devMachineIp && devMachineIp !== devHost && devMachineIp !== 'localhost' && devMachineIp !== '127.0.0.1'
+      ? `http://${devMachineIp}:5173/`
+      : null,
+    devMachineIp && devMachineIp !== devHost && devMachineIp !== 'localhost' && devMachineIp !== '127.0.0.1'
+      ? `http://${devMachineIp}:4000/app/`
+      : null,
+    isAndroid ? 'http://10.0.2.2:5173/' : null,
+    isAndroid ? 'http://10.0.2.2:4000/app/' : null,
+    'http://127.0.0.1:5173/',
+    'http://localhost:5173/',
+    'http://127.0.0.1:4000/app/',
+    'http://localhost:4000/app/',
+    envWebUrl,
+    envApiWebUrl,
+  ];
+
+  return Array.from(new Set(list.filter(Boolean)));
+};
+
+const URL_CANDIDATES = buildCandidates();
+const WEB_URL = URL_CANDIDATES[0];
+const initialDevHost = getDevServerHost();
+const devMachineIp = process.env.EXPO_PUBLIC_DEV_MACHINE_IP;
+const rawApiUrl = process.env.EXPO_PUBLIC_API_URL ? process.env.EXPO_PUBLIC_API_URL.replace(/\/+$/, '') : null;
+const DEFAULT_API_HOST = initialDevHost
+  ? `http://${initialDevHost}:4000`
+  : (devMachineIp && devMachineIp !== 'localhost' && devMachineIp !== '127.0.0.1'
+    ? `http://${devMachineIp}:4000`
+    : (isAndroid ? 'http://127.0.0.1:4000' : 'http://localhost:4000'));
+const API_URL = rawApiUrl || DEFAULT_API_HOST;
+const SYNC_EVERY_MS = 5 * 60 * 1000; // foreground refresh; native OS SDK schedules background work
+const memberStorageKey = (name, memberId) => {
+  const safeName = String(name).replace(/[^A-Za-z0-9._-]/g, '_');
+  const value = String(memberId || 'unknown-member');
+  let hashA = 2166136261;
+  let hashB = 5381;
+  for (const character of value) {
+    const code = character.codePointAt(0);
+    hashA = Math.imul(hashA ^ code, 16777619);
+    hashB = Math.imul(hashB ^ code, 33);
+  }
+  // SecureStore keys permit only letters, digits, periods, hyphens, and underscores.
+  return `${safeName}_${(hashA >>> 0).toString(36)}_${(hashB >>> 0).toString(36)}`;
+};
+const localDayKey = (date = new Date()) => {
+  const pad = (value) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+};
+
+// ─── Shell Component ──────────────────────────────────────────────────────────
+function Shell() {
+  const insets = useSafeAreaInsets();
+  const web = useRef(null);
+  const webReady = useRef(false);
+  const token = useRef(null);
+  const refreshTokenRef = useRef(null);
+  const activeMemberId = useRef(null);
+  const selectedHealthPermissions = useRef(null);
+  const asked = useRef(false);    // Have we already shown the permission sheet?
+  const permissionGranted = useRef(null);
+  const healthStoreGranted = useRef(null);
+  const pedometerGranted = useRef(false);
+  const busy = useRef(false);     // Prevent concurrent syncs
+  const needsYearPass = useRef(false); // the first quick read is done; the year of history follows
+  const busySince = useRef(0);    // when the running sync started (a sync stuck for minutes is dropped)
+  const pendingSync = useRef(null); // an explicit request (the person just allowed health access) that arrived while another sync ran
+  const bleHr = useRef({ sum: 0, n: 0, since: 0, deviceId: null }); // the watch's heart rate, averaged over 30 seconds before it is saved
+  const backfillPending = useRef(null); // the year-long first read is marked done only after it was uploaded
+  const healthUpdates = useRef(null);
+  const sensorSyncTimer = useRef(null);
+  const syncRef = useRef(null);
+  const last = useRef(null);      // Last telemetry payload sent to the web app
+  const live = useRef({ steps: 0, sensorSteps: 0, sleepMinutes: 0, sub: null }); // Fallback state
+
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const [webKey, setWebKey] = useState(0); // Increment to force WebView reload
+  const [urlIndex, setUrlIndex] = useState(0);
+  const activeCandidates = useMemo(() => buildCandidates(), [webKey]);
+  const activeWebUrl = activeCandidates[urlIndex % activeCandidates.length];
+
+  const handleUrlFailure = useCallback(() => {
+    if (webReady.current) return;
+    if (urlIndex < activeCandidates.length - 1) {
+      console.log(`[WebView] Trying candidate ${urlIndex + 2}: ${activeCandidates[urlIndex + 1]}`);
+      setUrlIndex((idx) => idx + 1);
+    } else {
+      console.warn('[WebView] All web candidates failed:', activeCandidates);
+      setFailed(true);
+      setLoading(false);
+    }
+  }, [urlIndex, activeCandidates]);
+
+  // Avoid leaving the user on an indefinite splash screen when the local Vite server is unavailable.
+  useEffect(() => {
+    if (!loading || failed || webReady.current) return undefined;
+    const timer = setTimeout(() => {
+      if (!webReady.current) {
+        handleUrlFailure();
+      }
+    }, 5000);
+    return () => clearTimeout(timer);
+  }, [loading, failed, urlIndex, handleUrlFailure]);
+
+  const readBattery = async () => {
+    try {
+      const lvl = await Battery.getBatteryLevelAsync();
+      return lvl >= 0 ? Math.round(lvl * 100) : null;
+    } catch {
+      return null;
+    }
+  };
+
+  // ── Push payload into the web app ─────────────────────────────────────────
+  // Sets window.__LATEST_HEALTH_TELEMETRY__ + dispatches 'nativeHealthTelemetry' event.
+  // The web app's nativeBridge.js listens for this event.
+  const push = useCallback((payload) => {
+    last.current = payload;
+    const js = `
+      (function(){try{
+        var p=${JSON.stringify(payload)};
+        window.__LATEST_HEALTH_TELEMETRY__=p;
+        window.dispatchEvent(new CustomEvent('nativeHealthTelemetry',{detail:p}));
+        if(typeof window.onNativeHealthTelemetry==='function') window.onNativeHealthTelemetry(p);
+      }catch(e){}}()); true;`;
+    web.current?.injectJavaScript(js);
+  }, []);
+
+  const pushBle = useCallback((event, data) => {
+    const js = `(function(){try{window.dispatchEvent(new CustomEvent('nativeBle',{detail:${JSON.stringify({ event, data })}}));}catch(e){}}()); true;`;
+    web.current?.injectJavaScript(js);
+  }, []);
+
+  // Connect a watch over Bluetooth: its heart rate goes live to the screen and, every 30 seconds, to the server
+  const connectWatch = useCallback(async (deviceId, { quiet = false, name = '' } = {}) => {
+    let paired = false;
+    try {
+      // Pair through Android first, like the phone's own Bluetooth screen, so it also shows as saved there
+      if (!quiet) {
+        pushBle('state', { state: 'pairing_may_prompt' });
+        paired = (await ble.pair(deviceId)) === 'bonded';
+        pushBle('savedList', await ble.listSaved());
+        pushBle('state', { state: 'connecting' });
+      }
+      const dev = await ble.connect(deviceId, {
+        onHeartRate: (hr) => {
+          pushBle('heartRate', hr);
+          const b = bleHr.current;
+          if (!b.since) b.since = hr.ts;
+          b.sum += hr.bpm; b.n += 1; b.deviceId = deviceId;
+          if (hr.ts - b.since >= 30_000 && b.n > 0 && token.current) {
+            const value = Math.round(b.sum / b.n);
+            const slot = Math.floor(hr.ts / 30_000);
+            bleHr.current = { sum: 0, n: 0, since: hr.ts, deviceId };
+            uploadWithRefresh([{ provider: 'ble_watch', metric: 'heart_rate', externalId: `ble-${String(deviceId).replace(/[^a-zA-Z0-9]/g, '')}-hr-${slot}`, value, unit: 'bpm', aggregation: 'instant', recordedAt: new Date(hr.ts).toISOString() }], ['heart_rate'])
+              .then(() => pushBle('saved', { bpm: value, ts: hr.ts }))
+              .catch((e) => console.log('[BLE] upload failed:', e?.message));
+          }
+        },
+        onSpo2: (o) => {
+          // a blood-oxygen reading from the watch is saved at once
+          if (!token.current) return;
+          uploadWithRefresh([{ provider: 'ble_watch', metric: 'spo2', externalId: `ble-${String(deviceId).replace(/[^a-zA-Z0-9]/g, '')}-spo2-${Math.floor(o.ts / 60_000)}`, value: o.percent, unit: '%', aggregation: 'instant', recordedAt: new Date(o.ts).toISOString() }], ['spo2'])
+            .then(() => pushBle('saved', { bpm: null, ts: o.ts }))
+            .catch((e) => console.log('[BLE] spo2 upload failed:', e?.message));
+        },
+        onBattery: (b) => pushBle('battery', b),
+        onState: (st) => pushBle('state', { state: st }),
+        onServices: (l) => pushBle('services', l),
+      });
+      await SecureStore.setItemAsync('ble_watch_id', String(deviceId)).catch(() => {});
+      pushBle('connectedDevice', { ...dev, quiet });
+    } catch (e) {
+      if (!quiet && paired) {
+        // Android paired it, but it gives no live heart rate over Bluetooth
+        pushBle('paired', { id: deviceId, name });
+        return;
+      }
+      pushBle('state', { state: 'disconnected' });
+      if (!quiet) pushBle('error', { message: 'PAIR_FAILED' });
+    }
+  }, [pushBle]);
+
+  // ── Master sync: permission → read → push → upload ────────────────────────
+  const sync = useCallback(
+    async ({ prompt = false, force = false, permissions = null, isInitialLogin = false, backfill = false } = {}) => {
+      if (busy.current) {
+        if (Date.now() - busySince.current < 90_000) {
+          // never lose an explicit request such as "the person just allowed health access": run it as soon as this one ends
+          if (prompt || force || (Array.isArray(permissions) && permissions.length > 0)) pendingSync.current = { prompt, force, permissions, isInitialLogin, backfill };
+          return;
+        }
+        console.log('[Health] the last sync was stuck for over 90 seconds; starting again');
+      }
+      busy.current = true;
+      busySince.current = Date.now();
+      try {
+        const battery = await readBattery();
+        const base = {
+          type: 'HEALTH_TELEMETRY',
+          platform: Platform.OS,
+          source: SOURCE,
+          battery,
+          fetchedAt: new Date().toISOString(),
+          isNativeApp: true, // Tells the web app to hide the fake phone frame
+        };
+
+        // Until the person has chosen what to share (the permission step in the app), do not open the phone's sheet.
+        const hasChoice = (Array.isArray(permissions) && permissions.length > 0)
+          || (Array.isArray(selectedHealthPermissions.current) && selectedHealthPermissions.current.length > 0)
+          || asked.current;
+        if (!prompt && !force && !hasChoice) return;
+
+        const state = nativeHealthState();
+        let selected = (Array.isArray(permissions) && permissions.length > 0)
+          ? permissions
+          : (Array.isArray(selectedHealthPermissions.current) && selectedHealthPermissions.current.length > 0)
+          ? selectedHealthPermissions.current
+          : ALL_HEALTH_METRICS;
+
+        if (prompt || force || !asked.current) {
+          const r = await requestHealthPermissions(selected);
+          selectedHealthPermissions.current = selected;
+          asked.current = true;
+          permissionGranted.current = r.granted;
+          healthStoreGranted.current = r.healthStoreGranted;
+          pedometerGranted.current = Boolean(r.pedometerGranted);
+          const scope = activeMemberId.current || 'unknown-member';
+          await SecureStore.setItemAsync(memberStorageKey('health_permissions_selected', scope), JSON.stringify(selected)).catch(() => {});
+          await SecureStore.setItemAsync(memberStorageKey('health_asked', scope), '1').catch(() => {});
+          await SecureStore.setItemAsync(memberStorageKey('health_permission_granted', scope), String(permissionGranted.current)).catch(() => {});
+          await SecureStore.setItemAsync(memberStorageKey('health_store_granted', scope), String(healthStoreGranted.current)).catch(() => {});
+          await SecureStore.setItemAsync(memberStorageKey('pedometer_granted', scope), String(pedometerGranted.current)).catch(() => {});
+          if (!r.granted) {
+            push({
+              ...base,
+              status: 'permission_denied',
+              reason: r.reason,
+              today: { steps: 0 },
+              history: [],
+              liveSteps: 0,
+              batteryLevel: battery,
+            });
+            return;
+          }
+        }
+        selected = Array.isArray(selectedHealthPermissions.current) ? selectedHealthPermissions.current : selected;
+        const wantsSteps = selected.includes('steps');
+        const startPedometer = async (initialStoreSteps = 0) => {
+          if (!wantsSteps || !pedometerGranted.current || live.current.sub) return;
+          const sensorKey = memberStorageKey(
+            'phone_pedometer_steps',
+            `${activeMemberId.current || 'unknown-member'}:${localDayKey()}`,
+          );
+          const storeNum = Number(initialStoreSteps) || 0;
+          const storedSteps = Number(await SecureStore.getItemAsync(sensorKey).catch(() => '0')) || 0;
+          // When Health Connect / HealthKit reports a reading, that is the authoritative baseline
+          const baseline = storeNum > 0 ? storeNum : Math.max(live.current.sensorSteps || 0, storedSteps);
+          live.current.sensorSteps = baseline;
+          if (storeNum > 0 && activeMemberId.current) {
+            SecureStore.setItemAsync(sensorKey, String(storeNum)).catch(() => {});
+          }
+          const subscription = await startLiveSteps((count) => {
+            const previous = live.current.sensorSteps || 0;
+            const next = Math.max(previous, Number(count) || 0);
+            if (next <= previous) return;
+            live.current.sensorSteps = next;
+            if (activeMemberId.current) SecureStore.setItemAsync(sensorKey, String(next)).catch(() => {});
+
+            const current = last.current;
+            if (current) {
+              const storeSteps = Number(current.today?.steps) || 0;
+              const visibleSteps = Math.max(storeSteps, next);
+              // calories and distance stay exactly what the phone measured; only the step count moves live
+              const visibleCalories = Number(current.today?.activeCalories) || null;
+              const visibleDistance = Number(current.today?.distanceM) || null;
+              const useSensor = next > storeSteps;
+
+              push({
+                ...current,
+                status: visibleSteps > 0 ? 'ok' : current.status,
+                stepSource: useSensor ? 'phone_pedometer' : (current.stepSource || SOURCE),
+                today: {
+                  ...(current.today || {}),
+                  steps: visibleSteps,
+                  activeCalories: visibleCalories,
+                  distanceM: visibleDistance,
+                },
+                liveSteps: visibleSteps,
+                health: {
+                  ...(current.health || {}),
+                  steps: { today: visibleSteps, unit: 'count' },
+                  calories: { activeToday: visibleCalories, unit: 'kcal' },
+                  distance: { todayMeters: visibleDistance, unit: 'm' },
+                },
+              });
+            }
+
+            if (sensorSyncTimer.current) clearTimeout(sensorSyncTimer.current);
+            sensorSyncTimer.current = setTimeout(() => syncRef.current?.(), 15_000);
+          }, baseline);
+          live.current.sub = subscription;
+        };
+
+        // A) Health store not usable → fallback to the phone step sensor
+        if (!state.ok) {
+          await startPedometer();
+          const sensorSteps = live.current.sensorSteps || 0;
+          // the phone's step sensor counts steps only: calories and distance are not guessed from them
+          const sensorCalories = null;
+          const sensorDistance = null;
+          const payload = {
+            ...base,
+            status: sensorSteps > 0 ? 'sensor_only' : 'unavailable',
+            reason: state.reason,
+            source: sensorSteps > 0 ? 'phone_pedometer' : 'none',
+            stepSource: 'phone_pedometer',
+            today: {
+              steps: sensorSteps,
+              activeCalories: sensorCalories,
+              distanceM: sensorDistance,
+              sleepMinutes: live.current.sleepMinutes || 0,
+            },
+            history: [],
+            liveSteps: sensorSteps,
+            batteryLevel: battery,
+            health: {
+              steps: { today: sensorSteps, unit: 'count' },
+              calories: { activeToday: sensorCalories, unit: 'kcal' },
+              distance: { todayMeters: sensorDistance, unit: 'm' },
+              sleep: { durationMinutes: live.current.sleepMinutes || 0, unit: 'minutes' },
+              source: 'PHONE_PEDOMETER',
+            },
+          };
+          push({
+            ...payload,
+          });
+          if (token.current && sensorSteps > 0) {
+            try {
+              const samples = buildSamples(
+                { steps: sensorSteps, activeCalories: sensorCalories, distanceM: sensorDistance },
+                [],
+                { stepProvider: 'phone_pedometer', stepDeviceId: 'phone-motion-sensor' },
+              );
+              const upload = await uploadWithRefresh(samples, ['steps', 'calories', 'distance']);
+              push({ ...payload, databaseSync: { status: 'saved', accepted: upload.accepted, uploaded: upload.uploaded } });
+            } catch (sensorErr) {
+              console.log('[Health] sensor upload error:', sensorErr?.message);
+              push({ ...payload, databaseSync: { status: 'error', message: sensorErr?.message || 'Sensor sync failed' } });
+            }
+          }
+          return;
+        }
+
+        if (healthStoreGranted.current === true && !healthUpdates.current) {
+          healthUpdates.current = await observeHealthUpdates(() => sync(), selectedHealthPermissions.current).catch((e) => {
+            console.log('[Health] observer setup failed:', e?.message);
+            return null;
+          });
+        }
+
+        // C) Read real data from Google Health Connect / Apple HealthKit
+        let today;
+        let history;
+        if (!selected.length) {
+          today = {
+            steps: 0, activeCalories: null, distanceM: null, heartRate: null,
+            hrvMs: null, spo2: null, bloodGlucose: null, bloodPressureSystolic: null,
+            bloodPressureDiastolic: null, respiratoryRate: null, weightKg: null, sleepMinutes: 0,
+          };
+          history = [];
+        } else {
+          // A null grant state means the native key has not been restored yet.
+          // Incremental Sync vs Initial 30-Day Sync:
+          // When a user logs in for the first time, fetch the previous 30 days.
+          // On later syncs (foreground, 5-min intervals, end-of-day background sync),
+          // check what was the user's lastSync from SecureStore and fetch from that day up to today.
+          // Always fetch full 30-day history on every sync (auto or manual) so that
+          // no past days show 0 steps and the complete 30-day timeline is persisted to the database.
+          // the first sync after this update reads a whole year (so the 3-month and year views have data); later syncs read 30 days
+          const memberScope = activeMemberId.current || 'unknown-member';
+          const backfillKey = memberStorageKey('health_backfill_365_measured', memberScope);
+          const backfilled = (await SecureStore.getItemAsync(backfillKey).catch(() => null)) === '1';
+          // The first read is the last 30 days only, so today's numbers reach the screen and the server within seconds.
+          // The year of history for the 3-month and year views is read straight after, in a second pass.
+          const daysToFetch = backfill && !backfilled ? 365 : 30;
+          needsYearPass.current = !backfilled && !backfill;
+
+          let freshHistory = [];
+          [today, freshHistory] = await Promise.all([
+            readToday(selected),
+            readStepHistory(daysToFetch, selected),
+          ]);
+          backfillPending.current = backfill && !backfilled && freshHistory.length > 30 ? backfillKey : null;
+
+          // Merge fresh incremental history into cached in-memory history
+          const mergedMap = new Map();
+          if (Array.isArray(last.current?.history)) {
+            for (const h of last.current.history) {
+              if (h?.date) mergedMap.set(h.date, h);
+            }
+          }
+          for (const h of freshHistory) {
+            if (h?.date) mergedMap.set(h.date, h);
+          }
+          history = Array.from(mergedMap.values()).sort((a, b) => b.date.localeCompare(a.date));
+        }
+
+        let stepProvider = SOURCE;
+        if (wantsSteps && pedometerGranted.current) {
+          const storeSteps = today.steps || 0;
+          await startPedometer(storeSteps);
+          const sensorSteps = live.current.sensorSteps || 0;
+          // When a user connects with a wearable (Fitbit, Whoop, Google Fit, Samsung Health, etc.),
+          // default phone and wearable steps are NEVER added together; we choose the best reading:
+          const maxSteps = Math.max(storeSteps, sensorSteps);
+          today.steps = maxSteps;
+          stepProvider = sensorSteps > storeSteps ? 'phone_pedometer' : SOURCE;
+        }
+
+        const hasData =
+          today.steps > 0 ||
+          history.some((d) => d.steps > 0) ||
+          Boolean(
+            today.heartRate ||
+              today.hrvMs ||
+              today.spo2 ||
+              today.bloodGlucose ||
+              today.bloodPressureSystolic ||
+              today.bloodPressureDiastolic ||
+              today.respiratoryRate ||
+              today.sleepMinutes ||
+              today.activeCalories ||
+              today.distanceM ||
+              today.weightKg
+          );
+
+        const payload = {
+          ...base,
+          status: hasData ? 'ok' : 'no_data',
+          reason: hasData
+            ? null
+            : Platform.OS === 'android'
+            ? 'NO_SOURCE_APP'
+            : 'NO_DATA_OR_DENIED',
+          today,
+          history,
+          stepSource: stepProvider,
+          // Compatibility with existing web app frontend (AuthContext + HomeScreen)
+          liveSteps: today.steps,
+          batteryLevel: battery,
+          permissionGranted: hasData ? true : permissionGranted.current,
+          healthAvailable: hasData || permissionGranted.current === true,
+          healthAuthorized: hasData || permissionGranted.current === true,
+          healthSource: SOURCE.toUpperCase(),
+          health: {
+            steps: { today: today.steps, unit: 'count' },
+            calories: { activeToday: today.activeCalories ?? 0, unit: 'kcal' },
+            distance: { todayMeters: today.distanceM ?? 0, unit: 'm' },
+            heartRate: today.heartRate
+              ? { latest: today.heartRate.latest, average: today.heartRate.avg, unit: 'bpm' }
+              : null,
+            hrv: today.hrvMs ? { latest: today.hrvMs, unit: 'ms' } : null,
+            spo2: today.spo2 != null ? { latest: Math.round(today.spo2 <= 1 ? today.spo2 * 100 : (today.spo2 > 100 ? today.spo2 / 100 : today.spo2)), unit: '%' } : null,
+            bloodGlucose: today.bloodGlucose ? { latestMgDl: today.bloodGlucose, unit: 'mg/dL' } : null,
+            bloodPressure: today.bloodPressureSystolic && today.bloodPressureDiastolic
+              ? { systolic: today.bloodPressureSystolic, diastolic: today.bloodPressureDiastolic, unit: 'mmHg' }
+              : null,
+            respiratoryRate: today.respiratoryRate ? { latest: today.respiratoryRate, unit: 'count/min' } : null,
+            weight: today.weightKg ? { latestKg: today.weightKg, unit: 'kg' } : null,
+            sleep: { durationMinutes: today.sleepMinutes ?? 0, unit: 'minutes' },
+            source: SOURCE.toUpperCase(),
+            fetchedAt: base.fetchedAt,
+          },
+        };
+
+        push(payload);
+
+        // D) Upload fresh captured samples directly to PostgreSQL database
+        if (token.current) {
+          const samples = buildSamples(today, history, {
+            stepProvider,
+            stepDeviceId: stepProvider === 'phone_pedometer' ? 'phone-motion-sensor' : null,
+          });
+          // today hour by hour, for the Day view of steps, calories and heart rate
+          try { samples.push(...buildHourlySamples(await readHourlyToday(selectedHealthPermissions.current))); } catch (e) { console.log('[Health] hourly read:', e?.message); }
+          try {
+            const upload = await uploadWithRefresh(samples, selectedHealthPermissions.current);
+            if (backfillPending.current) { await SecureStore.setItemAsync(backfillPending.current, '1').catch(() => {}); backfillPending.current = null; }
+            if (needsYearPass.current) { needsYearPass.current = false; setTimeout(() => syncRef.current?.({ backfill: true }), 2000); }
+            const memberScope = activeMemberId.current || 'unknown-member';
+            await SecureStore.setItemAsync(
+              memberStorageKey('last_health_sync_time', memberScope),
+              new Date().toISOString()
+            ).catch(() => {});
+            push({ ...payload, databaseSync: { status: 'saved', accepted: upload.accepted, uploaded: upload.uploaded } });
+          } catch (e) {
+            console.log('[Health] upload failed:', e?.message);
+            if (e?.message?.includes('member_inactive') || e?.message?.includes('user_not_found') || e?.message?.includes('401')) {
+              token.current = null;
+              await SecureStore.deleteItemAsync('auth_token').catch(() => {});
+              await SecureStore.deleteItemAsync('auth_member_id').catch(() => {});
+            }
+            push({ ...payload, databaseSync: { status: 'error', message: e?.message || 'Upload failed' } });
+          }
+        }
+        // ── Auto-Check Unread Server Notifications for Native Lockscreen / Heads-Up Popup ──
+        if (token.current && API_URL && Notifications) {
+          try {
+            const nRes = await fetch(`${API_URL}/v1/notifications?limit=5`, {
+              headers: { Authorization: `Bearer ${token.current}` },
+            });
+            if (nRes.ok) {
+              const nData = await nRes.json();
+              const unreadList = (nData?.notifications || []).filter(
+                (n) => n.status !== 'read' && n.status !== 'dismissed'
+              );
+              if (unreadList.length > 0) {
+                const top = unreadList[0];
+                const lastPopKey = memberStorageKey('last_native_pop_id', activeMemberId.current || 'unknown-member');
+                const lastPopId = await SecureStore.getItemAsync(lastPopKey).catch(() => null);
+                if (top.id !== lastPopId) {
+                  await SecureStore.setItemAsync(lastPopKey, top.id).catch(() => {});
+                  await popHeadsUpNotification({
+                    title: top.title,
+                    body: top.body,
+                    priority: top.priority,
+                    category: top.category,
+                    data: top,
+                  });
+                }
+              }
+            }
+          } catch (e) {
+            console.log('[Health] Notification server check notice:', e?.message);
+          }
+        }
+      } catch (e) {
+        console.log('[Health] sync error:', e?.message);
+      } finally {
+        busy.current = false;
+        const next = pendingSync.current;
+        if (next) { pendingSync.current = null; setTimeout(() => syncRef.current?.(next), 0); }
+      }
+    },
+    [push]
+  );
+  syncRef.current = sync;
+
+  // Uploads to the server. If the login has expired (401), get a new one with the refresh token and try once more.
+  const uploadWithRefresh = async (samples, permissions) => {
+    try {
+      return await uploadHealth({ apiBase: API_URL, token: token.current, samples, permissions });
+    } catch (err) {
+      if (!String(err?.message || '').includes('→ 401') || !refreshTokenRef.current) throw err;
+      const fresh = await refreshAuth({ apiBase: API_URL, refreshToken: refreshTokenRef.current });
+      if (!fresh) throw err;
+      token.current = fresh.accessToken;
+      refreshTokenRef.current = fresh.refreshToken;
+      await SecureStore.setItemAsync('auth_token', fresh.accessToken).catch(() => {});
+      await SecureStore.setItemAsync('auth_refresh', fresh.refreshToken).catch(() => {});
+      // keep the app screens signed in with the same new login
+      web.current?.injectJavaScript(`(function(){try{localStorage.setItem('wellness_token',${JSON.stringify(fresh.accessToken)});localStorage.setItem('wellness_refresh',${JSON.stringify(fresh.refreshToken)});window.dispatchEvent(new CustomEvent('auth:refreshed',{detail:{token:${JSON.stringify(fresh.accessToken)}}}));}catch(e){}})(); true;`);
+      return uploadHealth({ apiBase: API_URL, token: token.current, samples, permissions });
+    }
+  };
+
+  // ── Restore session and sync on startup ───────────────────────────────────
+  useEffect(() => {
+    setupNotificationChannels();
+    if (Notifications) {
+      (async () => {
+        try {
+          const { status: existingStatus } = await Notifications.getPermissionsAsync();
+          let finalStatus = existingStatus;
+          if (existingStatus !== 'granted') {
+            const { status } = await Notifications.requestPermissionsAsync();
+            finalStatus = status;
+          }
+          console.log('[App] Push notification permission status:', finalStatus);
+        } catch (err) {
+          console.log('[App] Push permission error:', err?.message);
+        }
+      })();
+
+      const responseSub = Notifications.addNotificationResponseReceivedListener?.((response) => {
+        const notifData = response?.notification?.request?.content?.data || {};
+        const js = `(function(){try{window.dispatchEvent(new CustomEvent('nativeNotificationTap',{detail:${JSON.stringify(notifData)}}));}catch(e){}}()); true;`;
+        web.current?.injectJavaScript(js);
+      });
+
+      return () => {
+        responseSub?.remove?.();
+      };
+    }
+  }, []);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        token.current = await SecureStore.getItemAsync('auth_token');
+        refreshTokenRef.current = await SecureStore.getItemAsync('auth_refresh');
+        activeMemberId.current = await SecureStore.getItemAsync('auth_member_id');
+        const scope = activeMemberId.current || 'unknown-member';
+        asked.current = (await SecureStore.getItemAsync(memberStorageKey('health_asked', scope))) === '1';
+        const savedPermission = await SecureStore.getItemAsync(memberStorageKey('health_permission_granted', scope));
+        permissionGranted.current = savedPermission === 'true' ? true : savedPermission === 'false' ? false : null;
+        const storePermission = await SecureStore.getItemAsync(memberStorageKey('health_store_granted', scope));
+        healthStoreGranted.current = storePermission === 'true' ? true : storePermission === 'false' ? false : null;
+        pedometerGranted.current = (await SecureStore.getItemAsync(memberStorageKey('pedometer_granted', scope))) === 'true';
+        const savedPermissions = await SecureStore.getItemAsync(memberStorageKey('health_permissions_selected', scope));
+        if (savedPermissions) {
+          try { selectedHealthPermissions.current = JSON.parse(savedPermissions); } catch {}
+        }
+        if (activeMemberId.current) {
+          const sensorKey = memberStorageKey('phone_pedometer_steps', `${activeMemberId.current}:${localDayKey()}`);
+          live.current.sensorSteps = Number(await SecureStore.getItemAsync(sensorKey).catch(() => '0')) || 0;
+        }
+        if (token.current) {
+          sync();
+          // the watch that was connected last time connects again by itself, if it is in range
+          const watchId = await SecureStore.getItemAsync('ble_watch_id').catch(() => null);
+          if (watchId) setTimeout(() => connectWatch(watchId, { quiet: true }), 4000);
+        }
+      } catch (e) {
+        console.log('[Health] SecureStore restore error:', e?.message);
+      }
+    })();
+  }, [sync, connectWatch]);
+
+  // ── Foreground refresh + 5-min interval ──────────────────────────────────
+  useEffect(() => {
+    const appStateSub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') sync();
+    });
+    const interval = setInterval(() => {
+      if (AppState.currentState === 'active') sync();
+    }, SYNC_EVERY_MS);
+
+    return () => {
+      appStateSub.remove();
+      clearInterval(interval);
+      // Unsubscribe pedometer
+      live.current.sub?.remove?.();
+    };
+  }, [sync]);
+
+  // ── Messages from the web app ─────────────────────────────────────────────
+  const onMessage = async (event) => {
+    let m;
+    try {
+      m = JSON.parse(event.nativeEvent.data);
+    } catch {
+      return;
+    }
+
+    switch (m.type) {
+      // Sent by the web app right after OTP verification succeeds
+      case 'LOGIN_SUCCESS':
+        token.current = m.token;
+        refreshTokenRef.current = m.refreshToken || null;
+        if (m.refreshToken) await SecureStore.setItemAsync('auth_refresh', m.refreshToken).catch(() => {});
+        else await SecureStore.deleteItemAsync('auth_refresh').catch(() => {});
+        activeMemberId.current = String(m.memberId || (m.member && m.member.id) || 'unknown-member');
+        await SecureStore.setItemAsync('auth_token', m.token).catch(() => {});
+        await SecureStore.setItemAsync('auth_member_id', activeMemberId.current).catch(() => {});
+        if (m.member) {
+          await SecureStore.setItemAsync('auth_member_data', JSON.stringify(m.member)).catch(() => {});
+        }
+        {
+          const scope = activeMemberId.current;
+          asked.current = (await SecureStore.getItemAsync(memberStorageKey('health_asked', scope))) === '1';
+          const savedPermission = await SecureStore.getItemAsync(memberStorageKey('health_permission_granted', scope));
+          permissionGranted.current = savedPermission === 'true' ? true : savedPermission === 'false' ? false : null;
+          const storePermission = await SecureStore.getItemAsync(memberStorageKey('health_store_granted', scope));
+          healthStoreGranted.current = storePermission === 'true' ? true : storePermission === 'false' ? false : null;
+          pedometerGranted.current = (await SecureStore.getItemAsync(memberStorageKey('pedometer_granted', scope))) === 'true';
+          const savedPermissions = await SecureStore.getItemAsync(memberStorageKey('health_permissions_selected', scope));
+          try { selectedHealthPermissions.current = savedPermissions ? JSON.parse(savedPermissions) : []; } catch { selectedHealthPermissions.current = []; }
+          if (Array.isArray(m.permissions)) {
+            const validPermissions = m.permissions.filter((permission) =>
+              ['steps', 'distance', 'calories', 'heart_rate', 'hrv', 'spo2', 'blood_pressure_systolic', 'blood_pressure_diastolic', 'blood_glucose', 'respiratory_rate', 'weight', 'sleep'].includes(permission)
+            );
+            selectedHealthPermissions.current = validPermissions;
+            await SecureStore.setItemAsync(
+              memberStorageKey('health_permissions_selected', scope),
+              JSON.stringify(validPermissions),
+            ).catch(() => {});
+          }
+          const sensorKey = memberStorageKey('phone_pedometer_steps', `${scope}:${localDayKey()}`);
+          live.current.sensorSteps = Number(await SecureStore.getItemAsync(sensorKey).catch(() => '0')) || 0;
+        }
+        // Sync telemetry in background without interrupting login flow with blocking permission prompts
+        await sync({ prompt: false, force: false, permissions: selectedHealthPermissions.current, isInitialLogin: true });
+        break;
+
+      case 'LOGOUT':
+        token.current = null;
+        refreshTokenRef.current = null;
+        await SecureStore.deleteItemAsync('auth_refresh').catch(() => {});
+        activeMemberId.current = null;
+        asked.current = false;
+        selectedHealthPermissions.current = null;
+        permissionGranted.current = null;
+        healthStoreGranted.current = null;
+        pedometerGranted.current = false;
+        healthUpdates.current?.remove?.();
+        healthUpdates.current = null;
+        await SecureStore.deleteItemAsync('auth_token').catch(() => {});
+        await SecureStore.deleteItemAsync('auth_member_id').catch(() => {});
+        live.current.sub?.remove?.();
+        live.current.sub = null;
+        if (sensorSyncTimer.current) clearTimeout(sensorSyncTimer.current);
+        sensorSyncTimer.current = null;
+        live.current = { steps: 0, sensorSteps: 0, sleepMinutes: 0, sub: null };
+        ble.disconnect().catch(() => {});
+        break;
+
+      case 'BLE_SCAN_START':
+        try {
+          pushBle('scanState', { scanning: true });
+          await ble.startScan(
+            (d) => pushBle('device', d),
+            (e) => pushBle('error', { message: e?.message }),
+            (g) => pushBle('diag', g),
+          );
+          setTimeout(() => { ble.stopScan(); pushBle('scanState', { scanning: false }); }, 15000);
+        } catch (e) {
+          pushBle('scanState', { scanning: false });
+          pushBle('error', { message: e?.message || 'Bluetooth scan failed' });
+        }
+        break;
+
+      case 'BLE_LIST_SAVED':
+        pushBle('savedList', await ble.listSaved());
+        break;
+
+      case 'BLE_LIST_CONNECTED':
+        pushBle('connectedList', await ble.listConnected());
+        break;
+
+      case 'BLE_SCAN_STOP':
+        ble.stopScan();
+        pushBle('scanState', { scanning: false });
+        break;
+
+      case 'BLE_CONNECT':
+        connectWatch(m.deviceId, { name: m.name || '' });
+        break;
+
+      case 'BLE_DISCONNECT':
+        await ble.disconnect();
+        await SecureStore.deleteItemAsync('ble_watch_id').catch(() => {});
+        bleHr.current = { sum: 0, n: 0, since: 0, deviceId: null };
+        pushBle('state', { state: 'disconnected' });
+        break;
+
+      case 'REQUEST_HEALTH_PERMISSIONS':
+        if (m.memberId) activeMemberId.current = String(m.memberId);
+        sync({ prompt: true, force: true, permissions: m.permissions });
+        break;
+
+      case 'REVOKE_HEALTH_ACCESS':
+        if (m.memberId) activeMemberId.current = String(m.memberId);
+        selectedHealthPermissions.current = [];
+        permissionGranted.current = false;
+        healthStoreGranted.current = false;
+        pedometerGranted.current = false;
+        healthUpdates.current?.remove?.();
+        healthUpdates.current = null;
+        live.current.sub?.remove?.();
+        live.current.sub = null;
+        if (sensorSyncTimer.current) clearTimeout(sensorSyncTimer.current);
+        sensorSyncTimer.current = null;
+        {
+          const scope = activeMemberId.current || 'unknown-member';
+          SecureStore.setItemAsync(memberStorageKey('health_permissions_selected', scope), '[]').catch(() => {});
+          SecureStore.setItemAsync(memberStorageKey('health_asked', scope), '1').catch(() => {});
+          SecureStore.setItemAsync(memberStorageKey('health_permission_granted', scope), 'false').catch(() => {});
+          SecureStore.setItemAsync(memberStorageKey('health_store_granted', scope), 'false').catch(() => {});
+          SecureStore.setItemAsync(memberStorageKey('pedometer_granted', scope), 'false').catch(() => {});
+        }
+        sync();
+        break;
+
+      // The app opens the phone's camera, gallery or file picker itself and hands the file back to the page.
+      // (A web page's own file chooser is unreliable inside a phone app; this always works and asks for permission properly.)
+      case 'PICK_MEDIA': {
+        const reply = (payload) => web.current?.injectJavaScript(
+          `(function(){try{window.dispatchEvent(new CustomEvent('nativeMedia',{detail:${JSON.stringify({ id: m.id, ...payload })}}));}catch(e){}})(); true;`,
+        );
+        try {
+          if (m.kind === 'camera') {
+            let perm = await ImagePicker.getCameraPermissionsAsync();
+            if (!perm.granted && perm.canAskAgain) perm = await ImagePicker.requestCameraPermissionsAsync();
+            if (!perm.granted) {
+              reply({ status: 'denied', canAskAgain: perm.canAskAgain });
+              if (!perm.canAskAgain) Linking.openSettings().catch(() => {});
+              break;
+            }
+            const res = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.7, base64: true, cameraType: ImagePicker.CameraType.back });
+            const asset = res.canceled ? null : res.assets?.[0];
+            reply(asset?.base64 ? { status: 'ok', base64: asset.base64, mime: asset.mimeType || 'image/jpeg', name: 'photo.jpg' } : { status: 'canceled' });
+          } else if (m.kind === 'gallery') {
+            const res = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.7, base64: true });
+            const asset = res.canceled ? null : res.assets?.[0];
+            reply(asset?.base64 ? { status: 'ok', base64: asset.base64, mime: asset.mimeType || 'image/jpeg', name: asset.fileName || 'photo.jpg' } : { status: 'canceled' });
+          } else {
+            // a photo or a PDF from the phone's files
+            const res = await DocumentPicker.getDocumentAsync({ type: m.kind === 'file' ? '*/*' : ['application/pdf', 'image/*'], copyToCacheDirectory: true });
+            const asset = res.canceled ? null : res.assets?.[0];
+            if (!asset) { reply({ status: 'canceled' }); break; }
+            const blob = await (await fetch(asset.uri)).blob();
+            const base64 = await new Promise((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onerror = () => reject(new Error('Could not read the file'));
+              reader.onloadend = () => resolve(String(reader.result).split(',')[1] || '');
+              reader.readAsDataURL(blob);
+            });
+            reply({ status: 'ok', base64, mime: asset.mimeType || blob.type || 'application/pdf', name: asset.name || 'document' });
+          }
+        } catch (e) {
+          reply({ status: 'error', message: e?.message || 'Could not open it' });
+        }
+        break;
+      }
+
+      // The meal scanner asks for the camera. Android shows its own permission box; if it was refused for good, open Settings.
+      case 'REQUEST_CAMERA_PERMISSION': {
+        let status = 'granted';
+        try {
+          if (Platform.OS === 'android') {
+            const already = await PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.CAMERA);
+            if (!already) {
+              status = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.CAMERA, {
+                title: 'Allow the camera',
+                message: 'FitSure uses the camera to scan your meals and medicines.',
+                buttonPositive: 'Allow',
+                buttonNegative: 'Not now',
+              });
+              if (status === 'never_ask_again') Linking.openSettings().catch(() => {});
+            }
+          }
+        } catch (e) {
+          status = 'error';
+        }
+        web.current?.injectJavaScript(`(function(){try{window.dispatchEvent(new CustomEvent('nativeCameraPermission',{detail:{status:${JSON.stringify(String(status))}}}));}catch(e){}})(); true;`);
+        break;
+      }
+
+      case 'SYNC_MOBILE_HEALTH':
+      case 'PULL_DOWN_SYNC':
+        sync();
+        break;
+
+      case 'GET_STORED_AUTH':
+        try {
+          const storedToken = await SecureStore.getItemAsync('auth_token');
+          const storedMember = await SecureStore.getItemAsync('auth_member_data');
+          const storedRefresh = await SecureStore.getItemAsync('auth_refresh');
+          if (storedRefresh) refreshTokenRef.current = storedRefresh;
+          if (storedToken) {
+            token.current = storedToken;
+            const js = `(function() {
+              try {
+                if (window.onNativeAuthRestored) {
+                  window.onNativeAuthRestored(${JSON.stringify({ token: storedToken, refreshToken: storedRefresh || null, member: storedMember ? JSON.parse(storedMember) : null })});
+                }
+              } catch(e) {}
+            })(); true;`;
+            web.current?.injectJavaScript(js);
+          }
+        } catch(e) {
+          console.log('[App] GET_STORED_AUTH err:', e?.message);
+        }
+        break;
+
+      case 'SAVE_AUTH_SESSION':
+        if (m.token) {
+          token.current = m.token;
+          if (m.refreshToken) {
+            refreshTokenRef.current = m.refreshToken;
+            await SecureStore.setItemAsync('auth_refresh', m.refreshToken).catch(() => {});
+          }
+          await SecureStore.setItemAsync('auth_token', m.token).catch(() => {});
+          if (m.member) {
+            activeMemberId.current = String(m.member.id || m.memberId || 'unknown-member');
+            await SecureStore.setItemAsync('auth_member_id', activeMemberId.current).catch(() => {});
+            await SecureStore.setItemAsync('auth_member_data', JSON.stringify(m.member)).catch(() => {});
+          }
+        }
+        break;
+
+      case 'REQUEST_NATIVE_TELEMETRY':
+        last.current ? push(last.current) : sync();
+        break;
+
+      // Opens Android Health Connect Permissions Screen directly (bypassing general App Info)
+      case 'OPEN_HEALTH_SETUP':
+        if (Platform.OS === 'android') {
+          Linking.openURL('intent:#Intent;action=androidx.health.ACTION_HEALTH_CONNECT_SETTINGS;end')
+            .catch(() => Linking.openURL('intent:#Intent;action=android.health.connect.action.HEALTH_CONNECT_SETTINGS;end'))
+            .catch(() => Linking.openURL('market://details?id=com.google.android.apps.healthdata'))
+            .catch(() => Linking.openSettings());
+        } else {
+          Linking.openSettings();
+        }
+        break;
+
+      case 'WEB_CONSOLE_ERROR':
+        console.error('[WebView JS Error]:', m.message, m.stack || '');
+        break;
+
+      case 'POP_NATIVE_NOTIFICATION':
+      case 'TRIGGER_HEADS_UP_NOTIFICATION':
+        popHeadsUpNotification(m.payload || {});
+        break;
+
+      // The phone's own share sheet (WhatsApp, email, messages...) with a text the page prepared
+      case 'SHARE_TEXT':
+        if (m.message) Share.share({ message: String(m.message).slice(0, 5000), title: m.title || 'FitSure' }).catch(() => {});
+        break;
+
+      // Save a file the page made (a PDF) into the phone's Downloads folder and tell the page, then offer to open it
+      case 'SAVE_FILE': {
+        let result;
+        try {
+          const uri = await require('./modules/fitsure-bluetooth').saveToDownloads(String(m.filename || 'FitSure.pdf'), String(m.base64 || ''), String(m.mime || 'application/pdf'));
+          result = { id: m.id, status: 'ok', name: m.filename };
+          Linking.openURL(uri).catch(() => {});
+        } catch (e) { result = { id: m.id, status: 'error', message: e?.message || 'Could not save the file' }; }
+        web.current?.injectJavaScript(`(function(){try{window.dispatchEvent(new CustomEvent('nativeFileSaved',{detail:${JSON.stringify(result)}}));}catch(e){}}()); true;`);
+        break;
+      }
+
+      case 'DOWNLOAD_PDF':
+      case 'OPEN_URL':
+        if (m.url) {
+          Linking.openURL(m.url).catch((err) => {
+            console.warn('[expo-mobile] Could not open PDF URL via Linking:', err);
+          });
+        }
+        break;
+
+      default:
+        break;
+    }
+  };
+
+  return (
+    <View style={[styles.root, { paddingTop: insets.top }]}>
+      {/* Dark status bar to match Fitsure dark obsidian theme (#050811) */}
+      <StatusBar style="light" backgroundColor="#050811" />
+      <View style={styles.flex}>
+        <WebView
+          key={webKey}
+          ref={web}
+          source={{ uri: activeWebUrl }}
+          style={styles.web}
+          javaScriptEnabled
+          domStorageEnabled
+          originWhitelist={['*']}
+          allowsInlineMediaPlayback
+          mediaPlaybackRequiresUserAction={false}
+          geolocationEnabled
+          mixedContentMode="always"
+          allowFileAccess={true}
+          allowFileAccessFromFileURLs={true}
+          allowUniversalAccessFromFileURLs={true}
+          cacheEnabled={false}
+          cacheMode="LOAD_NO_CACHE"
+          androidLayerType="hardware"
+          scalesPageToFit={false}
+          setSupportMultipleWindows={false}
+          webviewDebuggingEnabled={true}
+          // Injected BEFORE first render so the web app hides the fake phone frame immediately
+          injectedJavaScriptBeforeContentLoaded={`
+            window.__IS_NATIVE_APP__ = true;
+            window.__SAFE_BOTTOM__ = ${Math.round(insets.bottom)};
+            window.useRef = window.useRef || function(initial) { return { current: initial !== undefined ? initial : null }; };
+            window.onerror = function(msg, url, lineNo, columnNo, error) {
+              if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
+                window.ReactNativeWebView.postMessage(JSON.stringify({
+                  type: 'WEB_CONSOLE_ERROR',
+                  message: String(msg) + ' at ' + String(url) + ':' + lineNo,
+                  stack: error ? error.stack : ''
+                }));
+              }
+              return false;
+            };
+            window.onunhandledrejection = function(event) {
+              if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
+                window.ReactNativeWebView.postMessage(JSON.stringify({
+                  type: 'WEB_CONSOLE_ERROR',
+                  message: 'Unhandled Promise Rejection: ' + (event.reason ? (event.reason.message || String(event.reason)) : 'unknown')
+                }));
+              }
+            };
+            true;
+          `}
+          onLoadStart={() => {
+            webReady.current = false;
+            setLoading(true);
+            setFailed(false);
+          }}
+          onLoad={() => {
+            webReady.current = true;
+            setLoading(false);
+            setFailed(false);
+          }}
+          onLoadEnd={() => {
+            webReady.current = true;
+            setLoading(false);
+            // Re-send last known telemetry so the web app has data immediately on reload
+            if (last.current) push(last.current);
+            // Restore persistent auth token directly into web app if present
+            if (token.current) {
+              SecureStore.getItemAsync('auth_member_data').then((savedMem) => {
+                const js = `(function() {
+                  try {
+                    var tok = ${JSON.stringify(token.current)};
+                    var mem = ${savedMem ? JSON.stringify(savedMem) : 'null'};
+                    if (!localStorage.getItem('wellness_token') && tok) {
+                      localStorage.setItem('wellness_token', tok);
+                      if (mem) localStorage.setItem('wellness_member', typeof mem === 'string' ? mem : JSON.stringify(mem));
+                      window.dispatchEvent(new CustomEvent('nativeAuthRestored', { detail: { token: tok, member: mem } }));
+                    }
+                  } catch(e) {}
+                })(); true;`;
+                web.current?.injectJavaScript(js);
+              }).catch(() => {});
+            }
+          }}
+          onError={(syntheticEvent) => {
+            const { nativeEvent } = syntheticEvent;
+            console.warn('[WebView onError]:', nativeEvent?.description, nativeEvent?.url);
+            handleUrlFailure();
+          }}
+          onHttpError={(syntheticEvent) => {
+            const { nativeEvent } = syntheticEvent;
+            console.warn('[WebView onHttpError]:', nativeEvent?.statusCode, nativeEvent?.url);
+            const isMainFrame = nativeEvent?.isForMainFrame !== false;
+            if (isMainFrame && nativeEvent?.statusCode >= 400) {
+              handleUrlFailure();
+            }
+          }}
+          onMessage={onMessage}
+          onConsoleMessage={(event) => {
+            console.log('[WebView Console]:', event.nativeEvent.message);
+          }}
+          onShouldStartLoadWithRequest={(request) => {
+            const url = request?.url || '';
+            // Intercept PDF downloads or summary-pdf endpoint and launch in system browser/viewer
+            if (url.includes('/summary-pdf') || url.endsWith('.pdf')) {
+              Linking.openURL(url).catch((err) => {
+                console.warn('[expo-mobile] Failed to open PDF URL in system handler:', err);
+              });
+              return false; // Prevent webview from trying to navigate to PDF binary
+            }
+            return true;
+          }}
+          bounces={false}
+          overScrollMode="never"
+        />
+
+        {loading && !failed && (
+          <View style={styles.overlay}>
+            <ActivityIndicator size="large" color="#06B6D4" />
+            <Text style={styles.overlayTitle}>Loading Fitsure…</Text>
+          </View>
+        )}
+
+        {failed && (
+          <View style={styles.overlay}>
+            <ActivityIndicator size="large" color="#06B6D4" />
+            <Text style={styles.overlayTitle}>Connecting to Fitsure…</Text>
+            <TouchableOpacity style={styles.retryBtn} onPress={() => { setFailed(false); setUrlIndex(0); setWebKey((k) => k + 1); }}>
+              <Text style={styles.retryBtnText}>Retry Connection</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+      </View>
+    </View>
+  );
+}
+
+// ─── App root ─────────────────────────────────────────────────────────────────
+export default function App() {
+  return (
+    <SafeAreaProvider>
+      <Shell />
+    </SafeAreaProvider>
+  );
+}
+
+// ─── Styles ──────────────────────────────────────────────────────────────────
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: '#050811' },
+  flex: { flex: 1 },
+  web: { flex: 1, backgroundColor: '#050811' },
+  overlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: '#050811',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 32,
+  },
+  overlayTitle: {
+    color: '#F1F5F9',
+    fontSize: 18,
+    fontWeight: '700',
+    marginTop: 16,
+    textAlign: 'center',
+  },
+  overlaySub: {
+    color: '#94A3B8',
+    fontSize: 12,
+    marginTop: 6,
+    textAlign: 'center',
+  },
+  retryBtn: {
+    backgroundColor: '#06B6D4',
+    borderRadius: 14,
+    paddingHorizontal: 32,
+    paddingVertical: 14,
+    marginTop: 20,
+    shadowColor: '#06B6D4',
+    shadowOpacity: 0.3,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 6,
+  },
+  retryBtnText: {
+    color: '#050811',
+    fontWeight: '800',
+    fontSize: 15,
+  },
+});

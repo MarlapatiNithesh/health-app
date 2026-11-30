@@ -1,0 +1,447 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { api } from '../../services/api';
+import { pickMedia } from '../../native/nativeMedia';
+import { useDialog } from '../common/AppDialog';
+
+// Log a meal: the phone's camera opens by itself (back lens) or a gallery photo is chosen,
+// the person checks the photo (rotate / retake), the AI reads the food, then they correct the portions and confirm.
+const num = (value) => (value === '' || value == null ? 0 : Number(value) || 0);
+const r1 = (v) => Math.round(v * 10) / 10;
+const MAX_SIDE = 1600;
+
+// Turn the picked photo into a sharp, reasonably small JPEG, rotated if the person asked for it
+function prepareImage(file, quarterTurns) {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const turn = ((quarterTurns % 4) + 4) % 4;
+        const scale = Math.min(1, MAX_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
+        const w = Math.round(img.naturalWidth * scale);
+        const h = Math.round(img.naturalHeight * scale);
+        const canvas = document.createElement('canvas');
+        canvas.width = turn % 2 ? h : w;
+        canvas.height = turn % 2 ? w : h;
+        const ctx = canvas.getContext('2d');
+        ctx.translate(canvas.width / 2, canvas.height / 2);
+        ctx.rotate((turn * Math.PI) / 2);
+        ctx.drawImage(img, -w / 2, -h / 2, w, h);
+        canvas.toBlob((blob) => {
+          URL.revokeObjectURL(url);
+          resolve(blob ? new File([blob], 'meal.jpg', { type: 'image/jpeg' }) : file);
+        }, 'image/jpeg', 0.9);
+      } catch {
+        URL.revokeObjectURL(url);
+        resolve(file);
+      }
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); resolve(file); };
+    img.src = url;
+  });
+}
+
+// Nutrition of an item at its (possibly corrected) weight
+const at = (item, key) => ((item.per100g?.[key] ?? 0) * (item.grams || 0)) / 100;
+
+export default function FoodOcrScannerScreen({ onOpenScreen, onMealLogged }) {
+  const { notify } = useDialog();
+  const [stage, setStage] = useState('camera'); // 'camera' | 'preview' | 'analyzing' | 'review'
+  const [file, setFile] = useState(null);
+  const [preview, setPreview] = useState(null);
+  const [turns, setTurns] = useState(0);
+  const [hint, setHint] = useState('');
+  const [scan, setScan] = useState(null);
+  const [items, setItems] = useState([]);
+  const [problem, setProblem] = useState('');
+  const [title, setTitle] = useState('');
+  const [calories, setCalories] = useState('');
+  const [protein, setProtein] = useState('');
+  const [carbs, setCarbs] = useState('');
+  const [fat, setFat] = useState('');
+  const [byHand, setByHand] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
+  const [opening, setOpening] = useState(false);
+  const [cameraMessage, setCameraMessage] = useState('');
+  const started = useRef(false);
+
+  const back = () => onOpenScreen?.('nutrition_dashboard');
+
+  const choosePhoto = (picked) => {
+    if (!picked) return;
+    if (preview) URL.revokeObjectURL(preview);
+    setFile(picked);
+    setPreview(URL.createObjectURL(picked));
+    setTurns(0);
+    setProblem(''); setSaveError(''); setByHand(false);
+    setStage('preview');
+  };
+
+  // The phone app opens its own camera (back lens) and asks for permission the first time
+  const openCamera = async () => {
+    setCameraMessage('');
+    setOpening(true);
+    try {
+      choosePhoto(await pickMedia('camera'));
+    } catch (err) {
+      setCameraMessage(err.code === 'denied'
+        ? 'The camera is off for FitSure. Please allow it: Phone Settings › Apps › FitSure › Permissions › Camera.'
+        : (err.message || 'The camera could not be opened.'));
+      setStage('camera');
+    } finally {
+      setOpening(false);
+    }
+  };
+  const openGallery = async () => {
+    setCameraMessage('');
+    try {
+      choosePhoto(await pickMedia('gallery'));
+    } catch (err) {
+      setCameraMessage(err.message || 'Could not open your photos.');
+      setStage('camera');
+    }
+  };
+
+  // Open the camera as soon as the screen opens
+  useEffect(() => {
+    if (started.current) return undefined;
+    started.current = true;
+    const t = setTimeout(openCamera, 200);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const retake = () => {
+    setStage('camera'); setFile(null); setPreview(null); setScan(null); setItems([]); setProblem(''); setByHand(false);
+    setTitle(''); setCalories(''); setProtein(''); setCarbs(''); setFat(''); setSaveError(''); setHint(''); setTurns(0);
+    setTimeout(openCamera, 200);
+  };
+
+  // Put the totals boxes in line with the foods and their weights
+  const syncTotals = (list) => {
+    setCalories(Math.round(list.reduce((s, i) => s + at(i, 'calories'), 0)));
+    setProtein(r1(list.reduce((s, i) => s + at(i, 'proteinG'), 0)));
+    setCarbs(r1(list.reduce((s, i) => s + at(i, 'carbsG'), 0)));
+    setFat(r1(list.reduce((s, i) => s + at(i, 'fatG'), 0)));
+  };
+
+  // Send the (rotated, compressed) photo to the AI; an optional note says what the food is
+  const analyze = async () => {
+    if (!file) return;
+    setProblem(''); setSaveError('');
+    setStage('analyzing');
+    try {
+      const ready = await prepareImage(file, turns);
+      const res = await api.scanFoodPhoto(ready, hint.trim());
+      if (res?.status === 'needs_review' && res.nutrition) {
+        const list = (res.items ?? []).map((i) => ({ ...i, original: i.grams }));
+        setScan(res);
+        setItems(list);
+        setTitle(res.dish?.name || '');
+        if (list.length && list.every((i) => i.per100g)) syncTotals(list);
+        else {
+          setCalories(res.nutrition.calories ?? ''); setProtein(res.nutrition.proteinG ?? '');
+          setCarbs(res.nutrition.carbsG ?? ''); setFat(res.nutrition.fatG ?? '');
+        }
+      } else {
+        setScan(null); setItems([]);
+        setProblem(res?.message || 'We could not read this photo. Please try again.');
+      }
+    } catch (err) {
+      setScan(null); setItems([]);
+      setProblem(err?.message || 'We could not read this photo. Please try again.');
+    }
+    setStage('review');
+  };
+
+  const setGrams = (index, value) => {
+    const next = items.map((i, n) => (n === index ? { ...i, grams: value === '' ? '' : Math.max(0, Math.min(3000, Number(value) || 0)) } : i));
+    setItems(next);
+    syncTotals(next);
+  };
+  const nudge = (index, factor) => setGrams(index, Math.max(1, Math.round((Number(items[index].grams) || 0) * factor)));
+  const removeItem = (index) => {
+    const next = items.filter((_, n) => n !== index);
+    setItems(next);
+    syncTotals(next);
+  };
+
+  const handleConfirm = async () => {
+    setSaveError('');
+    if (!title.trim()) { setSaveError('Please give the meal a name.'); return; }
+    const payloadItems = items
+      .filter((i) => i.name && Number(i.grams) > 0)
+      .map((i) => ({ name: i.name, grams: Math.round(Number(i.grams)), calories: Math.round(at(i, 'calories')) }));
+    setSaving(true);
+    try {
+      // no meal type is sent: the server files it under breakfast, lunch, dinner or snack by the time of day
+      const saved = await api.logNutritionMeal({
+        title: title.trim(),
+        calories: num(calories),
+        proteinG: num(protein),
+        carbsG: num(carbs),
+        fatG: num(fat),
+        source: scan ? 'food_photo' : 'manual',
+        ...(payloadItems.length ? { items: payloadItems } : {}),
+        ...(scan?.photoUrl ? { photoUrl: scan.photoUrl } : {}),
+      });
+      const warning = saved?.warnings?.[0]?.message;
+      if (warning) await notify({ title: 'Please note', message: warning });
+      if (onMealLogged) onMealLogged(); else back();
+    } catch (err) {
+      setSaveError(err?.message || 'Could not save the meal. Please try again.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const showForm = stage === 'review' && (scan || byHand);
+  const edited = items.some((i) => Number(i.grams) !== Number(i.original));
+  const range = scan?.range?.calories;
+  const unsure = scan && (scan.lowConfidence || scan.reliability?.level !== 'high');
+
+  return (
+    <div className="relative w-full max-w-[430px] mx-auto min-h-screen bg-[#f7f8fb] text-[#131b2e] flex flex-col font-sans select-none overflow-x-hidden">
+      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur border-b border-slate-100 px-4 h-14 flex items-center space-x-2.5">
+        <button type="button" onClick={back} aria-label="Back" className="w-9 h-9 rounded-full bg-slate-100 flex items-center justify-center text-slate-700 cursor-pointer">
+          <span className="material-symbols-outlined text-[20px]">arrow_back</span>
+        </button>
+        <div>
+          <h1 className="text-sm font-bold text-slate-900 leading-tight">Log a meal</h1>
+          <p className="text-[11px] text-slate-500 leading-tight">
+            {stage === 'preview' ? 'Check your photo' : stage === 'review' ? 'Check the foods and amounts' : 'Take a photo of your food'}
+          </p>
+        </div>
+      </header>
+
+      <main className="flex-1 px-4 pt-3 pb-8 space-y-3">
+        {/* 1. The camera opens by itself; these are for opening it again or choosing a photo instead */}
+        {stage === 'camera' && (
+          <>
+            <div className="relative rounded-3xl bg-slate-900 overflow-hidden aspect-[4/3.4] flex items-center justify-center">
+              <div className="absolute inset-6 pointer-events-none">
+                <div className="absolute top-0 left-0 w-9 h-9 border-t-4 border-l-4 border-[#97E432] rounded-tl-2xl"></div>
+                <div className="absolute top-0 right-0 w-9 h-9 border-t-4 border-r-4 border-[#97E432] rounded-tr-2xl"></div>
+                <div className="absolute bottom-0 left-0 w-9 h-9 border-b-4 border-l-4 border-[#97E432] rounded-bl-2xl"></div>
+                <div className="absolute bottom-0 right-0 w-9 h-9 border-b-4 border-r-4 border-[#97E432] rounded-br-2xl"></div>
+              </div>
+              <div className="text-center px-8">
+                <span className="material-symbols-outlined text-[48px] text-[#97E432]">restaurant</span>
+                <p className="text-white text-sm font-bold leading-snug mt-1">{opening ? 'Opening the camera…' : 'Take a photo of your food'}</p>
+                <p className="text-slate-300 text-xs mt-1">{opening ? 'Allow the camera if the phone asks' : 'Tap the green button to open the camera'}</p>
+              </div>
+            </div>
+
+            <div className="rounded-2xl bg-white border border-slate-100 p-3 text-[11px] font-semibold text-slate-600 space-y-1">
+              <p>📷 Hold the phone above the plate, so the whole plate is inside the frame.</p>
+              <p>💡 Use good light and keep still until the picture is sharp.</p>
+              <p>🥄 Keep a spoon, cup or the plate edge in view. It helps us judge the amount.</p>
+            </div>
+
+            {cameraMessage && (
+              <p className="rounded-2xl bg-amber-50 border border-amber-200 p-3 text-xs font-bold text-amber-950 leading-snug">{cameraMessage}</p>
+            )}
+            <button type="button" disabled={opening} onClick={openCamera} className="w-full py-3.5 rounded-2xl bg-[#97E432] hover:bg-[#8edb29] text-slate-950 font-black text-base shadow-glow-lime flex items-center justify-center space-x-2 active:scale-[0.98] transition cursor-pointer">
+              <span className="material-symbols-outlined text-[24px]">photo_camera</span>
+              <span>{opening ? 'Opening…' : 'Open camera'}</span>
+            </button>
+            <button type="button" onClick={openGallery} className="w-full py-3 rounded-2xl bg-white border border-slate-200 text-slate-700 font-bold text-sm flex items-center justify-center space-x-2 active:scale-[0.98] transition cursor-pointer">
+              <span className="material-symbols-outlined text-[20px]">photo_library</span>
+              <span>Upload from gallery</span>
+            </button>
+          </>
+        )}
+
+        {/* 2. Look at the photo before it is sent: turn it, take it again, or say what the food is */}
+        {stage === 'preview' && preview && (
+          <>
+            <div className="rounded-3xl overflow-hidden bg-slate-900 border border-slate-100 shadow-sm flex items-center justify-center aspect-[4/3.4]">
+              <img src={preview} alt="Your meal" className="max-w-full max-h-full object-contain transition-transform" style={{ transform: `rotate(${turns * 90}deg)${turns % 2 ? ' scale(0.75)' : ''}` }} />
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <button type="button" onClick={() => setTurns((t) => (t + 1) % 4)} className="py-2.5 rounded-xl bg-white border border-slate-200 text-slate-700 font-bold text-xs flex items-center justify-center space-x-1 cursor-pointer">
+                <span className="material-symbols-outlined text-[18px]">rotate_right</span><span>Rotate</span>
+              </button>
+              <button type="button" onClick={retake} className="py-2.5 rounded-xl bg-white border border-slate-200 text-slate-700 font-bold text-xs flex items-center justify-center space-x-1 cursor-pointer">
+                <span className="material-symbols-outlined text-[18px]">photo_camera</span><span>Retake</span>
+              </button>
+              <button type="button" onClick={openGallery} className="py-2.5 rounded-xl bg-white border border-slate-200 text-slate-700 font-bold text-xs flex items-center justify-center space-x-1 cursor-pointer">
+                <span className="material-symbols-outlined text-[18px]">photo_library</span><span>Gallery</span>
+              </button>
+            </div>
+            <div className="rounded-2xl bg-white border border-slate-100 p-3 space-y-1">
+              <label className="text-[11px] font-bold uppercase tracking-wide text-slate-500">What is it? (optional)</label>
+              <input
+                type="text"
+                value={hint}
+                onChange={(e) => setHint(e.target.value)}
+                placeholder="For example: pumpkin seeds, 1 small bowl"
+                className="w-full px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm font-semibold text-slate-900 focus:outline-none focus:border-[#7cc81f]"
+              />
+              <p className="text-[10px] font-medium text-slate-500">If you know the food or the amount, tell us. It makes the estimate better.</p>
+            </div>
+            <button type="button" onClick={analyze} className="w-full py-3.5 rounded-2xl bg-[#97E432] hover:bg-[#8edb29] text-slate-950 font-black text-base shadow-glow-lime flex items-center justify-center space-x-2 active:scale-[0.98] transition cursor-pointer">
+              <span className="material-symbols-outlined text-[22px]">check_circle</span>
+              <span>Use this photo</span>
+            </button>
+          </>
+        )}
+
+        {/* 3. The AI is reading the meal */}
+        {stage === 'analyzing' && (
+          <div className="rounded-3xl bg-white border border-slate-100 shadow-sm overflow-hidden">
+            <div className="relative aspect-[4/3]">
+              {preview && <img src={preview} alt="Your meal" className="w-full h-full object-cover" style={{ transform: `rotate(${turns * 90}deg)${turns % 2 ? ' scale(0.75)' : ''}` }} />}
+              <div className="absolute inset-x-6 top-[45%] h-[3px] bg-gradient-to-r from-transparent via-[#a3e635] to-transparent shadow-[0_0_16px_#a3e635] animate-pulse"></div>
+            </div>
+            <div className="p-4 text-center">
+              <p className="text-sm font-bold text-slate-900">Reading your meal…</p>
+              <p className="text-xs text-slate-500 mt-0.5">Finding each food and how much there is</p>
+            </div>
+          </div>
+        )}
+
+        {/* 4. Check it, correct the amounts and confirm */}
+        {stage === 'review' && (
+          <>
+            {preview && (
+              <div className="rounded-3xl overflow-hidden bg-white border border-slate-100 shadow-sm">
+                <img src={preview} alt="Your meal" className="w-full h-44 object-cover" style={turns ? { transform: `rotate(${turns * 90}deg) scale(${turns % 2 ? 0.75 : 1})` } : undefined} />
+              </div>
+            )}
+
+            {problem && !byHand && (
+              <div className="rounded-2xl bg-amber-50 border border-amber-200 p-3.5 space-y-2.5">
+                <p className="text-sm font-bold text-amber-950">{problem}</p>
+                <button type="button" onClick={retake} className="w-full py-2.5 rounded-xl bg-neutral-900 text-white font-bold text-sm active:scale-95 transition cursor-pointer">Take another photo</button>
+                <button type="button" onClick={() => setStage('preview')} className="w-full py-2 rounded-xl bg-white border border-slate-300 text-slate-700 font-semibold text-xs cursor-pointer">Try this photo again</button>
+                <button type="button" onClick={() => setByHand(true)} className="w-full py-2 rounded-xl bg-white border border-slate-300 text-slate-700 font-semibold text-xs cursor-pointer">Enter the meal by hand</button>
+              </div>
+            )}
+
+            {showForm && (
+              <div className="space-y-2.5">
+                {scan && (
+                  <div className={`rounded-2xl px-3.5 py-2.5 border ${unsure ? 'bg-amber-50 border-amber-200' : 'bg-limeSoft border-limeBright/40'}`}>
+                    <p className={`text-sm font-bold ${unsure ? 'text-amber-950' : 'text-emerald-950'}`}>
+                      {unsure
+                        ? 'We are not fully sure. Please check the amounts.'
+                        : `We found ${items.length} ${items.length === 1 ? 'food' : 'foods'} on your plate.`}
+                    </p>
+                    <p className="text-[11px] font-semibold text-slate-600 mt-0.5">
+                      Estimated from your photo{range && range[0] !== range[1] ? ` · about ${range[0]} to ${range[1]} kcal` : ''}. Change the grams if they are not right.
+                    </p>
+                  </div>
+                )}
+
+                {unsure && (
+                  <div className="rounded-2xl bg-white border border-slate-100 p-3 space-y-2">
+                    <p className="text-xs font-bold text-slate-800">What is this food, and how much is there?</p>
+                    <input
+                      type="text"
+                      value={hint}
+                      onChange={(e) => setHint(e.target.value)}
+                      placeholder="For example: chia seeds, 2 spoons"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm font-semibold focus:outline-none focus:border-[#7cc81f]"
+                    />
+                    <button type="button" onClick={analyze} className="w-full py-2 rounded-xl bg-neutral-900 text-white font-bold text-xs cursor-pointer">Read the photo again with this</button>
+                  </div>
+                )}
+
+                {(scan?.warnings ?? []).map((w, i) => (
+                  <p key={i} className="rounded-2xl bg-red-50 border border-red-200 p-3 text-sm font-bold text-red-700">{w.message}</p>
+                ))}
+
+                <div className="rounded-3xl bg-white border border-slate-100 shadow-sm p-3.5 space-y-3">
+                  <div>
+                    <label className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Meal name</label>
+                    <input
+                      type="text"
+                      value={title}
+                      onChange={(e) => setTitle(e.target.value)}
+                      placeholder="For example: Rice and dal"
+                      className="w-full mt-1 px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm font-bold text-slate-900 focus:outline-none focus:border-[#7cc81f]"
+                    />
+                  </div>
+
+                  {/* every food found, one by one: change the grams and the calories follow */}
+                  {items.length > 0 && (
+                    <div>
+                      <div className="text-[11px] font-bold uppercase tracking-wide text-slate-500 mb-1.5">On the plate</div>
+                      <div className="space-y-1.5">
+                        {items.map((i, idx) => (
+                          <div key={idx} className="bg-slate-50 rounded-xl px-3 py-2 border border-slate-100">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold text-slate-900 truncate">{i.name}</div>
+                                <div className="text-[10px] font-semibold text-slate-500">
+                                  {i.household || ''}{i.household ? ' · ' : ''}{i.source?.type === 'usda' ? 'food-database values' : 'AI estimate'}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <span className="text-xs font-black text-slate-800">{Math.round(at(i, 'calories'))} kcal</span>
+                                <button type="button" onClick={() => removeItem(idx)} aria-label={`Remove ${i.name}`} className="w-6 h-6 rounded-full bg-white border border-slate-200 text-slate-500 text-xs cursor-pointer">✕</button>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 mt-1.5">
+                              <button type="button" onClick={() => nudge(idx, 0.8)} aria-label="Less" className="w-8 h-8 rounded-lg bg-white border border-slate-200 text-base font-black text-slate-700 cursor-pointer">−</button>
+                              <div className="flex items-center flex-1 min-w-0 bg-white border border-slate-200 rounded-lg px-2 h-8">
+                                <input
+                                  type="number"
+                                  inputMode="numeric"
+                                  value={i.grams}
+                                  onChange={(e) => setGrams(idx, e.target.value)}
+                                  className="w-full min-w-0 bg-transparent text-sm font-black text-slate-900 focus:outline-none"
+                                />
+                                <span className="text-[10px] font-bold text-slate-400 ml-1">grams</span>
+                              </div>
+                              <button type="button" onClick={() => nudge(idx, 1.25)} aria-label="More" className="w-8 h-8 rounded-lg bg-white border border-slate-200 text-base font-black text-slate-700 cursor-pointer">+</button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                      <p className="text-[10px] font-medium text-slate-500 mt-1.5">
+                        {edited ? 'You changed the amounts, so the totals below are updated.' : 'A photo cannot show the exact weight. Weigh it or change the grams for a better number.'}
+                      </p>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-4 gap-2">
+                    {[['Calories', calories, setCalories, 'kcal', 'bg-slate-50 border-slate-200'], ['Protein', protein, setProtein, 'g', 'bg-emerald-50 border-emerald-200'], ['Carbs', carbs, setCarbs, 'g', 'bg-sky-50 border-sky-200'], ['Fat', fat, setFat, 'g', 'bg-violet-50 border-violet-200']].map(([label, value, set, unit, tone]) => (
+                      <div key={label} className={`rounded-xl border px-2 py-2 ${tone}`}>
+                        <div className="text-[10px] font-bold text-slate-500">{label}</div>
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          value={value}
+                          onChange={(e) => set(e.target.value)}
+                          className="w-full bg-transparent text-base font-black text-slate-900 focus:outline-none"
+                        />
+                        <div className="text-[10px] font-semibold text-slate-400">{unit}</div>
+                      </div>
+                    ))}
+                  </div>
+                  {scan?.reliability?.note && <p className="text-[10px] font-medium text-slate-500">{scan.reliability.note}</p>}
+                </div>
+
+                {saveError && <p className="text-sm font-bold text-red-700 text-center">{saveError}</p>}
+
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={handleConfirm}
+                  className="w-full py-3.5 rounded-2xl bg-[#97E432] hover:bg-[#8edb29] text-slate-950 font-black text-base shadow-glow-lime flex items-center justify-center space-x-2 active:scale-[0.98] transition cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[22px]">check_circle</span>
+                  <span>{saving ? 'Saving…' : 'Yes, log this meal'}</span>
+                </button>
+                <button type="button" onClick={retake} className="w-full py-2.5 rounded-2xl bg-white border border-slate-300 text-slate-700 font-bold text-sm cursor-pointer">Take another photo</button>
+              </div>
+            )}
+          </>
+        )}
+      </main>
+    </div>
+  );
+}

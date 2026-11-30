@@ -1,0 +1,274 @@
+import React, { useState } from 'react';
+import { api } from '../../services/api';
+import { useLiveData } from '../../hooks/useLiveData';
+import { partOfDay, tidyLabel, to12h } from '../../utils/clock';
+import { useDialog } from '../common/AppDialog';
+
+// Care in the same look as Home, kept to one screen: everything is folded and opens when tapped.
+const LOW_DAYS = 7;
+const PARTS = [
+  { key: 'Morning', hours: 'before 12 noon' },
+  { key: 'Afternoon', hours: '12 noon to 5 PM' },
+  { key: 'Evening', hours: '5 PM to 9 PM' },
+  { key: 'Night', hours: 'after 9 PM' },
+];
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const niceDay = (key) => new Date(`${key}T00:00:00`).toLocaleDateString('en-US', { day: 'numeric', month: 'short' });
+
+const foodRule = (note) => {
+  const text = String(note || '').toLowerCase();
+  if (text.includes('before')) return 'before food';
+  if (text.includes('after')) return 'after food';
+  if (text.includes('empty')) return 'empty stomach';
+  if (text.includes('food') || text.includes('with') || text.includes('meal')) return 'with food';
+  return null;
+};
+
+const Fold = ({ title, right, open, onToggle, children, tone = 'bg-white border-neutral-100' }) => (
+  <section className={`rounded-2xl shadow-soft border ${tone}`}>
+    <button type="button" onClick={onToggle} className="w-full flex items-center justify-between gap-2 px-3.5 py-3 cursor-pointer text-left">
+      <h4 className="text-xs font-bold text-neutral-900">{title}</h4>
+      <span className="flex items-center gap-2 text-[10px] font-semibold text-neutral-500 shrink-0">{right}<span>{open ? '▲' : '▼'}</span></span>
+    </button>
+    {open && <div className="px-3.5 pb-3.5 space-y-2">{children}</div>}
+  </section>
+);
+
+export function CareScreen({ openAddMedModal }) {
+  const { confirm } = useDialog();
+  const [busyId, setBusyId] = useState(null);
+  const [toastMessage, setToastMessage] = useState('');
+  const [openPart, setOpenPart] = useState(null);     // which part of the day is open (null = the one with the next dose)
+  const [showMeds, setShowMeds] = useState(false);
+  const [showLow, setShowLow] = useState(false);
+  const [openMed, setOpenMed] = useState(null);       // one medicine's details
+  const [editing, setEditing] = useState(null);
+  const [countText, setCountText] = useState('');
+
+  const { data, loading, error, reload } = useLiveData(async () => {
+    const [plan, meds] = await Promise.all([api.getCarePlan(), api.listCareMedications().catch(() => null)]);
+    return { plan, medicines: meds?.items ?? [] };
+  });
+  const plan = data?.plan ?? null;
+  const medicines = data?.medicines ?? [];
+  const doses = plan?.medication?.items ?? [];
+  const taken = plan?.medication?.taken ?? 0;
+  const total = plan?.medication?.total ?? 0;
+  const percentDone = total > 0 ? Math.round((taken / total) * 100) : 0;
+
+  const showToast = (msg) => { setToastMessage(msg); setTimeout(() => setToastMessage(''), 3500); };
+  const act = async (id, run, message) => {
+    try { setBusyId(id); await run(); showToast(message); await reload(); }
+    catch (err) { showToast(err?.message || 'Could not save. Please try again.'); }
+    finally { setBusyId(null); }
+  };
+
+  const rows = medicines.map((med) => {
+    const remaining = med.supply?.remaining ?? null;
+    const daysLeft = med.supply?.daysLeft ?? null;
+    const finished = remaining != null && remaining <= 0;
+    // a short course that ends before the tablets run out is never "running low"
+    const endsFirst = med.courseDaysLeft != null && daysLeft != null && daysLeft >= med.courseDaysLeft;
+    const low = !finished && !endsFirst && daysLeft != null && daysLeft <= LOW_DAYS;
+    const mine = doses.filter((d) => d.medicationId === med.id);
+    return {
+      med, label: tidyLabel(med.label), remaining, daysLeft, tracks: med.tracksStock !== false,
+      unit: med.supply?.unit || 'tablet', perDose: med.supply?.perDose ?? 1,
+      times: (med.schedule ?? []).map((s) => s.time),
+      rule: foodRule((med.schedule ?? []).find((s) => foodRule(s.note))?.note),
+      state: finished ? 'finished' : low ? 'low' : remaining == null ? 'unknown' : 'ok',
+      taken: mine.filter((d) => d.status === 'taken').length, total: mine.length,
+    };
+  });
+  const lowRows = rows.filter((r) => r.tracks && (r.state === 'finished' || r.state === 'low')).sort((a, b) => (a.remaining ?? 0) - (b.remaining ?? 0));
+  const byId = Object.fromEntries(rows.map((r) => [r.med.id, r]));
+  const nextDose = doses.find((d) => d.status === 'due' || d.status === 'snoozed') ?? doses.find((d) => d.status === 'upcoming') ?? null;
+  const defaultPart = nextDose ? partOfDay(nextDose.time) : null;
+  const expandedPart = openPart === undefined ? defaultPart : (openPart ?? defaultPart);
+
+  const handleTake = (dose) => act(dose.id, () => api.takeCareDose(dose.id), `✓ ${tidyLabel(dose.name)} marked as taken`);
+  const handleSnooze = (dose) => act(dose.id, () => api.snoozeCareDose(dose.id, 15), 'We will remind you again in 15 minutes');
+  const handleRefill = (row) => act(`refill:${row.med.id}`, () => api.requestMedicationRefill(row.med.id), `Refill requested for ${row.med.name}`);
+  const handleStop = async (row) => {
+    const yes = await confirm({ title: `Do you stop taking ${row.label}?`, message: 'It will be removed from your medicines and its reminders will stop. Your history stays.', confirmLabel: 'Yes, remove it', cancelLabel: 'No, keep it', danger: true });
+    if (!yes) return;
+    act(`stop:${row.med.id}`, () => api.stopCareMedication(row.med.id), `${row.label} removed`);
+  };
+  const saveCount = (row) => {
+    const value = Number(countText);
+    if (!Number.isFinite(value) || value < 0) { showToast('Type how many are in the bottle, for example 30.'); return; }
+    act(`count:${row.med.id}`, () => api.updateCareMedication(row.med.id, { supply: { remaining: value, perDose: row.perDose, unit: row.unit } }), `Saved: ${plural(value, row.unit)} left`).then(() => setEditing(null));
+  };
+
+  const todayLabel = new Date().toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }).toUpperCase();
+  const chip = (dose) => {
+    if (dose.status === 'taken') return { text: `Taken ${to12h(dose.takenTime)}`, tone: 'bg-emerald-100 text-emerald-800' };
+    if (dose.status === 'skipped') return { text: 'Skipped', tone: 'bg-neutral-200 text-neutral-700' };
+    if (dose.status === 'snoozed') return { text: 'Later', tone: 'bg-amber-100 text-amber-800' };
+    if (dose.status === 'due') return { text: 'Due now', tone: 'bg-amber-100 text-amber-800' };
+    return { text: 'Coming up', tone: 'bg-neutral-100 text-neutral-500' };
+  };
+
+  return (
+    <div className="p-4 space-y-3 pb-28 select-none text-charcoal bg-appBg min-h-full">
+      {toastMessage && (
+        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-50 bg-neutral-900 text-white text-xs font-semibold px-4 py-2.5 rounded-full shadow-2xl border border-neutral-700 flex items-center space-x-2 max-w-[90vw]">
+          <span className="material-symbols-outlined text-[18px] text-[#97E432]">check_circle</span>
+          <span className="truncate">{toastMessage}</span>
+        </div>
+      )}
+
+      {error && !plan && (
+        <div className="bg-red-50 border border-red-200 rounded-2xl p-3 flex items-center justify-between">
+          <span className="text-xs font-bold text-red-800">Could not reach FitSure. Check your internet.</span>
+          <button onClick={reload} className="px-3 py-1 rounded-lg bg-red-600 text-white text-xs font-bold cursor-pointer">Try again</button>
+        </div>
+      )}
+
+      {/* Banner */}
+      <div className="bg-limeSoft rounded-2xl p-3.5 shadow-soft border border-limeBright/30">
+        <div className="flex items-center justify-between">
+          <span className="text-[10px] font-black text-emerald-900 tracking-wider uppercase">CARE PLAN · {todayLabel}</span>
+          <span className="px-2.5 py-0.5 rounded-full bg-white text-emerald-900 font-bold text-[11px] shadow-sm">{percentDone}% Done</span>
+        </div>
+        <h3 className="text-sm font-bold text-neutral-900 mt-1">{plural(rows.length, 'medicine')} · {taken} of {total} doses taken today</h3>
+        <div className="w-full bg-white/70 h-1.5 rounded-full mt-2 overflow-hidden">
+          <div className="bg-emerald-600 h-full rounded-full transition-all duration-500" style={{ width: `${percentDone}%` }}></div>
+        </div>
+        <button onClick={openAddMedModal} className="mt-2.5 w-full py-2 rounded-xl bg-[#97E432] hover:bg-limeAccent text-neutral-950 font-bold text-xs shadow-glow-lime flex items-center justify-center space-x-1.5 active:scale-95 transition cursor-pointer">
+          <span className="material-symbols-outlined text-[16px]">add</span><span>Add Medicine</span>
+        </button>
+      </div>
+
+      {/* Next dose: the one thing to act on */}
+      {nextDose && (
+        <section className={`rounded-2xl p-3.5 shadow-soft border ${nextDose.status === 'due' ? 'bg-amber-50/70 border-amber-200' : 'bg-white border-neutral-100'}`}>
+          <div className="flex items-center justify-between">
+            <h4 className="text-xs font-bold text-neutral-900">{nextDose.status === 'due' ? 'Take now' : 'Next dose'}</h4>
+            <span className="text-[10px] font-bold text-neutral-500">{to12h(nextDose.time)}</span>
+          </div>
+          <p className="text-xs font-black text-neutral-900 mt-1">{tidyLabel(nextDose.name)}</p>
+          <p className="text-[10px] text-neutral-600">{foodRule(nextDose.note) ?? 'Take as directed'}</p>
+          {(nextDose.status === 'due' || nextDose.status === 'snoozed') && (
+            <div className="flex space-x-2 mt-2">
+              <button disabled={busyId === nextDose.id} onClick={() => handleTake(nextDose)} className="flex-1 py-1.5 font-bold text-xs rounded-lg shadow-glow-lime bg-[#97E432] text-neutral-950 active:scale-95 transition cursor-pointer">{busyId === nextDose.id ? 'Saving…' : 'Take'}</button>
+              <button disabled={busyId === nextDose.id || nextDose.status === 'snoozed'} onClick={() => handleSnooze(nextDose)} className="px-3.5 py-1.5 bg-white border border-neutral-300 text-neutral-700 font-semibold text-xs rounded-lg cursor-pointer">{nextDose.status === 'snoozed' ? 'Later ✓' : 'Snooze'}</button>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Running low: one line, opens to the list */}
+      {lowRows.length > 0 && (
+        <Fold
+          tone="bg-red-50/90 border-red-200"
+          title={<span className="text-red-700">{plural(lowRows.length, 'medicine')} {lowRows.some((r) => r.state === 'finished') ? 'finished or low' : 'running low'}</span>}
+          open={showLow}
+          onToggle={() => setShowLow((v) => !v)}
+        >
+          {lowRows.map((row) => (
+            <div key={row.med.id} className="bg-white border border-red-100 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-neutral-900 truncate">{row.label}</p>
+                <p className="text-[10px] font-semibold text-red-600">{row.state === 'finished' ? 'No tablets left' : `${plural(row.remaining, row.unit)} left · about ${plural(row.daysLeft, 'day')}`}</p>
+              </div>
+              <button onClick={() => handleRefill(row)} disabled={row.med.refillRequested || busyId === `refill:${row.med.id}`} className="px-3 py-1.5 rounded-lg bg-red-600 text-white font-bold text-xs shrink-0 disabled:opacity-60 cursor-pointer">
+                {row.med.refillRequested ? 'Requested ✓' : 'Refill'}
+              </button>
+            </div>
+          ))}
+        </Fold>
+      )}
+
+      {/* Today's doses, by part of the day: only the part with the next dose is open */}
+      <section className="space-y-2">
+        <div className="flex items-center justify-between px-0.5">
+          <h4 className="text-xs font-bold text-neutral-900">Today's doses</h4>
+          <span className="text-[10px] text-neutral-400 font-medium">{taken} of {total} taken</span>
+        </div>
+        {doses.length === 0 && (
+          <div className="p-4 rounded-2xl bg-white border border-neutral-100 text-center text-xs text-neutral-500">{loading ? 'Loading your doses…' : 'No doses today. Tap Add Medicine to add one.'}</div>
+        )}
+        {PARTS.map((part) => {
+          const list = doses.filter((d) => partOfDay(d.time) === part.key);
+          if (list.length === 0) return null;
+          const done = list.filter((d) => d.status === 'taken').length;
+          const open = expandedPart === part.key;
+          return (
+            <Fold
+              key={part.key}
+              title={<>{part.key} <span className="font-medium text-neutral-400">· {part.hours}</span></>}
+              right={<span className={done === list.length ? 'text-emerald-700 font-bold' : ''}>{done} of {list.length} taken</span>}
+              open={open}
+              onToggle={() => setOpenPart(open ? '' : part.key)}
+            >
+              {list.map((dose) => {
+                const c = chip(dose);
+                const needs = dose.status === 'due' || dose.status === 'snoozed';
+                const info = byId[dose.medicationId];
+                return (
+                  <div key={dose.id} className={`p-2.5 rounded-xl border ${needs ? 'bg-amber-50/70 border-amber-200' : dose.status === 'taken' ? 'bg-emerald-50 border-emerald-100' : 'bg-neutral-50/80 border-neutral-100'}`}>
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-neutral-900 truncate">{tidyLabel(dose.name)}</p>
+                        <p className="text-[10px] text-neutral-500">{to12h(dose.time)}{info ? ` · ${plural(info.perDose, info.unit)}` : ''}{foodRule(dose.note) ? ` · ${foodRule(dose.note)}` : ''}</p>
+                      </div>
+                      <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded shrink-0 ${c.tone}`}>{c.text}</span>
+                    </div>
+                    {needs && (
+                      <div className="flex space-x-2 mt-2">
+                        <button disabled={busyId === dose.id} onClick={() => handleTake(dose)} className="flex-1 py-1.5 font-bold text-xs rounded-lg shadow-glow-lime bg-[#97E432] text-neutral-950 active:scale-95 transition cursor-pointer">{busyId === dose.id ? 'Saving…' : 'Take'}</button>
+                        <button disabled={busyId === dose.id || dose.status === 'snoozed'} onClick={() => handleSnooze(dose)} className="px-3.5 py-1.5 bg-white border border-neutral-300 text-neutral-700 font-semibold text-xs rounded-lg cursor-pointer">{dose.status === 'snoozed' ? 'Later ✓' : 'Snooze'}</button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </Fold>
+          );
+        })}
+      </section>
+
+      {/* My medicines: folded; a tap on one shows its times, tablets left and the stop button */}
+      {rows.length > 0 && (
+        <Fold title="My medicines" right={<span>{rows.length}</span>} open={showMeds} onToggle={() => setShowMeds((v) => !v)}>
+          {rows.map((row) => {
+            const open = openMed === row.med.id;
+            return (
+              <div key={row.med.id} className={`rounded-xl border ${row.state === 'low' || row.state === 'finished' ? 'bg-red-50/60 border-red-100' : 'bg-neutral-50/80 border-neutral-100'}`}>
+                <button type="button" onClick={() => setOpenMed(open ? null : row.med.id)} className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left cursor-pointer">
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-neutral-900 truncate">{row.label}</p>
+                    <p className="text-[10px] text-neutral-500">{row.times.length ? row.times.map(to12h).join(' · ') : 'As needed'}{row.rule ? ` · ${row.rule}` : ''}</p>
+                  </div>
+                  <span className="text-[10px] font-semibold text-neutral-400 shrink-0">{row.total > 0 ? `${row.taken}/${row.total} today` : ''} {open ? '▲' : '▼'}</span>
+                </button>
+                {open && (
+                  <div className="px-3 pb-3 space-y-2 border-t border-neutral-100 pt-2">
+                    {row.med.endsOn && <p className="text-[10px] font-bold text-sky-800">Course ends {niceDay(row.med.endsOn)}{row.med.courseDaysLeft != null ? ` · ${plural(row.med.courseDaysLeft, 'day')} left` : ''}</p>}
+                    {row.tracks && (editing === row.med.id ? (
+                      <div className="flex items-center gap-2">
+                        <input type="number" inputMode="numeric" min="0" autoFocus value={countText} onChange={(e) => setCountText(e.target.value)} className="flex-1 min-w-0 px-3 py-1.5 rounded-lg border border-neutral-300 text-xs font-bold" placeholder="How many are left?" />
+                        <button onClick={() => saveCount(row)} className="px-3 py-1.5 rounded-lg bg-[#97E432] text-neutral-950 font-bold text-xs cursor-pointer">Save</button>
+                        <button onClick={() => setEditing(null)} className="px-2.5 py-1.5 rounded-lg bg-white border border-neutral-300 text-neutral-600 font-semibold text-xs cursor-pointer">✕</button>
+                      </div>
+                    ) : (
+                      <div className="flex items-center justify-between">
+                        <p className={`text-xs font-bold ${row.state === 'low' || row.state === 'finished' ? 'text-red-600' : 'text-neutral-900'}`}>
+                          {row.remaining == null ? 'Counting tablets…' : `${plural(row.remaining, row.unit)} left`}
+                          {row.daysLeft != null && row.remaining > 0 && <span className="text-[10px] font-semibold text-neutral-500"> · about {plural(row.daysLeft, 'day')}</span>}
+                        </p>
+                        {row.remaining != null && <button onClick={() => { setEditing(row.med.id); setCountText(String(row.remaining)); }} className="text-[10px] font-bold text-emerald-700 cursor-pointer">Correct</button>}
+                      </div>
+                    ))}
+                    <button onClick={() => handleStop(row)} className="w-full py-1.5 rounded-lg bg-white border border-neutral-300 text-neutral-600 hover:text-red-600 font-bold text-xs cursor-pointer">I do not take this medicine</button>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </Fold>
+      )}
+    </div>
+  );
+}

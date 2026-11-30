@@ -1,0 +1,273 @@
+import React, { useState } from 'react';
+import { useAuth } from '../../context/AuthContext';
+import { api } from '../../services/api';
+import { useLiveData } from '../../hooks/useLiveData';
+import { useDialog } from '../common/AppDialog';
+import { pickMedia } from '../../native/nativeMedia';
+
+const bmiNote = (b) => (b == null ? '' : b < 18.5 ? 'Below healthy range' : b < 25 ? 'Healthy range' : b < 30 ? 'Above healthy range' : 'Well above healthy range');
+const initials = (n) => String(n || 'F').split(' ').map((w) => w[0]).slice(0, 2).join('').toUpperCase();
+const GENDERS = [['male', 'Male'], ['female', 'Female'], ['other', 'Other']];
+const BLOODS = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
+const chip = (on) => `rounded-xl border px-2 py-2 text-xs font-bold cursor-pointer ${on ? 'border-[#97E432] bg-lime-50 text-neutral-900' : 'border-neutral-200 bg-white text-neutral-600'}`;
+const card = 'bg-white rounded-2xl p-3.5 shadow-soft border border-neutral-100';
+const input = 'w-full rounded-xl border border-neutral-200 bg-neutral-50 px-3 py-2 text-xs font-semibold text-neutral-900 outline-none focus:border-[#97E432]';
+
+// More: my profile (photo, body), my doctors, my watch, my caregiver, my summary and sign out. Everything is the member's own saved data.
+export function MoreScreen({ openPdfModal, openLogoutModal }) {
+  const { member, updateMemberProfile, setMemberAvatar } = useAuth();
+  const { confirm, notify } = useDialog();
+  const { data, loading, reload } = useLiveData(async () => {
+    const [hub, devices, guardians] = await Promise.all([
+      api.getIdentityHub().catch(() => null),
+      api.getDevices().catch(() => null),
+      api.getGuardians().catch(() => null),
+    ]);
+    return { hub, devices: devices?.items ?? [], guardians };
+  }, []);
+
+  const [busy, setBusy] = useState('');
+  const [photoMenu, setPhotoMenu] = useState(false);
+  const [body, setBody] = useState(null); // { gender, bloodGroup, dob, heightCm, weightKg } while editing
+  const [allergy, setAllergy] = useState(null); // text while adding
+  const [adding, setAdding] = useState(false);
+  const [g, setG] = useState({ name: '', relationship: '', email: '', phone: '' });
+
+  const hub = data?.hub;
+  const id = hub?.identity;
+  const devices = data?.devices ?? [];
+  const allergies = hub?.cards?.allergyAlert?.items ?? [];
+  const doctors = hub?.cards?.careTeam?.doctors ?? [];
+  const guardians = data?.guardians?.guardians ?? [];
+  const lowOn = (data?.guardians?.triggers ?? []).find((t) => t.key === 'low_medicine')?.enabled ?? true;
+  const name = id?.name || member?.fullName || 'Your profile';
+
+  const choosePhoto = async (kind) => {
+    setPhotoMenu(false);
+    let file;
+    try { file = await pickMedia(kind); } catch (err) {
+      notify({ title: 'Could not open it', message: err.code === 'denied' ? 'Please allow the camera for FitSure in your phone settings.' : (err.message || 'Please try again.') });
+      return;
+    }
+    if (!file) return;
+    setBusy('photo');
+    try {
+      const r = await api.uploadAvatar(file);
+      if (r?.avatarUrl) setMemberAvatar(r.avatarUrl);
+      reload?.();
+    } catch (err) {
+      notify({ title: 'Photo not saved', message: err.message || 'Please try again.' });
+    } finally { setBusy(''); }
+  };
+
+  const saveBody = async () => {
+    const h = Number(body.heightCm); const w = Number(body.weightKg);
+    if (!(h >= 50 && h <= 260) || !(w >= 10 && w <= 400)) { notify({ title: 'Check the numbers', message: 'Height is in cm (for example 170) and weight in kg (for example 68).' }); return; }
+    if (body.dob && (Number.isNaN(Date.parse(body.dob)) || new Date(body.dob) > new Date())) { notify({ title: 'Check the birth date', message: 'Choose a date in the past.' }); return; }
+    setBusy('body');
+    try {
+      await updateMemberProfile({ heightCm: h, weightKg: w, ...(body.gender ? { gender: body.gender } : {}), ...(body.bloodGroup ? { bloodGroup: body.bloodGroup } : {}), ...(body.dob ? { dob: body.dob } : {}) });
+      setBody(null); reload?.();
+    } catch (err) {
+      notify({ title: 'Not saved', message: err.message || 'Please try again.' });
+    } finally { setBusy(''); }
+  };
+
+  const saveAllergy = async () => {
+    const substance = (allergy || '').trim();
+    if (!substance) { setAllergy(null); return; }
+    setBusy('allergy');
+    try { await api.recordAllergy(member.id, { substance }); setAllergy(null); reload?.(); } catch (err) {
+      notify({ title: 'Allergy not saved', message: err.message || 'Please try again.' });
+    } finally { setBusy(''); }
+  };
+
+  const addCaregiver = async () => {
+    if (!g.name.trim() || !/^\S+@\S+\.\S+$/.test(g.email.trim())) { notify({ title: 'Add a name and an email', message: 'Medicine and safety alerts are sent to this email address.' }); return; }
+    setBusy('guardian');
+    try {
+      const res = await api.addGuardian({ name: g.name.trim(), email: g.email.trim(), ...(g.phone.trim() ? { phone: g.phone.trim() } : {}), ...(g.relationship.trim() ? { relationship: g.relationship.trim() } : {}), alertChannels: ['email'] });
+      setG({ name: '', relationship: '', email: '', phone: '' }); setAdding(false); reload?.();
+      const who = g.name.trim();
+      notify({ title: `${who} added`, message: res?.invite?.sent
+        ? (res.invite.hasAccount ? `${who} already uses FitSure, so this is linked to their account. We also emailed them.` : `We emailed ${who} to say they are your caregiver. They will get an email when your medicine runs low or a dose is missed.`)
+        : `${who} is saved. The email could not be sent just now, so please tell them yourself.` });
+    } catch (err) {
+      notify({ title: 'Caregiver not saved', message: err.message || 'Please try again.' });
+    } finally { setBusy(''); }
+  };
+
+  const removeCaregiver = async (c) => {
+    const yes = await confirm({ title: `Remove ${c.name}?`, message: 'They will no longer get alerts about you.', confirmLabel: 'Yes, remove', cancelLabel: 'Keep', danger: true });
+    if (!yes) return;
+    try { await api.removeGuardian(c.id); reload?.(); } catch (err) { notify({ title: 'Not removed', message: err.message || 'Please try again.' }); }
+  };
+
+  const toggleLow = async () => { try { await api.setGuardianTriggers({ low_medicine: { enabled: !lowOn } }); reload?.(); } catch { /* stays as it was */ } };
+
+  const missing = !loading && hub && (!id?.bloodGroup || !id?.heightCm || !id?.weightKg || !id?.age);
+  const openBody = () => setBody({ gender: member?.gender || '', bloodGroup: id?.bloodGroup || '', dob: id?.dob ? String(id.dob).slice(0, 10) : '', heightCm: id?.heightCm ?? '', weightKg: id?.weightKg ?? '' });
+  const facts = [
+    ['Age', id?.age != null ? `${id.age} yrs` : '—'],
+    ['Blood', id?.bloodGroup || '—'],
+    ['Height', id?.heightCm ? `${Math.round(id.heightCm)} cm` : '—'],
+    ['Weight', id?.weightKg ? `${Math.round(id.weightKg * 10) / 10} kg` : '—'],
+  ];
+
+  return (
+    <div className="p-4 space-y-3 pb-28 select-none text-charcoal bg-appBg min-h-full">
+      {/* Profile */}
+      <div className={`${card} space-y-3`}>
+        <div className="flex items-center gap-3">
+          <button type="button" onClick={() => setPhotoMenu((v) => !v)} className="relative shrink-0 cursor-pointer" aria-label="Change photo">
+            {member?.avatarUrl ? (
+              <img alt="Profile" src={member.avatarUrl} className="w-16 h-16 rounded-full object-cover border-2 border-[#97E432]" />
+            ) : (
+              <span className="w-16 h-16 rounded-full bg-[#97E432] text-neutral-950 font-black text-lg flex items-center justify-center">{initials(name)}</span>
+            )}
+            <span className="absolute -bottom-0.5 -right-0.5 w-6 h-6 rounded-full bg-neutral-900 text-white flex items-center justify-center border-2 border-white">
+              <span className="material-symbols-outlined text-[13px]">{busy === 'photo' ? 'progress_activity' : 'photo_camera'}</span>
+            </span>
+          </button>
+          <div className="min-w-0 flex-1">
+            <h3 className="text-sm font-bold text-neutral-900 truncate">{name}</h3>
+            <p className="text-[10px] text-neutral-500">{id?.memberCode ? `Member ${id.memberCode}` : loading ? 'Loading…' : ''}</p>
+            <p className="text-[10px] text-neutral-400 truncate">{member?.email || ''}</p>
+          </div>
+        </div>
+        {photoMenu && (
+          <div className="flex gap-2">
+            <button type="button" onClick={() => choosePhoto('camera')} className="flex-1 py-2 rounded-xl bg-neutral-900 text-white text-xs font-bold cursor-pointer">Take a photo</button>
+            <button type="button" onClick={() => choosePhoto('gallery')} className="flex-1 py-2 rounded-xl bg-neutral-100 text-neutral-800 text-xs font-bold cursor-pointer">From gallery</button>
+          </div>
+        )}
+
+        <div className="grid grid-cols-4 gap-1.5">
+          {facts.map(([k, v]) => (
+            <div key={k} className="rounded-xl bg-neutral-50 border border-neutral-100 py-1.5 text-center">
+              <p className="text-[9px] font-semibold text-neutral-400">{k}</p>
+              <p className="text-xs font-bold text-neutral-900">{v}</p>
+            </div>
+          ))}
+        </div>
+
+        <div className="flex items-center justify-between rounded-xl bg-lime-50 border border-lime-100 px-3 py-2">
+          <div>
+            <p className="text-[10px] font-semibold text-neutral-500">Body mass index</p>
+            <p className="text-sm font-black text-neutral-900">{id?.bmi ?? '—'} <span className="text-[10px] font-semibold text-neutral-500">{bmiNote(id?.bmi)}</span></p>
+          </div>
+          {!body && <button type="button" onClick={openBody} className="px-3 py-1.5 rounded-lg bg-neutral-900 text-white text-xs font-bold cursor-pointer">{missing ? 'Add details' : 'Update'}</button>}
+        </div>
+
+        {body && (
+          <div className="space-y-2.5">
+            <div>
+              <p className="text-[10px] font-semibold text-neutral-500 mb-1">Gender</p>
+              <div className="grid grid-cols-3 gap-1.5">{GENDERS.map(([k, l]) => <button key={k} type="button" onClick={() => setBody({ ...body, gender: k })} className={chip(body.gender === k)}>{l}</button>)}</div>
+            </div>
+            <div>
+              <p className="text-[10px] font-semibold text-neutral-500 mb-1">Blood group</p>
+              <div className="grid grid-cols-4 gap-1.5">{BLOODS.map((b) => <button key={b} type="button" onClick={() => setBody({ ...body, bloodGroup: b })} className={chip(body.bloodGroup === b)}>{b}</button>)}</div>
+            </div>
+            <label className="block text-[10px] font-semibold text-neutral-500">Date of birth
+              <input className={input} type="date" max={new Date().toISOString().slice(0, 10)} value={body.dob} onChange={(e) => setBody({ ...body, dob: e.target.value })} />
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="text-[10px] font-semibold text-neutral-500">Height (cm)
+                <input className={input} inputMode="decimal" value={body.heightCm} onChange={(e) => setBody({ ...body, heightCm: e.target.value })} />
+              </label>
+              <label className="text-[10px] font-semibold text-neutral-500">Weight (kg)
+                <input className={input} inputMode="decimal" value={body.weightKg} onChange={(e) => setBody({ ...body, weightKg: e.target.value })} />
+              </label>
+            </div>
+            <div className="flex gap-2">
+              <button type="button" onClick={() => setBody(null)} className="flex-1 py-2 rounded-xl bg-neutral-100 text-neutral-700 text-xs font-bold cursor-pointer">Cancel</button>
+              <button type="button" disabled={busy === 'body'} onClick={saveBody} className="flex-1 py-2 rounded-xl bg-[#97E432] text-neutral-950 text-xs font-bold cursor-pointer disabled:opacity-50">{busy === 'body' ? 'Saving…' : 'Save'}</button>
+            </div>
+            <p className="text-[10px] text-neutral-400">Your weight is kept as a history, so you can see how it changes.</p>
+          </div>
+        )}
+      </div>
+
+      {/* Allergies and doctors */}
+      <div className={`${card} space-y-2`}>
+        <h4 className="text-xs font-bold text-neutral-900">Allergies</h4>
+        {allergies.length > 0 ? (
+          <div className="flex flex-wrap gap-1.5">
+            {allergies.map((a) => <span key={a} className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-red-50 text-red-700 border border-red-100">{a}</span>)}
+          </div>
+        ) : allergy === null && <p className="text-[11px] text-neutral-500">No allergies saved.</p>}
+        {allergy === null ? (
+          <button type="button" onClick={() => setAllergy('')} className="text-[11px] font-bold text-neutral-700 underline cursor-pointer">+ Add an allergy</button>
+        ) : (
+          <div className="flex gap-2">
+            <input className={input} autoFocus placeholder="For example penicillin" value={allergy} onChange={(e) => setAllergy(e.target.value)} />
+            <button type="button" disabled={busy === 'allergy'} onClick={saveAllergy} className="px-3 rounded-xl bg-neutral-900 text-white text-xs font-bold cursor-pointer disabled:opacity-50">Save</button>
+          </div>
+        )}
+        <h4 className="text-xs font-bold text-neutral-900 pt-1">My doctors</h4>
+        {doctors.length > 0 ? doctors.map((d) => (
+          <p key={d.id} className="text-[11px] text-neutral-700 font-semibold">{d.name}{d.specialty ? ` · ${d.specialty}` : ''}</p>
+        )) : <p className="text-[11px] text-neutral-500">No doctor yet. Doctors on your uploaded prescriptions appear here.</p>}
+      </div>
+
+      {/* Watch */}
+      <div className={`${card} space-y-1.5`}>
+        <h4 className="text-xs font-bold text-neutral-900">My watch</h4>
+        {devices.length > 0 ? devices.map((d, i) => (
+          <div key={d.id ?? i} className="flex items-center justify-between text-[11px]">
+            <span className="flex items-center gap-2 min-w-0 text-neutral-800 font-semibold"><span className="material-symbols-outlined text-[16px]">watch</span><span className="truncate">{d.model || d.name || 'Watch'}</span></span>
+            <span className="text-[10px] text-neutral-500 shrink-0">{d.status === 'connected' ? 'Connected' : 'Not connected'}</span>
+          </div>
+        )) : <p className="text-[11px] text-neutral-500">No watch yet. Connect one in Vitals › Device Sync.</p>}
+      </div>
+
+      {/* Caregiver */}
+      <div className={`${card} space-y-2`}>
+        <div className="flex items-center justify-between">
+          <h4 className="text-xs font-bold text-neutral-900">Caregiver / Guardian</h4>
+          {!adding && guardians.length < (data?.guardians?.slots?.max ?? 3) && (
+            <button type="button" onClick={() => setAdding(true)} className="px-2.5 py-1 rounded-lg bg-[#97E432] text-neutral-950 text-[11px] font-bold cursor-pointer">+ Add</button>
+          )}
+        </div>
+        {guardians.map((c) => (
+          <div key={c.id} className="flex items-center justify-between gap-2 rounded-xl bg-neutral-50 border border-neutral-100 px-3 py-2">
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-neutral-900 truncate">{c.name}{c.relationship ? ` · ${c.relationship}` : ''}</p>
+              <p className="text-[10px] text-neutral-500 truncate">{c.email || c.phone}</p>
+            </div>
+            <button type="button" onClick={() => removeCaregiver(c)} aria-label={`Remove ${c.name}`} className="w-7 h-7 rounded-full bg-white border border-neutral-200 text-neutral-500 flex items-center justify-center shrink-0 cursor-pointer"><span className="material-symbols-outlined text-[15px]">close</span></button>
+          </div>
+        ))}
+        {guardians.length === 0 && !adding && <p className="text-[11px] text-neutral-500 leading-snug">Add someone who looks after you. They get an email when a medicine is running low or a dose is missed.</p>}
+        {adding && (
+          <div className="space-y-2">
+            <input className={input} placeholder="Name" value={g.name} onChange={(e) => setG({ ...g, name: e.target.value })} />
+            <input className={input} placeholder="Relationship (son, wife, nurse…)" value={g.relationship} onChange={(e) => setG({ ...g, relationship: e.target.value })} />
+            <input className={input} placeholder="Email (alerts are sent here)" inputMode="email" autoCapitalize="none" value={g.email} onChange={(e) => setG({ ...g, email: e.target.value })} />
+            <input className={input} placeholder="Phone number (optional)" inputMode="tel" value={g.phone} onChange={(e) => setG({ ...g, phone: e.target.value })} />
+            <div className="flex gap-2">
+              <button type="button" onClick={() => setAdding(false)} className="flex-1 py-2 rounded-xl bg-neutral-100 text-neutral-700 text-xs font-bold cursor-pointer">Cancel</button>
+              <button type="button" disabled={busy === 'guardian'} onClick={addCaregiver} className="flex-1 py-2 rounded-xl bg-neutral-900 text-white text-xs font-bold cursor-pointer disabled:opacity-50">{busy === 'guardian' ? 'Saving…' : 'Save caregiver'}</button>
+            </div>
+          </div>
+        )}
+        {guardians.length > 0 && (
+          <button type="button" onClick={toggleLow} className="w-full flex items-center justify-between rounded-xl border border-neutral-100 px-3 py-2 cursor-pointer text-left">
+            <span className="text-[11px] font-semibold text-neutral-800">Tell them when my medicine is running low</span>
+            <span className={`w-9 h-5 rounded-full p-0.5 transition ${lowOn ? 'bg-[#97E432]' : 'bg-neutral-300'}`}><span className={`block w-4 h-4 rounded-full bg-white transition ${lowOn ? 'translate-x-4' : ''}`} /></span>
+          </button>
+        )}
+      </div>
+
+      <div className="space-y-1.5 pt-1">
+        <button onClick={openPdfModal} className="w-full py-2.5 bg-neutral-900 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm active:scale-95 transition cursor-pointer">
+          <span className="material-symbols-outlined text-[16px]">description</span><span>My health summary (PDF)</span>
+        </button>
+        <button onClick={openLogoutModal} className="w-full py-2.5 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 hover:bg-rose-100 active:scale-95 transition cursor-pointer">
+          <span className="material-symbols-outlined text-[16px]">logout</span><span>Sign out</span>
+        </button>
+      </div>
+    </div>
+  );
+}
