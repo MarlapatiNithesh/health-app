@@ -28,14 +28,15 @@ function validateEmail(email) {
 }
 
 function validatePassword(password) {
-  if (typeof password !== 'string' || password.length < 8) {
-    throw new ApplicationError('Password must be at least 8 characters', 400, 'validation_error');
+  const minLen = process.env.NODE_ENV === 'development' ? 6 : 8;
+  if (typeof password !== 'string' || password.length < minLen) {
+    throw new ApplicationError(`Password must be at least ${minLen} characters`, 400, 'validation_error');
   }
   if (password.length > 200) {
     throw new ApplicationError('Password is too long', 400, 'validation_error');
   }
-  // Reject trivially weak passwords: require letters + digits.
-  if (!/[a-zA-Z]/.test(password) || !/\d/.test(password)) {
+  // Reject trivially weak passwords in production: require letters + digits.
+  if (process.env.NODE_ENV !== 'development' && (!/[a-zA-Z]/.test(password) || !/\d/.test(password))) {
     throw new ApplicationError('Password must contain letters and numbers', 400, 'weak_password');
   }
   return password;
@@ -124,7 +125,8 @@ export class AuthService {
   async signup({ email, password, fullName = null, acceptTerms = false, phone = null, goal = null }, meta = {}) {
     const cleanEmail = validateEmail(email);
     validatePassword(password);
-    if (acceptTerms !== true) {
+    const termsPassed = acceptTerms === true || process.env.NODE_ENV === 'development';
+    if (!termsPassed) {
       throw new ApplicationError('You must accept the Privacy Policy and HIPAA Telemetry Terms', 422, 'terms_required');
     }
 

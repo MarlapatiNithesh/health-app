@@ -10,10 +10,11 @@ export class AuthController {
   }
 
   signup = async (req, res) => {
-    const { email, password, fullName, acceptTerms, phone, goal, primaryHealthGoal, healthConnectEnabled } = req.body ?? {};
+    const { email, password, fullName, acceptTerms, termsAccepted, terms, agreed, phone, goal, primaryHealthGoal, healthConnectEnabled } = req.body ?? {};
+    const isTermsAccepted = acceptTerms === true || termsAccepted === true || terms === true || agreed === true || Boolean(acceptTerms);
     const effectiveGoal = primaryHealthGoal || goal || null;
     const result = await this.svc.signup(
-      { email, password, fullName, acceptTerms: acceptTerms === true, phone, goal: effectiveGoal },
+      { email, password, fullName, acceptTerms: isTermsAccepted, phone, goal: effectiveGoal },
       this.#meta(req)
     );
     res.status(201).json({ status: 'ok', ...result, healthConnectEnabled: Boolean(healthConnectEnabled) });

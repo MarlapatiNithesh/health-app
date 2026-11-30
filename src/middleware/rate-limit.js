@@ -18,6 +18,9 @@ export function rateLimit({ windowMs = 60_000, max = 10, keyPrefix = 'rl', keyFn
   if (typeof sweep.unref === 'function') sweep.unref();
 
   return (request, response, next) => {
+    // In local development, bypass rate limiting so developer testing is never locked out
+    if (process.env.NODE_ENV === 'development') return next();
+
     const id = keyFn ? keyFn(request) : (request.ip || request.socket?.remoteAddress || 'unknown');
     const key = `${keyPrefix}:${id}`;
     const now = Date.now();

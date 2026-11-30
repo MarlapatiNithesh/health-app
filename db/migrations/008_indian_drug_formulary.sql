@@ -129,6 +129,7 @@ BEGIN
   END IF;
 END $$;
 
+CREATE UNIQUE INDEX IF NOT EXISTS uq_indian_medicines_generic ON indian_medicines (generic_name);
 CREATE INDEX IF NOT EXISTS idx_indian_medicines_generic ON indian_medicines (LOWER(generic_name));
 CREATE INDEX IF NOT EXISTS idx_indian_medicines_schedule ON indian_medicines (cdsco_schedule);
 CREATE INDEX IF NOT EXISTS idx_indian_medicines_indications ON indian_medicines USING GIN (indications);
@@ -148,6 +149,7 @@ CREATE TABLE IF NOT EXISTS drug_drug_interactions (
 );
 
 CREATE INDEX IF NOT EXISTS idx_ddi_drugs ON drug_drug_interactions (LOWER(drug_a_generic), LOWER(drug_b_generic));
+CREATE UNIQUE INDEX IF NOT EXISTS uq_ddi_pair ON drug_drug_interactions (drug_a_generic, drug_b_generic);
 
 -- ── SEED ESSENTIAL MEDICINES (NFI / PMBJP / CDSCO) ───────────────────────────
 
@@ -311,7 +313,8 @@ INSERT INTO indian_medicines (
   ARRAY['heartburn', 'gastric upset'],
   'D',
   'Always take after food. Do NOT take in suspected dengue or with blood thinners.'
-);
+)
+ON CONFLICT (generic_name) DO NOTHING;
 
 -- ── SEED CLINICAL DISEASE PROTOCOLS ──────────────────────────────────────────
 
@@ -366,7 +369,8 @@ INSERT INTO clinical_disease_protocols (
   ARRAY['Rest in a dark, quiet, screen-free room away from visual and auditory triggers', 'Apply a cold compress to temples for throbbing migraine, or warm compress to neck for tension', 'Drink 500ml of water or electrolyte fluid immediately to reverse dehydration triggers', 'Gently massage suboccipital and temporalis muscles with lavender or peppermint oil'],
   ARRAY['Brahmi & Shankhpushpi Kwath: calming adaptogen reducing neuro-vascular vasospasm', 'Shiroabhyanga (warm sesame oil scalp massage) for tension release', 'Pathyadi Kwath: classical Ayurvedic decoction for recurring Cephalalgia / Shiroroga'],
   'Musculoskeletal tension or neurovascular trigeminovascular activation. Triage prioritizes excluding red flags (thunderclap onset, meningeal signs, focal deficits) and providing targeted analgesic rest.'
-);
+)
+ON CONFLICT (disease_code) DO NOTHING;
 
 -- ── SEED DRUG-DRUG INTERACTIONS ──────────────────────────────────────────────
 
@@ -376,4 +380,5 @@ INSERT INTO drug_drug_interactions (drug_a_generic, drug_b_generic, severity, cl
 ('Paracetamol', 'Alcohol', 'moderate', 'Chronic ethanol consumption induces CYP2E1, elevating toxic NAPQI metabolite formation and accelerating acute hepatotoxicity.', 'Limit or avoid alcohol consumption while taking paracetamol. Keep paracetamol dose below 2g/day in regular drinkers.'),
 ('Pantoprazole', 'Clopidogrel', 'moderate', 'Proton pump inhibitors can diminish the antiplatelet efficacy of clopidogrel by inhibiting CYP2C19 bioactivation.', 'Consider staggered administration or alternative agents like H2 blockers if clinically indicated.'),
 ('Cetirizine Hydrochloride', 'Alcohol', 'moderate', 'Additive central nervous system depression leading to enhanced drowsiness, impaired psychomotor performance, and dizziness.', 'Avoid alcoholic beverages while taking cetirizine.'),
-('Ofloxacin with Ornidazole', 'Alcohol', 'contraindicated', 'Ornidazole inhibits aldehyde dehydrogenase, precipitating acute disulfiram-like ethanol intolerance reaction (flushing, tachycardia, severe vomiting).', 'Strictly avoid all alcohol during treatment and for at least 48 hours post completion.');
+('Ofloxacin with Ornidazole', 'Alcohol', 'contraindicated', 'Ornidazole inhibits aldehyde dehydrogenase, precipitating acute disulfiram-like ethanol intolerance reaction (flushing, tachycardia, severe vomiting).', 'Strictly avoid all alcohol during treatment and for at least 48 hours post completion.')
+ON CONFLICT (drug_a_generic, drug_b_generic) DO NOTHING;

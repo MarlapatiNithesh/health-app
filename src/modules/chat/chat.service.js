@@ -3,6 +3,10 @@ import { ClinicalTriageMapper } from '../clinical/clinical-triage.mapper.js';
 import { globalGeminiClient } from '../../integrations/ai/gemini.client.js';
 import { SymptomPriorityService } from './symptom-priority.service.js';
 import { ResponseSafetyValidator } from './response-safety.service.js';
+import { IndianDrugRetriever } from '../../medibot/rag/indian-drug-retriever.js';
+import { MedicineSafetyValidator } from '../../medibot/services/medicine-safety-validator.js';
+import { ClinicalDomainEngine, CLINICAL_DOMAINS } from '../../medibot/clinical/clinical-domain-engine.js';
+import { generateTailoredHomeRemedies, generateTailoredAyurvedicCare } from '../../medibot/graph/nodes/recommend-medications.node.js';
 
 // ── Emergency red-flag patterns ────────────────────────────────────────────────
 const RED_FLAG_ITEMS = [
@@ -43,6 +47,9 @@ export class ChatService {
     geminiClient = globalGeminiClient,
     symptomPriorityService = null,
     responseSafetyValidator = null,
+    pool = null,
+    indianDrugRetriever = null,
+    medicineSafetyValidator = null,
   }) {
     this.encounterRepo = encounterRepo;
     this.clinicalRepo = clinicalRepo;
@@ -50,10 +57,13 @@ export class ChatService {
     this.clinicalRulesService = clinicalRulesService;
     this.llmService = llmService;
     this.geminiClient = geminiClient;
+    this.pool = pool || null;
 
     // Use injected or create defaults
     this.symptomPriorityService = symptomPriorityService || new SymptomPriorityService();
     this.responseSafetyValidator = responseSafetyValidator || new ResponseSafetyValidator();
+    this.indianDrugRetriever = indianDrugRetriever || new IndianDrugRetriever({ pool: this.pool });
+    this.medicineSafetyValidator = medicineSafetyValidator || new MedicineSafetyValidator({ pool: this.pool });
   }
 
   /**
@@ -174,7 +184,7 @@ export class ChatService {
       this.llmService.detectEmotion ? this.llmService.detectEmotion(message) : null // NEW: Emotion Routing
     ]);
 
-    // ── Step 5: Structured symptom extraction ──────────────────────────────────
+    // ── Step 5: Structured symptom extraction & Adaptive Clinical Loop ─────────
     onProgress?.('Running clinical triage and symptom classification...');
 
     const currentSymptomState = refreshedEncounter?.symptomState || {};
@@ -182,7 +192,7 @@ export class ChatService {
       this.symptomPriorityService.isSymptomReport(message) ||
       !!currentSymptomState?.primarySymptom;
 
-    let updatedSymptomState = currentSymptomState;
+    let updatedSymptomState = { ...currentSymptomState };
 
     if (answers && typeof answers === 'object') {
       for (const [k, v] of Object.entries(answers)) {
@@ -190,99 +200,300 @@ export class ChatService {
           updatedSymptomState[k] = v;
         }
       }
-      await this.encounterRepo.upsertSymptomState(encounterId, patientId, updatedSymptomState).catch(() => {});
     }
 
     if (field && answerValue !== null && answerValue !== undefined) {
-      updatedSymptomState = {
-        ...updatedSymptomState,
-        [field]: answerValue,
-      };
-      await this.encounterRepo.upsertSymptomState(encounterId, patientId, updatedSymptomState).catch(() => {});
+      updatedSymptomState[field] = answerValue;
     }
 
     if (isSymptomIntent) {
-      updatedSymptomState = await this.#extractAndMergeSymptoms(
-        encounterId, patientId, message, updatedSymptomState
-      );
-    }
+      // Advance inquiry turn count
+      const prevTurnCount = Number(currentSymptomState?.turnCount || 0);
+      const turnCount = prevTurnCount + 1;
+      updatedSymptomState.turnCount = turnCount;
 
-    // ── Step 6: Determine next assessment field ────────────────────────────────
-    const nextField = isSymptomIntent
-      ? this.symptomPriorityService.getNextField(updatedSymptomState)
-      : null;
-
-    const assessmentComplete = isSymptomIntent &&
-      this.symptomPriorityService.isMinimumComplete(updatedSymptomState);
-
-    // ── Step 7: Final risk assessment if assessment just completed ─────────────
-    let riskAssessment = null;
-    if (isSymptomIntent && assessmentComplete && !currentSymptomState?.riskAssessed) {
-      riskAssessment = this.symptomPriorityService.assessRisk(updatedSymptomState, patientContext);
-      logger.info('ChatService: symptom assessment complete, risk assessed', {
-        riskLevel: riskAssessment.riskLevel,
-        rules: riskAssessment.triggeredRules,
-      });
-
-      // Update encounter risk level based on assessment
-      if (riskAssessment.riskLevel === 'high') {
-        await this.encounterRepo.updateEncounterStatus(encounterId, {
-          riskLevel: 'high',
-          flaggedForReview: true,
-        }).catch(() => {});
-      } else if (riskAssessment.riskLevel === 'medium') {
-        await this.encounterRepo.updateEncounterStatus(encounterId, { riskLevel: 'medium' }).catch(() => {});
+      // 1. Primary symptom detection if absent
+      if (!updatedSymptomState.primarySymptom) {
+        const norm = this.symptomPriorityService.normaliseSymptom(message);
+        if (norm && norm !== 'default') {
+          updatedSymptomState.primarySymptom = norm;
+        } else {
+          if (/stomach|abdomen|belly/i.test(message)) updatedSymptomState.primarySymptom = 'stomach pain';
+          else if (/headache|head pain/i.test(message)) updatedSymptomState.primarySymptom = 'headache';
+          else if (/fever|chills/i.test(message)) updatedSymptomState.primarySymptom = 'fever';
+          else if (/cough/i.test(message)) updatedSymptomState.primarySymptom = 'cough';
+          else if (/rash|itch/i.test(message)) updatedSymptomState.primarySymptom = 'skin rash';
+          else if (/back pain/i.test(message)) updatedSymptomState.primarySymptom = 'back pain';
+          else if (/chest/i.test(message)) updatedSymptomState.primarySymptom = 'chest discomfort';
+          else updatedSymptomState.primarySymptom = 'general symptoms';
+        }
       }
 
-      // Mark symptom state as risk-assessed so we don't re-assess next turn
-      await this.encounterRepo.upsertSymptomState(encounterId, patientId, {
-        ...updatedSymptomState,
-        riskAssessed: true,
-        riskLevel: riskAssessment.riskLevel,
-        triggeredRules: riskAssessment.triggeredRules,
-      }).catch(() => {});
-    }
+      // 2. Clinical Domain Detection
+      if (!updatedSymptomState.domain) {
+        updatedSymptomState.domain = ClinicalDomainEngine.detectDomain(
+          `${updatedSymptomState.primarySymptom} ${message} ${updatedSymptomState.associatedSymptoms?.join(' ') || ''}`
+        );
+      }
 
-    // ── Step 8: Escalate HIGH risk encounters immediately ──────────────────────
-    if (riskAssessment?.riskLevel === 'high') {
-      const escalationResponse = `⚠️ **Based on your symptom assessment**, your reported symptoms — particularly ${updatedSymptomState.primarySymptom || 'the symptoms described'} — warrant **urgent medical attention**.
+      // 3. Slot user answer into pending field from prior turn
+      const prevField = currentSymptomState.pendingField || currentSymptomState.nextQuestionEnvelope?.field;
+      if (!updatedSymptomState.answeredQuestionKeys) {
+        updatedSymptomState.answeredQuestionKeys = [];
+      }
+      if (prevField) {
+        if (!updatedSymptomState.answeredQuestionKeys.includes(prevField)) {
+          updatedSymptomState.answeredQuestionKeys.push(prevField);
+        }
+        updatedSymptomState[prevField] = answerValue || message.trim();
+      }
 
-${riskAssessment.summary}
+      // 4. Extract domain branching flags
+      const lowerMsg = message.toLowerCase();
+      if (/diarrh|loose motion|watery stool/i.test(lowerMsg)) {
+        updatedSymptomState.hasDiarrhea = true;
+        updatedSymptomState.giBranchChosen = 'diarrhea';
+        if (!updatedSymptomState.associatedSymptoms) updatedSymptomState.associatedSymptoms = [];
+        if (!updatedSymptomState.associatedSymptoms.includes('diarrhea')) updatedSymptomState.associatedSymptoms.push('diarrhea');
+      }
+      if (/acid|reflux|gerd|sour burp|burning/i.test(lowerMsg)) {
+        updatedSymptomState.hasAcidity = true;
+        updatedSymptomState.giBranchChosen = 'acidity';
+        if (!updatedSymptomState.associatedSymptoms) updatedSymptomState.associatedSymptoms = [];
+        if (!updatedSymptomState.associatedSymptoms.includes('acidity / burning')) updatedSymptomState.associatedSymptoms.push('acidity / burning');
+      }
+      if (/vomit|throwing up|emesis/i.test(lowerMsg)) {
+        updatedSymptomState.hasVomiting = true;
+        updatedSymptomState.giBranchChosen = 'vomiting';
+        if (!updatedSymptomState.associatedSymptoms) updatedSymptomState.associatedSymptoms = [];
+        if (!updatedSymptomState.associatedSymptoms.includes('vomiting')) updatedSymptomState.associatedSymptoms.push('vomiting');
+      }
 
-**Please take one of the following actions immediately:**
-- Call your local emergency number (112 / 911 / 999)
-- Go to the nearest Emergency Department
-- Call your doctor or an emergency after-hours service right now
+      // Severity / duration extraction fallback
+      const SEVERITY_REGEX = /\b([0-9]|10)\s*(?:\/10|out of 10)\b|\bseverity (?:is )?([0-9]|10)\b/i;
+      const DURATION_REGEX = /\b(\d+)\s*(days?|weeks?|months?|hours?|minutes?)\b/i;
+      if (!updatedSymptomState.severity) {
+        const sevMatch = SEVERITY_REGEX.exec(message);
+        if (sevMatch) updatedSymptomState.severity = parseInt(sevMatch[1] || sevMatch[2], 10);
+        else if (/\bmild\b/i.test(message)) updatedSymptomState.severity = 3;
+        else if (/\bmoderate\b/i.test(message)) updatedSymptomState.severity = 5;
+        else if (/\bsevere\b/i.test(message)) updatedSymptomState.severity = 8;
+        else if (/\bworst\b/i.test(message)) updatedSymptomState.severity = 10;
+      }
+      if (!updatedSymptomState.duration) {
+        const durMatch = DURATION_REGEX.exec(message);
+        if (durMatch) updatedSymptomState.duration = `${durMatch[1]} ${durMatch[2]}`;
+      }
 
-Do not wait. This is not a diagnosis, but your symptoms require professional clinical evaluation without delay.`;
+      // Calculate completeness score
+      updatedSymptomState.completenessScore = this.symptomPriorityService.calculateCompletenessScore(updatedSymptomState);
 
-      const [, assistantMsg] = await Promise.all([
-        this.encounterRepo.updateEncounterStatus(encounterId, {
-          status: 'high_risk',
-          riskLevel: 'high',
-          flaggedForReview: true,
-          summary: riskAssessment.summary,
-        }),
-        this.encounterRepo.appendMessage(encounterId, patientId, {
+      // Check if user explicitly asked for medications, home remedies, or doctor dossier
+      const isMedicationOrGuidanceChoice = /\b(approved.*medic\w*|recommend.*medic\w*|jan aushadhi|cdsco|home remed\w*|household|physician.*dossier|doctor.*dossier|what.*take|can i take|tablet|syrup|medicine|capsule)\b/i.test(message) ||
+        intent === 'medication_question';
+
+      // 5. Get Next Question Envelope from Clinical Domain Engine
+      const nextEnvelope = this.symptomPriorityService.getNextQuestionEnvelope(updatedSymptomState, message, patientContext);
+
+      // Completion evaluation:
+      // Minimum 7-8 inquiry turns before finalizing consultation, OR explicit guidance choice, OR final question reached
+      const isAssessmentComplete = Boolean(
+        isMedicationOrGuidanceChoice ||
+        (turnCount >= 8) ||
+        nextEnvelope?.is_final_question ||
+        this.symptomPriorityService.isAssessmentComplete(updatedSymptomState)
+      );
+
+      // Assess risk
+      let riskAssessment = null;
+      if (isAssessmentComplete && !currentSymptomState?.riskAssessed) {
+        riskAssessment = this.symptomPriorityService.assessRisk(updatedSymptomState, patientContext);
+        updatedSymptomState.riskAssessed = true;
+        updatedSymptomState.riskLevel = riskAssessment.riskLevel;
+        updatedSymptomState.triggeredRules = riskAssessment.triggeredRules;
+      }
+
+      // Escalate HIGH risk encounters immediately
+      if (riskAssessment?.riskLevel === 'high') {
+        const escalationResponse = `⚠️ **Based on your symptom assessment**, your reported symptoms — particularly ${updatedSymptomState.primarySymptom || 'the symptoms described'} — warrant **urgent medical attention**.\n\n${riskAssessment.summary}\n\n**Please take one of the following actions immediately:**\n- Call your local emergency number (112 / 911 / 999)\n- Go to the nearest Emergency Department\n- Call your doctor or an emergency after-hours service right now\n\nDo not wait. This is not a diagnosis, but your symptoms require professional clinical evaluation without delay.`;
+
+        const [, assistantMsg] = await Promise.all([
+          this.encounterRepo.updateEncounterStatus(encounterId, {
+            status: 'high_risk',
+            riskLevel: 'high',
+            flaggedForReview: true,
+            summary: riskAssessment.summary,
+          }),
+          this.encounterRepo.appendMessage(encounterId, patientId, {
+            role: 'assistant',
+            content: escalationResponse,
+            meta: { escalation: true, riskLevel: 'high', triggeredRules: riskAssessment.triggeredRules },
+            latencyMs: Date.now() - startTime,
+          }),
+        ]);
+
+        return ClinicalTriageMapper.toChatResponseDto({
+          encounterId,
           role: 'assistant',
           content: escalationResponse,
-          meta: { escalation: true, riskLevel: 'high', triggeredRules: riskAssessment.triggeredRules },
+          riskLevel: 'high',
+          status: 'high_risk',
+          messageId: assistantMsg.id,
           latencyMs: Date.now() - startTime,
-        }),
-      ]);
+          symptomState: updatedSymptomState,
+          riskAssessment,
+          assessmentComplete: true,
+          isComplete: true,
+        });
+      }
+
+      // ─────────────────────────────────────────────────────────────────────────
+      // BRANCH A: ACTIVE ADAPTIVE QUESTIONING (Turn 1 to Turn 8)
+      // ─────────────────────────────────────────────────────────────────────────
+      if (!isAssessmentComplete && nextEnvelope) {
+        updatedSymptomState.pendingField = nextEnvelope.field;
+        updatedSymptomState.nextQuestionEnvelope = nextEnvelope;
+
+        await this.encounterRepo.upsertSymptomState(encounterId, patientId, updatedSymptomState).catch(() => {});
+
+        // Build concise, bedside response
+        let finalReply = `I understand, and thank you for sharing that with me. ${nextEnvelope.question}`;
+        if (this.llmService?.generateCompletion) {
+          try {
+            const prompt = `You are FitSure MediBot, an empathetic clinical doctor.
+The patient reported: "${message}".
+Clinical Domain: ${(updatedSymptomState.domain || 'General').toUpperCase()}.
+Acknowledge what they reported with warm bedside empathy in 1 short sentence, then ask: "${nextEnvelope.question}".`;
+
+            const llmRes = await this.llmService.generateCompletion({
+              messages: [{ role: 'user', content: prompt }],
+              systemPrompt: 'You are FitSure MediBot, a warm and empathetic clinical physician assistant.',
+            });
+            const isGenericFallback = llmRes.content.includes('prescribing physician') ||
+              llmRes.content.includes('I am MediBot') ||
+              llmRes.content.includes('scale from 1 to 10');
+            if (llmRes?.content && llmRes.content.length > 10 &&
+                !llmRes.content.includes('{') &&
+                !llmRes.content.includes('###') &&
+                !isGenericFallback) {
+              finalReply = llmRes.content.trim();
+            }
+          } catch (e) {
+            logger.debug('LLM completion for active questioning failed, using concise fallback', { error: e.message });
+          }
+        }
+
+        const assistantMsg = await this.encounterRepo.appendMessage(encounterId, patientId, {
+          role: 'assistant',
+          content: finalReply,
+          latencyMs: Date.now() - startTime,
+          meta: {
+            turnCount,
+            nextField: nextEnvelope.field,
+            interactiveQuestion: nextEnvelope,
+            interactiveQuestions: [nextEnvelope],
+            assessmentComplete: false,
+            isComplete: false,
+          },
+        });
+
+        return ClinicalTriageMapper.toChatResponseDto({
+          encounterId,
+          role: 'assistant',
+          content: finalReply,
+          riskLevel: refreshedEncounter?.riskLevel || 'low',
+          status: 'in_progress',
+          messageId: assistantMsg.id,
+          latencyMs: Date.now() - startTime,
+          symptomState: updatedSymptomState,
+          nextField: nextEnvelope.field,
+          nextQuestionEnvelope: nextEnvelope,
+          interactiveQuestion: nextEnvelope,
+          interactiveQuestions: [nextEnvelope],
+          assessmentComplete: false,
+          isComplete: false,
+        });
+      }
+
+      // ─────────────────────────────────────────────────────────────────────────
+      // BRANCH B: ASSESSMENT COMPLETE / MEDICATION & HOME REMEDY GUIDANCE
+      // ─────────────────────────────────────────────────────────────────────────
+      onProgress?.('Evaluating Indian formulary, Jan Aushadhi pricing & supportive care...');
+
+      updatedSymptomState.assessmentComplete = true;
+      updatedSymptomState.pendingField = null;
+      updatedSymptomState.nextQuestionEnvelope = null;
+      await this.encounterRepo.upsertSymptomState(encounterId, patientId, updatedSymptomState).catch(() => {});
+
+      // 1. Retrieve Candidate Medicines from Indian Drug Formulary (PostgreSQL)
+      const primarySymptom = updatedSymptomState.primarySymptom || 'fever';
+      const candidateList = await this.indianDrugRetriever.retrieveCandidates({
+        primarySymptom,
+        symptoms: [primarySymptom, ...(updatedSymptomState.associatedSymptoms || [])],
+      }).catch((err) => {
+        logger.warn('IndianDrugRetriever error, falling back', { error: err.message });
+        return [];
+      });
+
+      // 2. Deterministic Safety Validation (Allergies, DDIs, Organ Impairment, Schedule H)
+      const safetyAssessment = this.medicineSafetyValidator.validateCandidates(candidateList, patientContext);
+
+      // 3. Tailored Home Remedies & Ayurvedic Care
+      const domain = updatedSymptomState.domain || ClinicalDomainEngine.detectDomain(primarySymptom);
+      const homeRemedies = generateTailoredHomeRemedies(domain, primarySymptom, updatedSymptomState);
+      const ayurvedicRemedies = generateTailoredAyurvedicCare(domain, primarySymptom, updatedSymptomState);
+
+      // 4. Build Structured Clinical Consultation (Rendered as Collapsible Cards)
+      const consultationText = this.#buildClinicalConsultationMarkdown({
+        primarySymptom,
+        domain,
+        symptomState: updatedSymptomState,
+        patientContext,
+        safetyAssessment,
+        homeRemedies,
+        ayurvedicRemedies,
+      });
+
+      const assistantMsg = await this.encounterRepo.appendMessage(encounterId, patientId, {
+        role: 'assistant',
+        content: consultationText,
+        latencyMs: Date.now() - startTime,
+        meta: {
+          turnCount,
+          assessmentComplete: true,
+          isComplete: true,
+          recommendedMedications: safetyAssessment.approvedOTC,
+          safetyAssessment,
+          homeRemedies,
+          ayurvedicRemedies,
+        },
+      });
+
+      // Background summary
+      this.#summariseAndPersistEncounter(encounterId, patientId, refreshedEncounter?.messages || [])
+        .catch((err) => logger.warn('ChatService: background summarisation failed', { error: err.message }));
 
       return ClinicalTriageMapper.toChatResponseDto({
         encounterId,
         role: 'assistant',
-        content: escalationResponse,
-        riskLevel: 'high',
-        status: 'high_risk',
+        content: consultationText,
+        riskLevel: riskAssessment?.riskLevel || 'low',
+        status: 'in_progress',
         messageId: assistantMsg.id,
         latencyMs: Date.now() - startTime,
         symptomState: updatedSymptomState,
-        riskAssessment,
+        assessmentComplete: true,
+        isComplete: true,
+        interactiveQuestion: null,
+        interactiveQuestions: [],
+        recommendedMedications: safetyAssessment.approvedOTC,
+        safetyAssessment,
+        homeRemedies,
+        ayurvedicRemedies,
       });
     }
+
+    // ── Non-symptom inquiries (General RAG / LLM Conversation) ─────────────────
 
     // ── Step 9: Build system prompt ────────────────────────────────────────────
     const priorEncounterList = (priorEncounters || [])
@@ -463,6 +674,125 @@ Do not wait. This is not a diagnosis, but your symptoms require professional cli
     } catch {
       return ClinicalTriageMapper.toRagResponseDto({ query: queryText, results: [], structuredEvidence: { medications: [], labs: [] } });
     }
+  }
+
+  // ── Private: Structured Clinical Consultation Formatter ────────────────────
+
+  #buildClinicalConsultationMarkdown({
+    primarySymptom,
+    domain,
+    symptomState,
+    patientContext,
+    safetyAssessment,
+    homeRemedies,
+    ayurvedicRemedies,
+  }) {
+    const lines = [];
+
+    lines.push('I have completed a thorough clinical assessment of your symptoms alongside your health records. Below is your structured differential evaluation, evidence-based supportive home care, CDSCO-approved Indian medications with Jan Aushadhi pricing, and physician consultation dossier.\n');
+
+    // 1. Clinical Impression & Differentials
+    lines.push('### 🩺 Clinical Impression & Differential Considerations');
+    if (domain === CLINICAL_DOMAINS.GI || /stomach|diarrh|loose|motion|acid/i.test(primarySymptom)) {
+      if (symptomState.hasDiarrhea || /diarrh|loose|watery/i.test(primarySymptom)) {
+        lines.push('Based on your reported stool characteristics, frequency, and absence of acute peritoneal signs, your presentation most closely aligns with **Acute Secretory / Viral Gastroenteritis** or mild infectious enteritis. The primary immediate clinical priority is maintaining electrolyte and fluid homeostasis to prevent dehydration.');
+        lines.push('- **Acute Infectious Gastroenteritis**: Benign self-limiting inflammation of GI tract, typically resolving within 3–5 days with adequate fluid and electrolyte replacement.');
+        lines.push('- **Dietary Intolerance or Osmotic Diarrhea**: Temporary malabsorption secondary to dietary ingestion.');
+      } else if (symptomState.hasAcidity || /acid|reflux|gerd|burn/i.test(primarySymptom)) {
+        lines.push('Your symptoms align with **Acid Peptic Disease / Gastroesophageal Reflux (GERD)** or acute non-ulcer dyspepsia, characterized by upper gastric hyperacidity and epigastric burning.');
+        lines.push('- **Gastroesophageal Reflux Disease (GERD)**: Acid regurgitation into lower esophagus exacerbated by meals or recumbent posture.');
+        lines.push('- **Non-Ulcer Functional Dyspepsia**: Epigastric fullness and discomfort without structural lesion.');
+      } else {
+        lines.push('Your symptoms align with **Acute Dyspepsia / Non-Specific Abdominal Discomfort**, characterized by localized visceral cramping without red flags.');
+      }
+    } else if (domain === CLINICAL_DOMAINS.NEURO || /headache|migraine/i.test(primarySymptom)) {
+      lines.push('Based on the gradual onset and absence of thunderclap severity, your symptoms most closely align with **Tension-Type Vascular Discomfort** or an **Acute Migraine Episode**.');
+      lines.push('- **Primary Tension Headache**: Musculoskeletal tightness across pericranial muscles, aggravated by stress, screen glare, or poor posture.');
+      lines.push('- **Migraine Pattern**: Pulsatile discomfort with photophobia or mild nausea.');
+    } else if (domain === CLINICAL_DOMAINS.FEVER || /fever/i.test(primarySymptom)) {
+      lines.push('Your presentation aligns with **Acute Febrile Illness (Likely Viral Pyrexia)**, presenting with systemic body aches and temperature elevation without localized focal infection.');
+      lines.push('- **Viral Syndrome**: Acute viral illness resolving with rest, hydration, and safe antipyretic care.');
+      lines.push('- **Endemic Fevers (Screening Recommended)**: Consider Dengue/Malaria testing if high fevers with chills or severe thrombocytopenia-related symptoms persist.');
+    } else {
+      lines.push(`Your presentation aligns with a mild, self-limiting acute ${primarySymptom} presentation. No critical red-flag features are currently triggered.`);
+    }
+    lines.push('');
+
+    // 2. Practical At-Home Care & Supportive Relief
+    lines.push('### 🩹 Practical At-Home Care & Supportive Relief');
+    if (homeRemedies && homeRemedies.length > 0) {
+      lines.push('**Evidence-Based Household Care:**');
+      for (const r of homeRemedies) {
+        lines.push(`- **${r.title}** (${r.category}): ${r.instructions} *Clinical benefit: ${r.clinicalBenefit}*`);
+      }
+    }
+    if (ayurvedicRemedies && ayurvedicRemedies.length > 0) {
+      lines.push('\n**Traditional Supportive Ayurvedic Care:**');
+      for (const a of ayurvedicRemedies) {
+        lines.push(`- **${a.title}** (${a.category}): ${a.instructions} *Clinical benefit: ${a.clinicalBenefit}*`);
+      }
+    }
+    lines.push('');
+
+    // 3. Red Flag Warning Signs
+    lines.push('### ⚠️ Red Flag Warning Signs (Seek Emergency Care Immediately)');
+    lines.push('Please seek immediate in-person emergency medical care if you develop any of the following:');
+    if (domain === CLINICAL_DOMAINS.GI || /stomach|diarrh|acid/i.test(primarySymptom)) {
+      lines.push('- Visible blood in stools (red or black tarry stools) or coffee-ground vomit');
+      lines.push('- Intractable vomiting preventing oral fluid intake for more than 12 hours');
+      lines.push('- Signs of severe dehydration: severe dizziness upon standing, dry mouth, little to no urination');
+      lines.push('- High-grade persistent fever (>102°F / 38.9°C) with severe rigid abdominal tenderness');
+    } else if (domain === CLINICAL_DOMAINS.NEURO || /headache/i.test(primarySymptom)) {
+      lines.push('- Sudden explosive "thunderclap" headache reaching maximum intensity within seconds');
+      lines.push('- Stiff neck with high fever, confusion, or altered mental clarity');
+      lines.push('- Neurological deficits: slurred speech, facial weakness, vision loss, or arm numbness');
+    } else if (domain === CLINICAL_DOMAINS.FEVER || /fever/i.test(primarySymptom)) {
+      lines.push('- Fever persisting continuously for more than 3 consecutive days');
+      lines.push('- Petechial skin rash (small purple/red spots), bleeding from gums or nose');
+      lines.push('- Confusion, extreme drowsiness, or shortness of breath');
+    } else {
+      lines.push('- Sudden severe unrelenting pain or difficulty breathing');
+      lines.push('- Loss of consciousness or sudden weakness');
+    }
+    lines.push('');
+
+    // 4. Recommended Next Clinical Steps
+    lines.push('### 📋 Recommended Next Clinical Steps');
+    lines.push('- **Monitoring Timeline**: Closely observe symptom progression over the next 24 to 48 hours while following the hydration and rest plan.');
+    lines.push('- **Physician Consultation**: If symptoms do not improve within 48 hours, worsen in intensity, or if red flags appear, consult a registered doctor (MBBS/MD) for in-person evaluation.');
+    lines.push('- **Profile Sharing**: Take your FitSure health profile and symptom record to your appointment for continuity of care.');
+    lines.push('');
+
+    // 5. Validated Medication Guidance (CDSCO List O & Jan Aushadhi)
+    lines.push('### 💊 Validated Medication Guidance (CDSCO List O & Jan Aushadhi)');
+    if (safetyAssessment?.approvedOTC && safetyAssessment.approvedOTC.length > 0) {
+      lines.push('The following Over-The-Counter (CDSCO List O) medications are clinically appropriate for self-care and have been cross-checked against your health profile:');
+      for (const m of safetyAssessment.approvedOTC) {
+        const brands = Array.isArray(m.brand_names) ? m.brand_names.join(', ') : (m.brand_names || 'Generic');
+        lines.push(`- **${m.generic_name}** | Popular Brands: *${brands}* | **Jan Aushadhi (PMBJP)**: *${m.jan_aushadhi_name || m.generic_name}* (~₹${m.jan_aushadhi_mrp_inr || '10'})`);
+        lines.push(`  - *Dosage & Direction*: ${m.dosage_guidelines_adult}`);
+        if (m.red_flag_warnings) lines.push(`  - *Safety Warning*: ${m.red_flag_warnings}`);
+      }
+    } else {
+      lines.push('No specific self-care OTC medications are recommended at this stage. Focus on oral hydration and supportive home care.');
+    }
+    lines.push('');
+
+    // 6. Physician Clinical Dossier (Prescription Required)
+    lines.push('### 👨‍⚕️ Physician Clinical Dossier (Prescription Required)');
+    if (safetyAssessment?.physicianDossier && safetyAssessment.physicianDossier.length > 0) {
+      lines.push('The following prescription-only (Schedule H / H1) therapeutic options require clinical evaluation and prescription by a registered medical doctor:');
+      for (const m of safetyAssessment.physicianDossier) {
+        const brands = Array.isArray(m.brand_names) ? m.brand_names.join(', ') : (m.brand_names || 'Generic');
+        lines.push(`- **${m.generic_name}** (${m.regulatory_schedule || 'Schedule H'}) | Common Brands: *${brands}*`);
+        lines.push(`  - *Clinical Indication*: ${m.primary_indication}`);
+        lines.push(`  - *Prescription Advisory*: ⚠️ Requires in-person doctor prescription under CDSCO Telemedicine Practice Guidelines 2020. Do not take without medical consultation.`);
+      }
+    } else {
+      lines.push('No prescription-only antimicrobial or Schedule H interventions are indicated at this triage stage.');
+    }
+
+    return lines.join('\n');
   }
 
   // ── Private: Tool Calling ───────────────────────────────────────────────────

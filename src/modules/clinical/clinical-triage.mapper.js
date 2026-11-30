@@ -10,6 +10,7 @@ export class ClinicalTriageMapper {
     // ── Symptom assessment fields ─────────────────────────────────────────────
     symptomState = null,
     nextField = null,
+    nextQuestionEnvelope = null,
     assessmentComplete = false,
     emergencyFlag = false,
     trigger = null,
@@ -17,7 +18,16 @@ export class ClinicalTriageMapper {
     interactiveQuestion = null,
     interactiveQuestions = [],
     isComplete = false,
+    recommendedMedications = [],
+    safetyAssessment = null,
+    homeRemedies = [],
+    ayurvedicRemedies = [],
   }) {
+    const activeQuestion = interactiveQuestion || nextQuestionEnvelope || (interactiveQuestions?.[0] ?? null);
+    const activeQuestions = Array.isArray(interactiveQuestions) && interactiveQuestions.length > 0
+      ? interactiveQuestions
+      : (activeQuestion ? [activeQuestion] : []);
+
     const dto = {
       encounterId,
       role,
@@ -26,9 +36,15 @@ export class ClinicalTriageMapper {
       status,
       messageId,
       latencyMs,
-      interactiveQuestion: interactiveQuestion || (interactiveQuestions?.[0] ?? null),
-      interactiveQuestions: Array.isArray(interactiveQuestions) ? interactiveQuestions : (interactiveQuestion ? [interactiveQuestion] : []),
+      interactiveQuestion: activeQuestion,
+      interactiveQuestions: activeQuestions,
+      followUpQuestion: activeQuestion,
       isComplete: Boolean(isComplete || assessmentComplete),
+      homeRemedies: Array.isArray(homeRemedies) ? homeRemedies : [],
+      ayurvedicRemedies: Array.isArray(ayurvedicRemedies) ? ayurvedicRemedies : [],
+      recommendedMedications: Array.isArray(recommendedMedications) ? recommendedMedications : [],
+      medications: safetyAssessment || { approvedOTC: recommendedMedications },
+      safetyAssessment: safetyAssessment || null,
     };
 
     // Only include symptom assessment metadata if an assessment is active

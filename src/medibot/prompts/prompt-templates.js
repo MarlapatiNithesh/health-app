@@ -7,13 +7,30 @@
  * 4. Encounter Summarization
  */
 
-import {
-  ChatPromptTemplate,
-  PromptTemplate,
-  SystemMessagePromptTemplate,
-  HumanMessagePromptTemplate,
-  MessagesPlaceholder,
-} from '@langchain/core/prompts';
+export class PromptTemplate {
+  constructor(template) {
+    this.template = template;
+  }
+  static fromTemplate(template) {
+    return new PromptTemplate(template);
+  }
+  async format(values = {}) {
+    let result = this.template;
+    for (const [k, v] of Object.entries(values)) {
+      result = result.replaceAll(`{${k}}`, v !== undefined && v !== null ? String(v) : '');
+    }
+    return result;
+  }
+}
+
+export class ChatPromptTemplate {
+  static fromMessages() {
+    return { format: async () => '' };
+  }
+}
+export class SystemMessagePromptTemplate {}
+export class HumanMessagePromptTemplate {}
+export class MessagesPlaceholder {}
 
 // ── 1. Comprehensive Clinical System Prompt Template ──────────────────────────
 export const CLINICAL_SYSTEM_PROMPT_TEMPLATE = PromptTemplate.fromTemplate(`

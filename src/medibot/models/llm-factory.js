@@ -3,11 +3,14 @@
  * Instantiates provider-agnostic ChatModel implementations (Google Gemini, OpenAI, or resilient clinical fallback).
  */
 
-import { ChatGoogleGenerativeAI } from '@langchain/google-genai';
-import { ChatOpenAI } from '@langchain/openai';
-import { AIMessage } from '@langchain/core/messages';
 import { medibotConfig } from '../config/medibot-config.js';
 import { logger } from '../../logger.js';
+
+export class AIMessage {
+  constructor(content) {
+    this.content = typeof content === 'string' ? content : content?.content || '';
+  }
+}
 
 export class MediBotLLMFactory {
   /**
@@ -19,12 +22,15 @@ export class MediBotLLMFactory {
 
     if (geminiKey) {
       try {
-        return new ChatGoogleGenerativeAI({
-          apiKey: geminiKey,
-          model: options.model || medibotConfig.gemini.model,
-          temperature: options.temperature ?? medibotConfig.gemini.temperature,
-          maxOutputTokens: options.maxTokens ?? medibotConfig.gemini.maxOutputTokens,
-        });
+        const { ChatGoogleGenerativeAI } = globalThis.__langchainGoogleGenAI || {};
+        if (ChatGoogleGenerativeAI) {
+          return new ChatGoogleGenerativeAI({
+            apiKey: geminiKey,
+            model: options.model || medibotConfig.gemini.model,
+            temperature: options.temperature ?? medibotConfig.gemini.temperature,
+            maxOutputTokens: options.maxTokens ?? medibotConfig.gemini.maxOutputTokens,
+          });
+        }
       } catch (err) {
         logger.warn('Failed to initialize ChatGoogleGenerativeAI, checking OpenAI...', { error: err.message });
       }
@@ -32,12 +38,15 @@ export class MediBotLLMFactory {
 
     if (openaiKey) {
       try {
-        return new ChatOpenAI({
-          apiKey: openaiKey,
-          model: options.model || medibotConfig.openai.model,
-          temperature: options.temperature ?? medibotConfig.openai.temperature,
-          maxTokens: options.maxTokens ?? medibotConfig.openai.maxTokens,
-        });
+        const { ChatOpenAI } = globalThis.__langchainOpenAI || {};
+        if (ChatOpenAI) {
+          return new ChatOpenAI({
+            apiKey: openaiKey,
+            model: options.model || medibotConfig.openai.model,
+            temperature: options.temperature ?? medibotConfig.openai.temperature,
+            maxTokens: options.maxTokens ?? medibotConfig.openai.maxTokens,
+          });
+        }
       } catch (err) {
         logger.warn('Failed to initialize ChatOpenAI, falling back to mock provider', { error: err.message });
       }

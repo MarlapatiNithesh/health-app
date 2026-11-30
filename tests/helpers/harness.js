@@ -8,7 +8,7 @@ import { ClinicalRecordRepository } from '../../src/modules/clinical/clinical.re
 import { loadOAuth2Client } from '../../src/integrations/oauth2/oauth2.client.js';
 
 const MIGRATIONS = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'db', 'migrations');
-const ADMIN_URL = process.env.TEST_ADMIN_URL ?? 'postgres://postgres@localhost:5433/postgres';
+const ADMIN_URL = process.env.TEST_ADMIN_URL ?? (process.env.DATABASE_URL || 'postgres://wellness_app:wellness_app@127.0.0.1:5433/wellness_db');
 export const WEBHOOK_SECRET = 'whsec-test-secret-value';
 const JWT = 'test-secret-key-at-least-32-characters-long';
 

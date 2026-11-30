@@ -141,7 +141,7 @@ export function createRecommendMedicationsNode(dependencies = {}) {
   };
 }
 
-function generateTailoredHomeRemedies(domain = 'general', primary = '', state = {}) {
+export function generateTailoredHomeRemedies(domain = 'general', primary = '', state = {}) {
   const remedies = [];
   const text = `${primary} ${domain} ${JSON.stringify(state)}`.toLowerCase();
 
@@ -278,7 +278,7 @@ function generateTailoredHomeRemedies(domain = 'general', primary = '', state = 
   return remedies;
 }
 
-function generateTailoredAyurvedicCare(domain = 'general', primary = '', state = {}) {
+export function generateTailoredAyurvedicCare(domain = 'general', primary = '', state = {}) {
   const ayurveda = [];
   const text = `${primary} ${domain} ${JSON.stringify(state)}`.toLowerCase();
 

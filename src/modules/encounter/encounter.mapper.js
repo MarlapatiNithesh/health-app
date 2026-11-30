@@ -39,8 +39,9 @@ export class EncounterMapper {
     const parsed = typeof state === 'string' ? JSON.parse(state) : state;
     if (!parsed || typeof parsed !== 'object') return null;
 
-    // Preserve ALL fields from the stored symptom state — the ChatService needs them all
+    // Preserve ALL fields from the stored symptom state — the clinical reasoning engine needs them all
     const dto = {
+      ...parsed,
       primarySymptom: parsed.primarySymptom || parsed.primary_symptom ||
         (Array.isArray(parsed.symptoms) && parsed.symptoms[0]?.name ? parsed.symptoms[0].name : null),
       severity: parsed.severity ?? parsed.overallSeverity ?? null,

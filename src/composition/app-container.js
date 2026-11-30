@@ -122,6 +122,7 @@ export function createAppContainer(config = {}) {
       llmService: c.resolve('llmService'),
       symptomPriorityService: c.resolve('symptomPriorityService'),
       responseSafetyValidator: c.resolve('responseSafetyValidator'),
+      pool: c.resolve('pool'),
     }));
   }
 
