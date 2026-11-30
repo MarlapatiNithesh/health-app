@@ -15,4 +15,8 @@ export class GuardianController {
   update = async (req, res) => ok(res, await this.service.update(req.memberId, parse(idParam, req.params).id, parse(guardianUpdateBody, req.body)));
   remove = async (req, res) => ok(res, await this.service.remove(req.memberId, parse(idParam, req.params).id));
   setTriggers = async (req, res) => ok(res, await this.service.setTriggers(req.memberId, parse(guardianTriggersBody, req.body)));
+  dispatchRefill = async (req, res) => ok(res, await this.service.dispatchRefillRequest(req.memberId, req.body), 201);
+  listRefills = async (req, res) => ok(res, await this.service.listRefillRequests(req.memberId));
+  getRefillByToken = async (req, res) => ok(res, await this.service.getRefillByToken(req.params.token));
+  confirmRefillOrder = async (req, res) => ok(res, await this.service.confirmRefillOrder(req.params.token, req.body));
 }

@@ -6,6 +6,8 @@ export function createGuardianRouter(controller, access) {
   router.get('/', asyncHandler(controller.get));
   router.get('/status', asyncHandler(controller.status));
   router.get('/alerts', asyncHandler(controller.alerts));
+  router.get('/refill-requests', asyncHandler(controller.listRefills));
+  router.post('/refill-dispatch', asyncHandler(controller.dispatchRefill));
   router.post('/preview', asyncHandler(controller.preview));
   router.post('/', asyncHandler(controller.enrol));
   router.put('/triggers', asyncHandler(controller.setTriggers));

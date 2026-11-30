@@ -3,6 +3,8 @@ import { api } from '../../services/api';
 import { useLiveData } from '../../hooks/useLiveData';
 import { partOfDay, tidyLabel, to12h } from '../../utils/clock';
 import { useDialog } from '../common/AppDialog';
+import { VoiceAlertModal } from '../common/VoiceAlertModal';
+import { GuardianOrderPortalModal } from './GuardianOrderPortalModal';
 
 // Care in the same look as Home, kept to one screen: everything is folded and opens when tapped.
 const LOW_DAYS = 7;
@@ -44,6 +46,8 @@ export function CareScreen({ openAddMedModal }) {
   const [openMed, setOpenMed] = useState(null);       // one medicine's details
   const [editing, setEditing] = useState(null);
   const [countText, setCountText] = useState('');
+  const [voiceAlertTarget, setVoiceAlertTarget] = useState(null); // { type, title, subtitle, dose }
+  const [guardianPortalData, setGuardianPortalData] = useState(null); // { token, initialData }
 
   const { data, loading, error, reload } = useLiveData(async () => {
     const [plan, meds] = await Promise.all([api.getCarePlan(), api.listCareMedications().catch(() => null)]);
@@ -100,6 +104,57 @@ export function CareScreen({ openAddMedModal }) {
     act(`count:${row.med.id}`, () => api.updateCareMedication(row.med.id, { supply: { remaining: value, perDose: row.perDose, unit: row.unit } }), `Saved: ${plural(value, row.unit)} left`).then(() => setEditing(null));
   };
 
+  const handleOpenVoice = (dose) => {
+    setVoiceAlertTarget({
+      type: 'medicine',
+      title: tidyLabel(dose.name),
+      subtitle: foodRule(dose.note) || 'Take with water',
+      dose,
+    });
+  };
+
+  const handleTestVoiceAlert = () => {
+    const targetDose = nextDose || doses[0] || { name: 'Metformin 500mg', note: 'Take after breakfast', id: 'test-dose' };
+    setVoiceAlertTarget({
+      type: 'medicine',
+      title: tidyLabel(targetDose.name),
+      subtitle: 'Take after your meal with a glass of water',
+      dose: targetDose,
+    });
+  };
+
+  const handleGuardianRefill = async (row, urgency = 'critical') => {
+    try {
+      setBusyId(`guardian:${row.med.id}`);
+      const res = await api.dispatchGuardianRefill({
+        medicineIds: [row.med.id],
+        urgency,
+        notes: `Refill requested by patient. Remaining: ${row.remaining ?? 0} ${row.unit}s (${row.daysLeft ?? 0} days left).`,
+      });
+      showToast('✓ Refill & urgency dispatched to CloseOne Guardian!');
+      setGuardianPortalData({ token: res.token, initialData: res });
+    } catch (err) {
+      showToast(err?.message || 'Could not dispatch refill to guardian.');
+      // Open portal simulation with local med details
+      setGuardianPortalData({
+        token: null,
+        initialData: {
+          patientName: 'You',
+          urgency,
+          medicines: [{
+            name: row.label,
+            daysLeft: row.daysLeft,
+            remaining: row.remaining,
+            unit: row.unit,
+            janAushadhi: { genericName: row.label, estimatedPriceInr: 35, savingsPercent: 82 },
+          }],
+        },
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const todayLabel = new Date().toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }).toUpperCase();
   const chip = (dose) => {
     if (dose.status === 'taken') return { text: `Taken ${to12h(dose.takenTime)}`, tone: 'bg-emerald-100 text-emerald-800' };
@@ -135,9 +190,14 @@ export function CareScreen({ openAddMedModal }) {
         <div className="w-full bg-white/70 h-1.5 rounded-full mt-2 overflow-hidden">
           <div className="bg-emerald-600 h-full rounded-full transition-all duration-500" style={{ width: `${percentDone}%` }}></div>
         </div>
-        <button onClick={openAddMedModal} className="mt-2.5 w-full py-2 rounded-xl bg-[#97E432] hover:bg-limeAccent text-neutral-950 font-bold text-xs shadow-glow-lime flex items-center justify-center space-x-1.5 active:scale-95 transition cursor-pointer">
-          <span className="material-symbols-outlined text-[16px]">add</span><span>Add Medicine</span>
-        </button>
+        <div className="flex gap-2 mt-2.5">
+          <button onClick={openAddMedModal} className="flex-1 py-2 rounded-xl bg-[#97E432] hover:bg-limeAccent text-neutral-950 font-bold text-xs shadow-glow-lime flex items-center justify-center space-x-1.5 active:scale-95 transition cursor-pointer">
+            <span className="material-symbols-outlined text-[16px]">add</span><span>Add Medicine</span>
+          </button>
+          <button onClick={handleTestVoiceAlert} className="px-3.5 py-2 rounded-xl bg-white border border-emerald-200 text-emerald-900 font-bold text-xs shadow-sm flex items-center space-x-1.5 active:scale-95 transition cursor-pointer" title="Test Two-Way Spoken Voice Reminder">
+            <span>🔊</span><span>Voice Reminder</span>
+          </button>
+        </div>
       </div>
 
       {/* Next dose: the one thing to act on */}
@@ -152,7 +212,10 @@ export function CareScreen({ openAddMedModal }) {
           {(nextDose.status === 'due' || nextDose.status === 'snoozed') && (
             <div className="flex space-x-2 mt-2">
               <button disabled={busyId === nextDose.id} onClick={() => handleTake(nextDose)} className="flex-1 py-1.5 font-bold text-xs rounded-lg shadow-glow-lime bg-[#97E432] text-neutral-950 active:scale-95 transition cursor-pointer">{busyId === nextDose.id ? 'Saving…' : 'Take'}</button>
-              <button disabled={busyId === nextDose.id || nextDose.status === 'snoozed'} onClick={() => handleSnooze(nextDose)} className="px-3.5 py-1.5 bg-white border border-neutral-300 text-neutral-700 font-semibold text-xs rounded-lg cursor-pointer">{nextDose.status === 'snoozed' ? 'Later ✓' : 'Snooze'}</button>
+              <button disabled={busyId === nextDose.id || nextDose.status === 'snoozed'} onClick={() => handleSnooze(nextDose)} className="px-3 py-1.5 bg-white border border-neutral-300 text-neutral-700 font-semibold text-xs rounded-lg cursor-pointer">{nextDose.status === 'snoozed' ? 'Later ✓' : 'Snooze'}</button>
+              <button onClick={() => handleOpenVoice(nextDose)} className="px-2.5 py-1.5 bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold text-xs rounded-lg flex items-center gap-1 active:scale-95 transition cursor-pointer" title="Listen and speak to confirm">
+                <span>🔊</span><span>Voice</span>
+              </button>
             </div>
           )}
         </section>
@@ -172,9 +235,14 @@ export function CareScreen({ openAddMedModal }) {
                 <p className="text-xs font-bold text-neutral-900 truncate">{row.label}</p>
                 <p className="text-[10px] font-semibold text-red-600">{row.state === 'finished' ? 'No tablets left' : `${plural(row.remaining, row.unit)} left · about ${plural(row.daysLeft, 'day')}`}</p>
               </div>
-              <button onClick={() => handleRefill(row)} disabled={row.med.refillRequested || busyId === `refill:${row.med.id}`} className="px-3 py-1.5 rounded-lg bg-red-600 text-white font-bold text-xs shrink-0 disabled:opacity-60 cursor-pointer">
-                {row.med.refillRequested ? 'Requested ✓' : 'Refill'}
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button onClick={() => handleGuardianRefill(row, 'critical')} disabled={busyId === `guardian:${row.med.id}`} className="px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] shadow-sm flex items-center gap-1 active:scale-95 transition cursor-pointer" title="Ask CloseOne Guardian to Order">
+                  <span>🛡️</span><span>Guardian</span>
+                </button>
+                <button onClick={() => handleRefill(row)} disabled={row.med.refillRequested || busyId === `refill:${row.med.id}`} className="px-3 py-1.5 rounded-lg bg-red-600 text-white font-bold text-xs disabled:opacity-60 cursor-pointer">
+                  {row.med.refillRequested ? 'Requested ✓' : 'Refill'}
+                </button>
+              </div>
             </div>
           ))}
         </Fold>
@@ -219,6 +287,9 @@ export function CareScreen({ openAddMedModal }) {
                       <div className="flex space-x-2 mt-2">
                         <button disabled={busyId === dose.id} onClick={() => handleTake(dose)} className="flex-1 py-1.5 font-bold text-xs rounded-lg shadow-glow-lime bg-[#97E432] text-neutral-950 active:scale-95 transition cursor-pointer">{busyId === dose.id ? 'Saving…' : 'Take'}</button>
                         <button disabled={busyId === dose.id || dose.status === 'snoozed'} onClick={() => handleSnooze(dose)} className="px-3.5 py-1.5 bg-white border border-neutral-300 text-neutral-700 font-semibold text-xs rounded-lg cursor-pointer">{dose.status === 'snoozed' ? 'Later ✓' : 'Snooze'}</button>
+                        <button onClick={() => handleOpenVoice(dose)} className="px-2.5 py-1.5 bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold text-xs rounded-lg flex items-center gap-1 active:scale-95 transition cursor-pointer" title="Speak to confirm dose">
+                          <span>🔊</span>
+                        </button>
                       </div>
                     )}
                   </div>
@@ -261,6 +332,9 @@ export function CareScreen({ openAddMedModal }) {
                         {row.remaining != null && <button onClick={() => { setEditing(row.med.id); setCountText(String(row.remaining)); }} className="text-[10px] font-bold text-emerald-700 cursor-pointer">Correct</button>}
                       </div>
                     ))}
+                    <button onClick={() => handleGuardianRefill(row, row.state === 'low' || row.state === 'finished' ? 'critical' : 'routine')} disabled={busyId === `guardian:${row.med.id}`} className="w-full py-2 rounded-xl bg-gradient-to-r from-emerald-50 to-lime-50 border border-emerald-200 text-emerald-950 font-bold text-xs flex items-center justify-center gap-1.5 hover:shadow-xs active:scale-98 transition cursor-pointer">
+                      <span>🛡️</span><span>Ask CloseOne Guardian to Order</span>
+                    </button>
                     <button onClick={() => handleStop(row)} className="w-full py-1.5 rounded-lg bg-white border border-neutral-300 text-neutral-600 hover:text-red-600 font-bold text-xs cursor-pointer">I do not take this medicine</button>
                   </div>
                 )}
@@ -268,6 +342,47 @@ export function CareScreen({ openAddMedModal }) {
             );
           })}
         </Fold>
+      )}
+
+      {/* Two-Way Audio Alert Modal */}
+      {voiceAlertTarget && (
+        <VoiceAlertModal
+          isOpen={Boolean(voiceAlertTarget)}
+          type={voiceAlertTarget.type || 'medicine'}
+          title={voiceAlertTarget.title}
+          subtitle={voiceAlertTarget.subtitle}
+          onTake={() => {
+            if (voiceAlertTarget.dose && voiceAlertTarget.dose.id !== 'test-dose') {
+              handleTake(voiceAlertTarget.dose);
+            } else {
+              showToast('✓ Test dose marked as taken!');
+            }
+            setVoiceAlertTarget(null);
+          }}
+          onSnooze={() => {
+            if (voiceAlertTarget.dose && voiceAlertTarget.dose.id !== 'test-dose') {
+              handleSnooze(voiceAlertTarget.dose);
+            } else {
+              showToast('⏰ Reminder snoozed for 15 minutes.');
+            }
+            setVoiceAlertTarget(null);
+          }}
+          onClose={() => setVoiceAlertTarget(null)}
+        />
+      )}
+
+      {/* Guardian Refill Order Portal Modal */}
+      {guardianPortalData && (
+        <GuardianOrderPortalModal
+          token={guardianPortalData.token}
+          initialData={guardianPortalData.initialData}
+          onClose={() => setGuardianPortalData(null)}
+          onOrderConfirmed={({ channel, eta }) => {
+            showToast(`✓ Order confirmed via ${channel.toUpperCase()}! ETA: ${eta}`);
+            setGuardianPortalData(null);
+            reload();
+          }}
+        />
       )}
     </div>
   );

@@ -1,9 +1,13 @@
 import React, { useState } from 'react';
+import { VoiceAlertModal } from '../common/VoiceAlertModal';
 
 export default function ClinicalAlarmsScreen({ onOpenScreen }) {
   const [masterAlarms, setMasterAlarms] = useState(true);
   const [morningAlarm, setMorningAlarm] = useState(true);
   const [eveningAlarm, setEveningAlarm] = useState(true);
+  const [voiceSpeechEnabled, setVoiceSpeechEnabled] = useState(true);
+  const [voiceListenEnabled, setVoiceListenEnabled] = useState(true);
+  const [voiceAlertTarget, setVoiceAlertTarget] = useState(null);
   const [glucosePacing, setGlucosePacing] = useState(true);
   const [toastText, setToastText] = useState('');
 
@@ -83,6 +87,75 @@ export default function ClinicalAlarmsScreen({ onOpenScreen }) {
             </div>
           </div>
         </div>
+
+        {/* Section: Two-Way Spoken Voice Reminders */}
+        <section className="bg-white rounded-3xl p-4 shadow-xs border border-slate-100 space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              <div className="w-10 h-10 rounded-2xl bg-emerald-50 text-emerald-800 flex items-center justify-center">
+                <span className="material-symbols-outlined text-[22px]">record_voice_over</span>
+              </div>
+              <div>
+                <h3 className="text-xs font-bold text-slate-900">Two-Way Voice Alarms</h3>
+                <p className="text-[11px] text-slate-500">Audio chime, spoken instructions & voice responses</p>
+              </div>
+            </div>
+            <span className="text-[10px] font-bold bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full">Active</span>
+          </div>
+
+          <div className="space-y-2 pt-1 border-t border-slate-100">
+            <div className="flex items-center justify-between py-1">
+              <div>
+                <p className="text-xs font-bold text-slate-800">Spoken Voice Instructions</p>
+                <p className="text-[10px] text-slate-400">Natural voice speaks medicine name and food rules</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setVoiceSpeechEnabled(!voiceSpeechEnabled)}
+                className={`w-10 h-5 rounded-full p-0.5 flex items-center transition-colors ${
+                  voiceSpeechEnabled ? 'bg-[#97E432]' : 'bg-slate-300'
+                }`}
+              >
+                <div className={`w-4 h-4 rounded-full bg-white shadow-xs transform transition-transform ${
+                  voiceSpeechEnabled ? 'translate-x-5' : 'translate-x-0'
+                }`}></div>
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between py-1">
+              <div>
+                <p className="text-xs font-bold text-slate-800">Auto-Listen for "Taken"</p>
+                <p className="text-[10px] text-slate-400">Listens for 8s; say "Taken" or "Snooze" without touching screen</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setVoiceListenEnabled(!voiceListenEnabled)}
+                className={`w-10 h-5 rounded-full p-0.5 flex items-center transition-colors ${
+                  voiceListenEnabled ? 'bg-[#97E432]' : 'bg-slate-300'
+                }`}
+              >
+                <div className={`w-4 h-4 rounded-full bg-white shadow-xs transform transition-transform ${
+                  voiceListenEnabled ? 'translate-x-5' : 'translate-x-0'
+                }`}></div>
+              </button>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setVoiceAlertTarget({
+                type: 'medicine',
+                title: 'Telmisartan 40mg',
+                subtitle: 'Take with half glass of water after breakfast',
+              });
+            }}
+            className="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-lime-500 text-slate-950 font-black text-xs shadow-sm flex items-center justify-center gap-1.5 active:scale-98 transition cursor-pointer"
+          >
+            <span>🔊</span>
+            <span>Test Two-Way Voice Alarm</span>
+          </button>
+        </section>
 
         {/* Section: Medication Regimen Alarms */}
         <section className="space-y-2.5">
@@ -237,6 +310,25 @@ export default function ClinicalAlarmsScreen({ onOpenScreen }) {
           <span className="material-symbols-outlined text-lime-400 text-[18px]">verified</span>
           <span>{toastText}</span>
         </div>
+      )}
+
+      {/* Two-Way Audio Alert Modal */}
+      {voiceAlertTarget && (
+        <VoiceAlertModal
+          isOpen={Boolean(voiceAlertTarget)}
+          type={voiceAlertTarget.type || 'medicine'}
+          title={voiceAlertTarget.title}
+          subtitle={voiceAlertTarget.subtitle}
+          onTake={() => {
+            showToast('✓ "Taken" confirmed via voice recognition!');
+            setVoiceAlertTarget(null);
+          }}
+          onSnooze={() => {
+            showToast('⏰ "Snooze" confirmed via voice recognition!');
+            setVoiceAlertTarget(null);
+          }}
+          onClose={() => setVoiceAlertTarget(null)}
+        />
       )}
     </div>
   );

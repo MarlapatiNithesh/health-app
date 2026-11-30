@@ -70,6 +70,8 @@ export function mountRoutes(app, c, config) {
   app.use('/v1/me/vitals', createVitalsRouter(controllers.vitals, access));
   app.use('/v1/me/emergency', createEmergencyRouter(controllers.emergency, { jwtSecret, memberRepo }));
   app.get('/v1/shared/avatar/:memberId/:file', asyncHandler(controllers.profile.avatarFile));
+  app.get('/v1/shared/guardian/refill/:token', asyncHandler(controllers.guardian.getRefillByToken));
+  app.post('/v1/shared/guardian/refill/:token/confirm', asyncHandler(controllers.guardian.confirmRefillOrder));
   app.use('/v1/shared', createSharedRouter(controllers.records));
 
   app.use('/v1/me/nutrition', createNutritionRouter(controllers.nutrition, access));

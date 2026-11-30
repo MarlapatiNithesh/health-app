@@ -160,4 +160,65 @@ export class CaregiverRepository {
     const { rows } = await this.pool.query('SELECT id, name FROM care_contacts WHERE member_id = $1 AND id = $2', [memberId, contactId]);
     return rows[0] ?? null;
   }
+
+  // ── Guardian Refill & Urgency Requests ────────────────────────────────────
+
+  async createRefillRequest(patientId, { token, urgency, medicines, patientSummary, expiresAt }, client = this.pool) {
+    const { rows } = await client.query(
+      `INSERT INTO guardian_refill_requests
+         (patient_id, token, urgency, medicines, patient_summary, expires_at)
+       VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6)
+       RETURNING id, token, urgency, medicines, patient_summary AS "patientSummary", status, expires_at AS "expiresAt", created_at AS "createdAt"`,
+      [patientId, token, urgency, JSON.stringify(medicines), JSON.stringify(patientSummary), expiresAt],
+    );
+    return rows[0];
+  }
+
+  async getRefillRequestByToken(token, client = this.pool) {
+    const { rows } = await client.query(
+      `SELECT r.id, r.patient_id AS "patientId", r.token, r.urgency, r.medicines,
+              r.patient_summary AS "patientSummary", r.status, r.ordered_by_name AS "orderedByName",
+              r.ordered_channel AS "orderedChannel", r.delivery_eta AS "deliveryEta",
+              r.notes, r.ordered_at AS "orderedAt", r.expires_at AS "expiresAt", r.created_at AS "createdAt",
+              COALESCE(m.full_name, 'Family Member') AS "patientName",
+              COALESCE(m.identity->>'phone', '') AS "patientPhone",
+              m.email AS "patientEmail"
+         FROM guardian_refill_requests r
+         JOIN members m ON m.id = r.patient_id
+        WHERE r.token = $1`,
+      [token],
+    );
+    return rows[0] ?? null;
+  }
+
+  async confirmRefillRequest(token, { orderedByName, orderedChannel, deliveryEta, notes }, client = this.pool) {
+    const { rows } = await client.query(
+      `UPDATE guardian_refill_requests
+          SET status = 'ordered',
+              ordered_by_name = COALESCE($2, ordered_by_name),
+              ordered_channel = COALESCE($3, ordered_channel),
+              delivery_eta = COALESCE($4, delivery_eta),
+              notes = COALESCE($5, notes),
+              ordered_at = NOW(),
+              updated_at = NOW()
+        WHERE token = $1
+        RETURNING id, token, status, ordered_by_name AS "orderedByName", ordered_channel AS "orderedChannel", delivery_eta AS "deliveryEta", ordered_at AS "orderedAt"`,
+      [token, orderedByName, orderedChannel, deliveryEta, notes],
+    );
+    return rows[0] ?? null;
+  }
+
+  async listRefillRequests(patientId, limit = 10, client = this.pool) {
+    const { rows } = await client.query(
+      `SELECT id, token, urgency, medicines, status, ordered_by_name AS "orderedByName",
+              ordered_channel AS "orderedChannel", delivery_eta AS "deliveryEta",
+              ordered_at AS "orderedAt", expires_at AS "expiresAt", created_at AS "createdAt"
+         FROM guardian_refill_requests
+        WHERE patient_id = $1
+        ORDER BY created_at DESC
+        LIMIT $2`,
+      [patientId, limit],
+    );
+    return rows;
+  }
 }

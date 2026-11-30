@@ -5,6 +5,8 @@ import { tidyLabel, to12h } from '../../utils/clock';
 import { useAuth } from '../../context/AuthContext';
 import { useDialog } from '../common/AppDialog';
 import { isNative } from '../../native/nativeBridge';
+import { VoiceAlertModal } from '../common/VoiceAlertModal';
+import { GuardianOrderPortalModal } from './GuardianOrderPortalModal';
 
 export function HomeScreen({
   openLogVitals,
@@ -28,6 +30,8 @@ export function HomeScreen({
   const [showAlerts, setShowAlerts] = useState(false);
   const [mealToast, setMealToast] = useState('');
   const [countEdit, setCountEdit] = useState(null); // { id, text } while typing a tablet count in My Medicines
+  const [voiceAlertItem, setVoiceAlertItem] = useState(null);
+  const [guardianPortalData, setGuardianPortalData] = useState(null);
 
   const showToast = (msg) => {
     setMealToast(msg);
@@ -117,6 +121,38 @@ export function HomeScreen({
       await fetchDashboardData();
     } catch (err) {
       showToast(err?.message || 'Could not request the refill');
+    } finally {
+      setRefillLoading(false);
+    }
+  };
+
+  // Dispatch low stock refill and urgency directly to CloseOne Guardians
+  const handleGuardianOrder = async (item) => {
+    try {
+      setRefillLoading(true);
+      const medId = item?.medicationId || item?.id;
+      const res = await api.dispatchGuardianRefill({
+        medicineIds: medId ? [medId] : [],
+        urgency: item?.finished ? 'critical' : 'moderate',
+        notes: `Refill requested: ${item?.title || 'Medication'} is running low.`,
+      });
+      showToast('✓ Refill & urgency dispatched to CloseOne Guardian!');
+      setGuardianPortalData({ token: res.token, initialData: res });
+    } catch (err) {
+      showToast(err?.message || 'Could not dispatch to guardian');
+      setGuardianPortalData({
+        token: null,
+        initialData: {
+          patientName: member?.name || 'You',
+          urgency: item?.finished ? 'critical' : 'moderate',
+          medicines: [{
+            name: item?.title || 'Prescription Medicine',
+            daysLeft: item?.daysLeft || 3,
+            remaining: item?.remaining || 5,
+            janAushadhi: { genericName: item?.title || 'Generic Alternative', estimatedPriceInr: 25, savingsPercent: 80 },
+          }],
+        },
+      });
     } finally {
       setRefillLoading(false);
     }
@@ -417,13 +453,23 @@ export function HomeScreen({
                   </div>
                   <div className="flex space-x-2 mt-2" onClick={(e) => e.stopPropagation()}>
                     {item.kind === 'stock' ? (
-                      <button
-                        disabled={refillLoading || item.requested}
-                        onClick={() => handleOrderRefill(item.medicationId)}
-                        className="px-4 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold shadow-sm active:scale-95 transition cursor-pointer disabled:opacity-70"
-                      >
-                        {item.requested ? 'Refill requested ✓' : 'Refill'}
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <button
+                          disabled={refillLoading || item.requested}
+                          onClick={() => handleOrderRefill(item.medicationId)}
+                          className="px-3.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold shadow-sm active:scale-95 transition cursor-pointer disabled:opacity-70"
+                        >
+                          {item.requested ? 'Refill requested ✓' : 'Refill'}
+                        </button>
+                        <button
+                          disabled={refillLoading}
+                          onClick={() => handleGuardianOrder(item)}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-sm active:scale-95 transition cursor-pointer flex items-center gap-1"
+                          title="Ask CloseOne Guardian to Order"
+                        >
+                          <span>🛡️</span><span>Guardian</span>
+                        </button>
+                      </div>
                     ) : item.kind === 'medication' ? (
                       <>
                         <button 
@@ -439,6 +485,18 @@ export function HomeScreen({
                           className="px-3.5 py-1.5 bg-white border border-neutral-300 text-neutral-700 font-semibold text-xs rounded-lg active:scale-95 transition cursor-pointer"
                         >
                           Snooze
+                        </button>
+                        <button
+                          onClick={() => setVoiceAlertItem({
+                            type: 'medicine',
+                            title: tidyLabel(item.title),
+                            subtitle: item.subtitle || 'Take with a glass of water',
+                            item,
+                          })}
+                          className="px-2.5 py-1.5 bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold text-xs rounded-lg flex items-center gap-1 active:scale-95 transition cursor-pointer"
+                          title="Speak to confirm dose"
+                        >
+                          <span>🔊</span>
                         </button>
                       </>
                     ) : (
@@ -1066,6 +1124,47 @@ export function HomeScreen({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Two-Way Audio Alert Modal */}
+      {voiceAlertItem && (
+        <VoiceAlertModal
+          isOpen={Boolean(voiceAlertItem)}
+          type={voiceAlertItem.type || 'medicine'}
+          title={voiceAlertItem.title}
+          subtitle={voiceAlertItem.subtitle}
+          onTake={() => {
+            if (voiceAlertItem.item?.id) {
+              handleTakeDose(voiceAlertItem.item.id, voiceAlertItem.item.title);
+            } else {
+              showToast('✓ Dose marked as taken!');
+            }
+            setVoiceAlertItem(null);
+          }}
+          onSnooze={() => {
+            if (voiceAlertItem.item?.id) {
+              handleSnoozeDose(voiceAlertItem.item.id, voiceAlertItem.item.title);
+            } else {
+              showToast('⏰ Dose snoozed for 15 minutes.');
+            }
+            setVoiceAlertItem(null);
+          }}
+          onClose={() => setVoiceAlertItem(null)}
+        />
+      )}
+
+      {/* Guardian Refill Order Portal Modal */}
+      {guardianPortalData && (
+        <GuardianOrderPortalModal
+          token={guardianPortalData.token}
+          initialData={guardianPortalData.initialData}
+          onClose={() => setGuardianPortalData(null)}
+          onOrderConfirmed={({ channel, eta }) => {
+            showToast(`✓ Order confirmed via ${channel.toUpperCase()}! ETA: ${eta}`);
+            setGuardianPortalData(null);
+            fetchDashboardData();
+          }}
+        />
       )}
     </div>
   );

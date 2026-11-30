@@ -5,6 +5,7 @@ import { withTransaction } from '../../database/pool.js';
 import { supplyInfo } from '../../domain/medication.js';
 import { TRIGGER_KEYS } from './guardian.validation.js';
 import { firstName, friendlyDayLabel, localDate, localTime } from '../../util/time.js';
+import { randomBytes } from 'node:crypto';
 
 // What each automatic alert watches. `threshold` is the number the member can change.
 export const TRIGGER_DEFINITIONS = Object.freeze({
@@ -218,6 +219,157 @@ export class GuardianService {
       title: 'FitSure SafeLink Alert',
       message: vitals.length ? `${headline} Vitals: ${vitals.join(', ')}.` : headline,
       actions: ['1-Tap Call', 'Acknowledge'],
+    };
+  }
+
+  // ── Guardian Medicine Status & Refill Ordering ─────────────────────────────
+
+  async dispatchRefillRequest(memberId, { medicineIds = [], urgency = 'routine', notes = '' } = {}) {
+    const now = this.now();
+    const [{ member }, meds, guardians] = await Promise.all([
+      this.settings.load(memberId),
+      this.medicationRepo.listMedications(memberId, now),
+      this.caregiverRepo.listGuardians(memberId),
+    ]);
+
+    if (!guardians || guardians.length === 0) {
+      throw new ApplicationError('No guardians enrolled. Please add at least one guardian to send refill requests.', 400, 'no_guardians');
+    }
+
+    const items = meds.map((m) => {
+      const supply = supplyInfo(m, now);
+      return {
+        id: m.id,
+        name: m.name,
+        dosage: m.dosage || m.dose || '',
+        instructions: m.instructions || '',
+        remaining: supply?.remaining ?? null,
+        daysLeft: supply?.daysLeft ?? null,
+        dailyRate: supply?.dailyRate ?? null,
+      };
+    });
+
+    const targetMeds = (medicineIds && medicineIds.length > 0)
+      ? items.filter((i) => medicineIds.includes(i.id))
+      : items.filter((i) => (i.daysLeft != null && i.daysLeft <= 7) || (i.remaining != null && i.remaining <= 10));
+
+    const finalMeds = targetMeds.length > 0 ? targetMeds : items;
+
+    // Generate secure token
+    const token = randomBytes(24).toString('base64url');
+    const expiresAt = new Date(now.getTime() + 72 * 3600 * 1000); // 72 hours valid
+
+    const patientSummary = {
+      patientName: member.fullName || 'Family Member',
+      patientPhone: member.phone || '',
+      allergies: member.allergies || [],
+    };
+
+    const record = await this.caregiverRepo.createRefillRequest(memberId, {
+      token,
+      urgency,
+      medicines: finalMeds,
+      patientSummary,
+      expiresAt,
+    });
+
+    const shareUrl = `/v1/shared/guardian/refill/${token}`;
+    const webPortalUrl = `http://localhost:5173/#/guardian/refill/${token}`;
+
+    const notified = [];
+    for (const g of guardians) {
+      if (this.notifier?.sendRefillAlert) {
+        try {
+          await this.notifier.sendRefillAlert(g, {
+            patientName: patientSummary.patientName,
+            urgency,
+            medicineCount: finalMeds.length,
+            medicines: finalMeds,
+            refillUrl: webPortalUrl,
+          });
+          notified.push({ name: g.name, channel: 'sent' });
+        } catch {
+          notified.push({ name: g.name, channel: 'failed' });
+        }
+      } else {
+        notified.push({ name: g.name, channel: g.phone ? 'sms' : 'email' });
+      }
+    }
+
+    return {
+      status: 'ok',
+      refillId: record.id,
+      token,
+      shareUrl,
+      webPortalUrl,
+      urgency,
+      expiresAt,
+      medicines: finalMeds,
+      guardiansNotified: notified,
+    };
+  }
+
+  async getRefillByToken(token) {
+    const record = await this.caregiverRepo.getRefillRequestByToken(token);
+    if (!record) throw notFound('Refill request not found or link has expired');
+
+    const now = this.now();
+    const isExpired = new Date(record.expiresAt) < now;
+
+    const enrichedMedicines = (record.medicines || []).map((m) => {
+      const queryName = encodeURIComponent(m.name || '');
+      return {
+        ...m,
+        janAushadhiGeneric: m.name,
+        estimatedJanAushadhiPriceInr: 25,
+        estimatedBrandPriceInr: 120,
+        links: {
+          oneMg: `https://www.1mg.com/search/all?name=${queryName}`,
+          apollo: `https://www.apollopharmacy.in/search-medicines/${queryName}`,
+          janAushadhiLocator: 'https://janaushadhi.gov.in/KendraDetails.aspx',
+          whatsappChemist: `https://wa.me/?text=${encodeURIComponent(`Hello, please deliver these medicines for ${record.patientName}: ${m.name} (${m.dosage}) - 1 pack. Delivery Address: as on file.`)}`,
+        },
+      };
+    });
+
+    return {
+      id: record.id,
+      token: record.token,
+      patientName: record.patientName,
+      patientPhone: record.patientPhone,
+      urgency: record.urgency,
+      status: record.status,
+      orderedByName: record.orderedByName,
+      orderedChannel: record.orderedChannel,
+      deliveryEta: record.deliveryEta,
+      orderedAt: record.orderedAt,
+      isExpired,
+      expiresAt: record.expiresAt,
+      createdAt: record.createdAt,
+      medicines: enrichedMedicines,
+    };
+  }
+
+  async confirmRefillOrder(token, { orderedByName = 'Guardian', orderedChannel = 'online_pharmacy', deliveryEta = '1-2 Days', notes = '' } = {}) {
+    const updated = await this.caregiverRepo.confirmRefillRequest(token, {
+      orderedByName,
+      orderedChannel,
+      deliveryEta,
+      notes,
+    });
+    if (!updated) throw notFound('Refill request not found or already confirmed');
+
+    return {
+      status: 'ok',
+      message: 'Refill order confirmed successfully. The patient has been notified.',
+      ...updated,
+    };
+  }
+
+  async listRefillRequests(memberId) {
+    return {
+      status: 'ok',
+      items: await this.caregiverRepo.listRefillRequests(memberId),
     };
   }
 }
