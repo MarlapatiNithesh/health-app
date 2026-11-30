@@ -24,6 +24,10 @@ npm-debug.log*
 .DS_Store
 Thumbs.db
 
+# Legacy root shells
+/expo-mobile/
+/mobile-app/
+
 # Build outputs
 dist/
 build/
