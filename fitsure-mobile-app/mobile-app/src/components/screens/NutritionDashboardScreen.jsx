@@ -13,11 +13,17 @@ export default function NutritionDashboardScreen({ onOpenScreen }) {
   const { confirm } = useDialog();
   const [selectedDate, setSelectedDate] = useState(() => localDateKey());
   const [toastMessage, setToastMessage] = useState('');
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [quickQuery, setQuickQuery] = useState('');
+  const [quickResults, setQuickResults] = useState([]);
+  const [searchingFood, setSearchingFood] = useState(false);
+  const [loggingFood, setLoggingFood] = useState(false);
+  const [manualForm, setManualForm] = useState({ title: '', calories: '', proteinG: '', carbsG: '', fatG: '' });
   const dateRef = useRef(null);
 
   const showToast = (msg) => {
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(''), 3000);
+    setTimeout(() => setToastMessage(''), 3200);
   };
 
   const { data: day, error, reload } = useLiveData(() => api.getNutritionDay(selectedDate), [selectedDate]);
@@ -35,6 +41,8 @@ export default function NutritionDashboardScreen({ onOpenScreen }) {
   const kcal = Math.round(energy.consumedKcal ?? 0);
   const target = energy.targetKcal ?? null;
   const macros = day?.macros ?? {};
+  const dietPlan = day?.dietPlan ?? null;
+  const shortfall = dietPlan?.shortfall ?? {};
   // every meal of the day, oldest first
   const meals = (day?.sections ?? []).flatMap((s) => s.meals ?? []).sort((a, b) => new Date(a.loggedAt) - new Date(b.loggedAt));
 
@@ -43,8 +51,94 @@ export default function NutritionDashboardScreen({ onOpenScreen }) {
     try {
       await api.deleteNutritionMeal(meal.id);
       showToast('Meal removed');
+      window.dispatchEvent(new Event('fitsure:care-updated'));
+      await reload();
     } catch (err) {
       showToast(err.message || 'Could not remove the meal');
+    }
+  };
+
+  const handleSearchFood = async () => {
+    const q = quickQuery.trim();
+    if (q.length < 2) { showToast('Type at least 2 letters to search foods'); return; }
+    setSearchingFood(true);
+    try {
+      const res = await api.searchFoodDatabase(q);
+      setQuickResults(res?.items ?? []);
+      if (!(res?.items?.length)) showToast('No USDA match found — you can enter calories below.');
+    } catch (err) {
+      showToast(err?.message || 'Could not search food database');
+    } finally {
+      setSearchingFood(false);
+    }
+  };
+
+  const handleQuickLogItem = async (item) => {
+    setLoggingFood(true);
+    try {
+      const g = item.servingGrams || 100;
+      const saved = await api.logNutritionMeal({
+        title: item.name,
+        calories: Math.round(((item.calories ?? item.per100g?.calories ?? 0) * g) / 100),
+        proteinG: Math.round(((item.proteinG ?? item.per100g?.proteinG ?? 0) * g) / 10) / 10,
+        carbsG: Math.round(((item.carbsG ?? item.per100g?.carbsG ?? 0) * g) / 10) / 10,
+        fatG: Math.round(((item.fatG ?? item.per100g?.fatG ?? 0) * g) / 10) / 10,
+        fiberG: Math.round(((item.fiberG ?? item.per100g?.fiberG ?? 0) * g) / 10) / 10,
+        sugarG: Math.round(((item.sugarG ?? item.per100g?.sugarG ?? 0) * g) / 10) / 10,
+        sodiumMg: Math.round(((item.sodiumMg ?? item.per100g?.sodiumMg ?? 0) * g) / 100),
+        items: [{ name: item.name, grams: g, calories: Math.round(((item.calories ?? 0) * g) / 100) }],
+        source: 'manual',
+      });
+      setQuickOpen(false);
+      setQuickQuery(''); setQuickResults([]);
+      const warn = saved?.warnings?.[0]?.message;
+      showToast(warn ? `Logged · ${warn}` : `✓ Logged ${item.name}`);
+      window.dispatchEvent(new Event('fitsure:care-updated'));
+      await reload();
+    } catch (err) {
+      showToast(err?.message || 'Could not log meal');
+    } finally {
+      setLoggingFood(false);
+    }
+  };
+
+  const handleManualLog = async (e) => {
+    e.preventDefault();
+    if (!manualForm.title.trim() || manualForm.calories === '') {
+      showToast('Enter meal name and calories.');
+      return;
+    }
+    setLoggingFood(true);
+    try {
+      const saved = await api.logNutritionMeal({
+        title: manualForm.title.trim(),
+        calories: Number(manualForm.calories) || 0,
+        proteinG: Number(manualForm.proteinG) || 0,
+        carbsG: Number(manualForm.carbsG) || 0,
+        fatG: Number(manualForm.fatG) || 0,
+        source: 'manual',
+      });
+      setManualForm({ title: '', calories: '', proteinG: '', carbsG: '', fatG: '' });
+      setQuickOpen(false);
+      const warn = saved?.warnings?.[0]?.message;
+      showToast(warn ? `Logged · ${warn}` : '✓ Meal logged');
+      window.dispatchEvent(new Event('fitsure:care-updated'));
+      await reload();
+    } catch (err) {
+      showToast(err?.message || 'Could not save meal');
+    } finally {
+      setLoggingFood(false);
+    }
+  };
+
+  const handleAddWater = async () => {
+    try {
+      await api.logNutritionWater(1);
+      showToast('💧 +1 glass (250ml) logged');
+      window.dispatchEvent(new Event('fitsure:care-updated'));
+      await reload();
+    } catch (err) {
+      showToast(err?.message || 'Could not log water');
     }
   };
 
@@ -71,10 +165,18 @@ export default function NutritionDashboardScreen({ onOpenScreen }) {
               <span className="text-[11px] text-neutral-400 font-medium">Food you have logged</span>
             </div>
           </div>
-          <button type="button" onClick={() => onOpenScreen?.('food_ocr_scanner')} className="px-3 py-1.5 rounded-xl bg-[#97E432] text-neutral-950 font-bold text-xs shadow-xs active:scale-95 transition cursor-pointer flex items-center space-x-1">
-            <span className="material-symbols-outlined text-[16px]">photo_camera</span>
-            <span>Log</span>
-          </button>
+          <div className="flex items-center gap-1.5">
+            {isToday && (
+              <button type="button" onClick={() => setQuickOpen((v) => !v)} className="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs cursor-pointer flex items-center gap-1">
+                <span className="material-symbols-outlined text-[16px]">edit_note</span>
+                <span>Quick Add</span>
+              </button>
+            )}
+            <button type="button" onClick={() => onOpenScreen?.('food_ocr_scanner')} className="px-3 py-1.5 rounded-xl bg-[#97E432] text-neutral-950 font-bold text-xs shadow-xs active:scale-95 transition cursor-pointer flex items-center space-x-1">
+              <span className="material-symbols-outlined text-[16px]">photo_camera</span>
+              <span>Photo</span>
+            </button>
+          </div>
         </div>
       </header>
 
@@ -136,14 +238,143 @@ export default function NutritionDashboardScreen({ onOpenScreen }) {
             </div>
           )}
           <div className="grid grid-cols-5 gap-1 mt-3 pt-3 border-t border-slate-100 text-center">
-            {[['Protein', macros.protein?.grams], ['Carbs', macros.carbs?.grams], ['Fat', macros.fat?.grams], ['Fibre', macros.fiber?.grams], ['Sugar', day?.sugarG]].map(([label, grams]) => (
+            {[
+              ['Protein', macros.protein?.grams, macros.protein?.targetGrams],
+              ['Carbs', macros.carbs?.grams, macros.carbs?.targetGrams],
+              ['Fat', macros.fat?.grams, macros.fat?.targetGrams],
+              ['Fibre', macros.fiber?.grams, macros.fiber?.targetGrams],
+              ['Sugar', day?.sugarG, day?.sugarMaxG],
+            ].map(([label, grams, goalG]) => (
               <div key={label}>
                 <span className="text-[10px] font-semibold text-slate-400">{label}</span>
                 <p className="text-xs font-black text-slate-800 mt-0.5">{Math.round(grams ?? 0)}g</p>
+                {goalG != null && <span className="text-[9px] font-semibold text-slate-400">/{Math.round(goalG)}g</span>}
               </div>
             ))}
           </div>
+
+          {/* Water row + Quick Add */}
+          {isToday && (
+            <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between text-xs">
+              <span className="font-bold text-sky-900">
+                💧 {day?.water?.glasses ?? 0} / {day?.water?.targetGlasses ?? 8} glasses ({day?.water?.ml ?? 0} ml)
+              </span>
+              <button type="button" onClick={handleAddWater} className="px-2.5 py-1 rounded-lg bg-sky-50 border border-sky-200 text-sky-800 font-bold text-[11px] cursor-pointer">
+                +1 Glass
+              </button>
+            </div>
+          )}
         </div>
+
+        {/* Personalized Diet Plan based on age, weight, goal & prescriptions */}
+        {dietPlan && (
+          <div className="p-3.5 rounded-3xl bg-lime-50/70 border border-lime-200 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <span className="text-[10px] font-black uppercase tracking-wider text-emerald-900">Personalized Diet Plan</span>
+                <h4 className="text-xs font-black text-slate-900 truncate">
+                  {dietPlan.goalLabel}{dietPlan.age ? ` · ${dietPlan.age} yrs` : ''}{dietPlan.weightKg ? ` · ${dietPlan.weightKg} kg` : ''}
+                </h4>
+              </div>
+              {target != null && (
+                <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold shrink-0 ${
+                  shortfall.caloriesLeft === 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900'
+                }`}>
+                  {shortfall.caloriesLeft === 0 ? 'Target Met ✓' : `${shortfall.caloriesLeft} kcal left`}
+                </span>
+              )}
+            </div>
+            {dietPlan.prescriptionNotes?.map((note, idx) => (
+              <p key={idx} className="text-[11px] font-semibold text-amber-950 bg-white/80 border border-amber-200 rounded-xl px-2.5 py-1.5">
+                💊 {note}
+              </p>
+            ))}
+            {dietPlan.recommendedFoods?.length > 0 && (
+              <div>
+                <p className="text-[10px] font-bold text-emerald-900 mb-1">Recommended today:</p>
+                <div className="flex flex-wrap gap-1">
+                  {dietPlan.recommendedFoods.map((f) => (
+                    <span key={f} className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-white text-emerald-900 border border-emerald-200">{f}</span>
+                  ))}
+                </div>
+              </div>
+            )}
+            {dietPlan.foodsToLimit?.length > 0 && (
+              <p className="text-[10px] font-semibold text-slate-600">
+                Watch/limit: {dietPlan.foodsToLimit.join(' · ')}
+              </p>
+            )}
+          </div>
+        )}
+
+        {/* Quick Food Search & Manual Entry Panel */}
+        {isToday && quickOpen && (
+          <div className="p-3.5 rounded-3xl bg-white border border-slate-200 shadow-sm space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-black text-slate-900">Quick Log Meal or Search Food</span>
+              <button type="button" onClick={() => setQuickOpen(false)} className="text-xs font-bold text-slate-400 cursor-pointer">✕</button>
+            </div>
+            <div className="flex gap-1.5">
+              <input
+                type="text"
+                value={quickQuery}
+                onChange={(e) => setQuickQuery(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') handleSearchFood(); }}
+                placeholder="Search food (e.g. oats, paneer, idli, eggs)"
+                className="flex-1 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold"
+              />
+              <button type="button" disabled={searchingFood} onClick={handleSearchFood} className="px-3 py-2 rounded-xl bg-neutral-900 text-white text-xs font-bold cursor-pointer">
+                {searchingFood ? '…' : 'Search'}
+              </button>
+            </div>
+            {quickResults.length > 0 && (
+              <div className="space-y-1 max-h-40 overflow-y-auto">
+                {quickResults.slice(0, 5).map((item, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    disabled={loggingFood}
+                    onClick={() => handleQuickLogItem(item)}
+                    className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 hover:bg-lime-50 border border-slate-100 text-left cursor-pointer"
+                  >
+                    <span className="text-xs font-bold text-slate-800 truncate pr-2">{item.name}</span>
+                    <span className="text-[11px] font-black text-emerald-800 shrink-0">{Math.round(item.calories ?? item.per100g?.calories ?? 0)} kcal / 100g +</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            <form onSubmit={handleManualLog} className="space-y-2 pt-2 border-t border-slate-100">
+              <input
+                type="text"
+                value={manualForm.title}
+                onChange={(e) => setManualForm({ ...manualForm, title: e.target.value })}
+                placeholder="Or type meal name (e.g. Oats with milk)"
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold"
+              />
+              <div className="grid grid-cols-4 gap-1.5">
+                {[
+                  ['calories', 'kcal'],
+                  ['proteinG', 'Prot g'],
+                  ['carbsG', 'Carb g'],
+                  ['fatG', 'Fat g'],
+                ].map(([field, ph]) => (
+                  <input
+                    key={field}
+                    type="number"
+                    inputMode="decimal"
+                    value={manualForm[field]}
+                    onChange={(e) => setManualForm({ ...manualForm, [field]: e.target.value })}
+                    placeholder={ph}
+                    className="px-2 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-center"
+                  />
+                ))}
+              </div>
+              <button type="submit" disabled={loggingFood} className="w-full py-2.5 rounded-xl bg-[#97E432] text-neutral-950 font-black text-xs cursor-pointer">
+                {loggingFood ? 'Saving…' : 'Log Meal Now'}
+              </button>
+            </form>
+          </div>
+        )}
 
         {/* The food photos taken that day */}
         <div className="flex items-center justify-between px-1">

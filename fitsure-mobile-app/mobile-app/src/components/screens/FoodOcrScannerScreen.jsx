@@ -7,7 +7,7 @@ import { useDialog } from '../common/AppDialog';
 // the person checks the photo (rotate / retake), the AI reads the food, then they correct the portions and confirm.
 const num = (value) => (value === '' || value == null ? 0 : Number(value) || 0);
 const r1 = (v) => Math.round(v * 10) / 10;
-const MAX_SIDE = 1600;
+const MAX_SIDE = 1024;
 
 // Turn the picked photo into a sharp, reasonably small JPEG, rotated if the person asked for it
 function prepareImage(file, quarterTurns) {
@@ -30,7 +30,7 @@ function prepareImage(file, quarterTurns) {
         canvas.toBlob((blob) => {
           URL.revokeObjectURL(url);
           resolve(blob || file);
-        }, 'image/jpeg', 0.9);
+        }, 'image/jpeg', 0.82);
       } catch {
         URL.revokeObjectURL(url);
         resolve(file);
@@ -51,7 +51,7 @@ function inspectCapturedPhoto(file) {
       try {
         const w0 = img.naturalWidth || 0;
         const h0 = img.naturalHeight || 0;
-        if (Math.min(w0, h0) < 480) {
+        if (Math.min(w0, h0) < 400) {
           URL.revokeObjectURL(url);
           resolve({ ok: false, tip: 'Photo resolution is too small. Move slightly closer and use the main rear camera.' });
           return;
@@ -100,11 +100,11 @@ function inspectCapturedPhoto(file) {
         const cSharpness = lapCount ? lapSq / lapCount - lapMean * lapMean : 0;
 
         URL.revokeObjectURL(url);
-        if (mean < 45) return resolve({ ok: false, tip: 'Photo looks too dark. Turn on flash or move to brighter light.' });
-        if (mean > 215 || blownShare > 0.35) return resolve({ ok: false, tip: 'Too much glare or overexposure. Tilt the plate away from direct light.' });
-        if (contrast < 14 || cContrast < 10) return resolve({ ok: false, tip: 'Center of frame looks empty or flat. Center the plate clearly inside the ring.' });
-        if (cSharpness < 12) return resolve({ ok: false, tip: 'Center food looks slightly blurry. Hold steady and tap to focus on the food.' });
-        resolve({ ok: true, tip: 'Photo is crisp & centered — ready for 3D portion scan' });
+        if (mean < 30) return resolve({ ok: false, tip: 'Photo looks very dark. Turn on flash or move to brighter light.' });
+        if (mean > 238 || blownShare > 0.78) return resolve({ ok: false, tip: 'Very strong glare hides the food. Tilt the camera slightly.' });
+        if (contrast < 10 || cContrast < 8) return resolve({ ok: false, tip: 'Center of frame looks empty. Place the plate clearly inside the ring.' });
+        if (cSharpness < 6) return resolve({ ok: false, tip: 'Photo looks quite blurry. Hold steady and tap to focus.' });
+        resolve({ ok: true, tip: 'Photo looks sharp & ready for fast 3D portion scan' });
       } catch {
         URL.revokeObjectURL(url);
         resolve(null);

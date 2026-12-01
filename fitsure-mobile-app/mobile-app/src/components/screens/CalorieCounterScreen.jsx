@@ -130,6 +130,23 @@ export default function CalorieCounterScreen({ onOpenScreen }) {
         </section>
 
         {/* Sub-Metrics Grid */}
+        {data?.day?.dietPlan && (
+          <section className="bg-lime-50/80 border border-lime-200 rounded-[24px] p-4 space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-black text-emerald-950">{data.day.dietPlan.goalLabel}</span>
+              <span className="text-[11px] font-bold text-emerald-800">
+                Protein {Math.round(data.day.macros?.protein?.grams ?? 0)} / {data.day.macros?.protein?.targetGrams ?? '—'}g
+              </span>
+            </div>
+            {data.day.dietPlan.prescriptionNotes?.[0] && (
+              <p className="text-[11px] font-semibold text-amber-900">💊 {data.day.dietPlan.prescriptionNotes[0]}</p>
+            )}
+            <p className="text-[11px] text-slate-700">
+              Suggested: {(data.day.dietPlan.recommendedFoods || []).slice(0, 2).join(' · ')}
+            </p>
+          </section>
+        )}
+
         <section className="grid grid-cols-2 gap-3">
           <div className="bg-white rounded-[24px] p-4 flex flex-col justify-between shadow-xs border border-slate-100">
             <div className="flex items-center justify-between text-slate-600">

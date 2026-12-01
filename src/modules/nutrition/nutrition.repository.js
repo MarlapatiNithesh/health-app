@@ -123,4 +123,28 @@ export class NutritionRepository {
     );
     return rows;
   }
+
+  async getMemberDietInputs(memberId, client = this.pool) {
+    const [{ rows: memberRows }, { rows: recordRows }] = await Promise.all([
+      client.query(
+        `SELECT dob::text AS dob, gender, height_cm::float8 AS "heightCm", weight_kg::float8 AS "weightKg",
+                identity->>'goal' AS goal, timezone
+           FROM members WHERE id = $1`,
+        [memberId],
+      ),
+      client.query(
+        `SELECT record_type AS "recordType", name, dose, details->>'purpose' AS purpose
+           FROM clinical_records
+          WHERE patient_id = $1 AND status = 'active' AND deleted_at IS NULL
+            AND record_type IN ('condition', 'medication', 'allergy')`,
+        [memberId],
+      ),
+    ]);
+    return {
+      member: memberRows[0] ?? {},
+      conditions: recordRows.filter((r) => r.recordType === 'condition'),
+      medications: recordRows.filter((r) => r.recordType === 'medication'),
+      allergies: recordRows.filter((r) => r.recordType === 'allergy'),
+    };
+  }
 }

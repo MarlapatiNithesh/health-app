@@ -1333,6 +1333,49 @@ export class NotificationService {
         await this.onBedtimeNocturiaTaper(memberId, { date: today });
       }
       await this.onEvaluateTelemetry?.(memberId)?.catch?.(() => {});
+      if (this.getDietDay) {
+        const dietDay = await this.getDietDay(memberId).catch(() => null);
+        const dp = dietDay?.dietPlan;
+        const target = dietDay?.energy?.targetKcal;
+        if (target && dp) {
+          const consumed = Math.round(dietDay.energy?.consumedKcal ?? 0);
+          const sf = dp.shortfall || {};
+          const tz = dietDay.timeZone || 'Asia/Kolkata';
+          const localHour = Number(new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', hourCycle: 'h23' }).format(new Date()));
+          const medNote = dp.prescriptionNotes?.[0] ? ` ${dp.prescriptionNotes[0]}` : '';
+          const foodSuggestion = dp.recommendedFoods?.slice(0, 2).join(' or ') || 'whole foods and lean protein';
+
+          if (localHour >= 8 && localHour < 13 && consumed === 0) {
+            await this.dispatch({
+              memberId,
+              category: NOTIFICATION_CATEGORIES.NUTRITION_REMINDER,
+              priority: 'normal',
+              title: `🎯 Today's Diet Target: ${target} kcal`,
+              body: `Personalized for ${dp.goalLabel} (${dp.weightKg ? `${dp.weightKg}kg` : 'your profile'}): aim for ${dp.macroTargets?.proteinG ?? 70}g protein & <=${dp.sugarMaxG}g sugar.${medNote} Try: ${foodSuggestion}.`,
+              deepLink: 'health://goals/nutrition',
+              actionLabel: 'View Nutrition',
+              sourceType: 'diet_plan',
+              idempotencyKey: `diet_morning_${memberId}_${dietDay.date}`,
+              metadata: { targetKcal: target, dietPlan: dp.goalLabel },
+            });
+          } else if (localHour >= 14 && (consumed < target * 0.75 || (sf.proteinLeftG != null && sf.proteinLeftG > (dp.macroTargets?.proteinG ?? 70) * 0.45))) {
+            const leftKcal = Math.max(0, sf.caloriesLeft ?? (target - consumed));
+            const leftPro = Math.max(0, sf.proteinLeftG ?? 0);
+            await this.dispatch({
+              memberId,
+              category: NOTIFICATION_CATEGORIES.NUTRITION_REMINDER,
+              priority: localHour >= 19 ? 'high' : 'normal',
+              title: `🥗 Diet Goal Check: ${leftKcal} kcal left`,
+              body: `You've logged ${consumed}/${target} kcal (${sf.proteinLeftG != null ? `${leftPro}g protein left` : 'check macros'}). To hit your ${dp.goalLabel} target, try ${foodSuggestion}.${medNote}`,
+              deepLink: 'health://goals/nutrition',
+              actionLabel: 'Log Meal',
+              sourceType: 'diet_shortfall',
+              idempotencyKey: `diet_shortfall_${memberId}_${dietDay.date}_${localHour >= 19 ? 'eve' : 'aft'}`,
+              metadata: { currentCalories: consumed, targetCalories: target, shortfall: sf },
+            });
+          }
+        }
+      }
     } catch (err) {
       logger.warn('[NotifService] evaluateRealMemberTelemetry failed', { error: err.message });
     }

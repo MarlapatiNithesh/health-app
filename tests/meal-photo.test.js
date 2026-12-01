@@ -383,3 +383,138 @@ describe('mealHighlights', () => {
     assert.ok(est.nutrition.calories >= 500, `expected macro-normalized calories instead of 1 kcal, got ${est.nutrition.calories}`);
   });
 });
+
+describe('personalized diet plan, fast vision fallback, and bright plate tolerance', () => {
+  let env; let user;
+  before(async () => {
+    env = await createTestEnv({ clock: '16:30' });
+    user = await env.createUser({ name: 'Nithesh' });
+    await env.pool.query(
+      `UPDATE members
+          SET dob = '2005-04-25',
+              gender = 'male',
+              height_cm = 183,
+              weight_kg = 87,
+              identity = jsonb_set(COALESCE(identity, '{}'::jsonb), '{goal}', '"weight"'::jsonb)
+        WHERE id = $1`,
+      [user.id],
+    );
+    await env.pool.query(
+      `INSERT INTO clinical_records (patient_id, record_type, name, status, start_at, source)
+       VALUES ($1, 'medication', 'Pantocid 40mg', 'active', now(), 'manual'),
+              ($1, 'medication', 'Zerodol-SP', 'active', now(), 'manual')`,
+      [user.id],
+    );
+  });
+  after(async () => {
+    const { shutdownWorkers } = await import('../src/workers/worker.js');
+    await shutdownWorkers();
+    await env.close();
+  });
+
+  it('accepts a bright white/ceramic plate surround with textured food centered', async () => {
+    const width = 640; const height = 640;
+    const raw = Buffer.alloc(width * height * 3);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const i = (y * width + x) * 3;
+        const dx = x - width / 2;
+        const dy = y - height / 2;
+        const inBowl = (dx * dx + dy * dy) < 170 * 170;
+        if (inBowl) {
+          const tex = ((x * 13 + y * 29) % 45) + ((x ^ y) & 15);
+          raw[i] = 95 + tex;
+          raw[i + 1] = 80 + tex;
+          raw[i + 2] = 60 + tex;
+        } else {
+          // Bright ceramic rim / white table background (242..250)
+          raw[i] = 246;
+          raw[i + 1] = 246;
+          raw[i + 2] = 244;
+        }
+      }
+    }
+    const { default: sharp } = await import('sharp');
+    const buf = await sharp(raw, { raw: { width, height, channels: 3 } }).jpeg().toBuffer();
+    const q = await assessImageQuality(buf);
+    assert.equal(q.ok, true, `expected bright ceramic plate to pass quality gate, got ${JSON.stringify(q.issues)}`);
+  });
+
+  it('retries fallbackModel when primary Gemini model times out', async () => {
+    const { FoodVisionClient: VisionClient } = await import('../src/integrations/ai/food-vision.client.js');
+    const seenModels = [];
+    const client = new VisionClient({
+      apiKey: 'k',
+      model: 'gemini-3-flash-preview',
+      fallbackModel: 'gemini-flash-lite-latest',
+      timeoutMs: 1000,
+      fetchImpl: async (url) => {
+        const m = /models\/([^:]+):generateContent/.exec(url)?.[1];
+        seenModels.push(m);
+        if (m === 'gemini-3-flash-preview') throw new DOMException('timeout', 'TimeoutError');
+        return new Response(JSON.stringify({
+          candidates: [{
+            content: {
+              parts: [{
+                text: JSON.stringify({
+                  isFood: true,
+                  dishName: 'Oats porridge',
+                  confidence: 0.9,
+                  items: [{
+                    name: 'Rolled oats',
+                    foodType: 'grain',
+                    grams: 60,
+                    unitLabel: '1 bowl',
+                    per100g: { calories: 380, proteinG: 13, carbsG: 67, fatG: 7, fiberG: 10, sugarG: 1, sodiumMg: 5 },
+                  }],
+                  glycemicIndex: 55,
+                  allergens: [],
+                  notes: '',
+                }),
+              }],
+            },
+          }],
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      },
+    });
+    const out = await client.analyze({ description: 'rolled oats' });
+    assert.equal(out.dishName, 'Oats porridge');
+    assert.deepEqual(seenModels, ['gemini-3-flash-preview', 'gemini-flash-lite-latest']);
+  });
+
+  it('computes personalized targets from age, weight, height, goal, and prescriptions, warns on unsafe foods, and sends shortfall notifications', async () => {
+    const dayRes = await env.api('GET', '/me/nutrition/day', user.token);
+    assert.equal(dayRes.status, 200);
+    const { energy, macros, dietPlan } = dayRes.body;
+    assert.ok(energy.targetKcal >= 1500 && energy.targetKcal <= 2600, `expected personalized kcal target, got ${energy.targetKcal}`);
+    assert.ok(macros.protein.targetGrams >= 90, `expected protein target >= 90g, got ${macros.protein.targetGrams}`);
+    assert.equal(dietPlan.goalKey, 'weight');
+    assert.ok(dietPlan.prescriptionNotes.length >= 1, 'expected gastric + NSAID prescription rules');
+    assert.match(dietPlan.prescriptionNotes.join(' '), /Acidity\/NSAID care/i);
+
+    // Logging spicy/fried food should emit warnings + diet_guard notification
+    const spicy = await env.api('POST', '/me/nutrition/meals', user.token, {
+      title: 'Spicy Fried Chicken Biryani with Cola',
+      calories: 520,
+      proteinG: 22,
+      carbsG: 58,
+      fatG: 22,
+      sugarG: 32,
+      sodiumMg: 1200,
+      mealType: 'lunch',
+    });
+    assert.equal(spicy.status, 201);
+    assert.ok(Array.isArray(spicy.body.warnings) && spicy.body.warnings.length >= 1, 'expected prescription/nutrition warnings');
+
+    // Afternoon telemetry check (clock is 16:30) should emit a shortfall notification because 520 kcal < 75% of target
+    const syncRes = await env.api('POST', '/notifications/sync-live', user.token, {});
+    assert.equal(syncRes.status, 200);
+    const notifsRes = await env.api('GET', '/notifications', user.token);
+    assert.equal(notifsRes.status, 200);
+    const summary = notifsRes.body.notifications.map((n) => `${n.category}:${n.sourceType || ''}:${n.title}`).join(' | ');
+    assert.match(summary, /Diet Check/i);
+    assert.match(summary, /diet_shortfall/i);
+    assert.match(summary, /Daily Nutrition Limit Watch/i);
+  });
+});
+

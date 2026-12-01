@@ -797,9 +797,12 @@ export function HomeScreen({
       {/* 6. Chrono-Meal Log: the meals of the picked day, with protein, carbs and fat */}
       <section className="space-y-2">
         <div className="flex justify-between items-center">
-          <h4 className="text-xs font-bold text-neutral-900 uppercase tracking-wider">My Meals</h4>
+          <button type="button" onClick={() => onOpenScreen?.('nutrition_dashboard')} className="text-xs font-bold text-neutral-900 uppercase tracking-wider cursor-pointer flex items-center gap-1">
+            <span>My Meals</span>
+            <span className="text-neutral-400">›</span>
+          </button>
           <div className="flex items-center space-x-2">
-            <span className="text-[10px] font-semibold text-neutral-400">
+            <span className="text-[10px] font-semibold text-neutral-500">
               {pickedTarget ? `${pickedKcal} / ${pickedTarget}` : pickedKcal} kcal
             </span>
             {isToday && (
@@ -814,6 +817,25 @@ export function HomeScreen({
             )}
           </div>
         </div>
+
+        {pickedNutrition?.dietPlan && (
+          <button
+            type="button"
+            onClick={() => onOpenScreen?.('nutrition_dashboard')}
+            className="w-full text-left bg-lime-50/80 border border-lime-200 rounded-2xl px-3 py-2 flex items-center justify-between gap-2 cursor-pointer"
+          >
+            <div className="min-w-0">
+              <span className="text-[10px] font-black text-emerald-900 uppercase block truncate">
+                {pickedNutrition.dietPlan.goalLabel}
+              </span>
+              <span className="text-[11px] font-semibold text-neutral-700 truncate block">
+                {pickedTarget ? `${pickedNutrition.dietPlan.shortfall?.caloriesLeft ?? 0} kcal left · ` : ''}
+                Protein {Math.round(pickedNutrition.macros?.protein?.grams ?? 0)}/{pickedNutrition.macros?.protein?.targetGrams ?? '—'}g
+              </span>
+            </div>
+            <span className="text-[10px] font-bold text-emerald-800 shrink-0">Diet Plan ›</span>
+          </button>
+        )}
 
         {pickedKcal > 0 && (
           <div className="grid grid-cols-3 gap-2">

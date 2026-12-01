@@ -129,13 +129,11 @@ const build3dPromptSuffix = (geometry3d) => {
 export class FoodVisionClient {
   constructor({
     apiKey = process.env.GEMINI_API_KEY || '',
-    model = (!process.env.GEMINI_VISION_MODEL || ['gemini-flash-lite-latest', 'gemini-2.5-flash'].includes(process.env.GEMINI_VISION_MODEL))
-      ? 'gemini-3-flash-preview'
-      : process.env.GEMINI_VISION_MODEL,
+    model = process.env.GEMINI_VISION_MODEL || 'gemini-flash-lite-latest',
     fallbackModel = undefined,
     thinkingLevel = process.env.GEMINI_VISION_THINKING || '',
     baseUrl = process.env.GEMINI_BASE_URL || DEFAULT_BASE_URL,
-    timeoutMs = Number(process.env.GEMINI_VISION_TIMEOUT_MS || 60_000),
+    timeoutMs = Number(process.env.GEMINI_VISION_TIMEOUT_MS || 18_000),
     fetchImpl = fetch,
   } = {}) {
     this.apiKey = apiKey;
@@ -143,7 +141,9 @@ export class FoodVisionClient {
     this.baseUrl = (baseUrl || DEFAULT_BASE_URL).replace(/\/+$/, '');
     this.fallbackModel = fallbackModel !== undefined
       ? fallbackModel
-      : (this.baseUrl === DEFAULT_BASE_URL && fetchImpl === fetch ? 'gemini-flash-lite-latest' : '');
+      : (this.baseUrl === DEFAULT_BASE_URL && fetchImpl === fetch
+        ? (model === 'gemini-flash-lite-latest' ? 'gemini-flash-latest' : 'gemini-flash-lite-latest')
+        : '');
     this.thinkingLevel = thinkingLevel;
     this.timeoutMs = timeoutMs;
     this.fetch = fetchImpl;
@@ -198,8 +198,18 @@ export class FoodVisionClient {
         response = await this.#callModel(this.fallbackModel, parts, false);
       }
     } catch (err) {
-      logger.warn('[food-vision] request failed', { error: err.name });
-      throw new ApplicationError('The analysis service did not answer in time. Try again', 504, 'vision_timeout');
+      if (this.fallbackModel && this.fallbackModel !== this.model) {
+        logger.warn('[food-vision] primary failed, retrying fallback', { error: err.name, primary: this.model, fallback: this.fallbackModel });
+        try {
+          response = await this.#callModel(this.fallbackModel, parts, false);
+        } catch (fallbackErr) {
+          logger.warn('[food-vision] fallback request failed', { error: fallbackErr.name });
+          throw new ApplicationError('The analysis service did not answer in time. Try again', 504, 'vision_timeout');
+        }
+      } else {
+        logger.warn('[food-vision] request failed', { error: err.name });
+        throw new ApplicationError('The analysis service did not answer in time. Try again', 504, 'vision_timeout');
+      }
     }
     if (response.status === 429) throw new ApplicationError('The analysis service is busy. Try again in a minute', 503, 'vision_busy');
     if (!response.ok) {

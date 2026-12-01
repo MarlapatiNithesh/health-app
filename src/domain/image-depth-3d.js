@@ -36,8 +36,8 @@ export async function reconstructMeal3DDepth(buffer) {
     const base = sharp(buffer, { failOn: 'none' }).rotate();
     const normalizedBuffer = await base
       .clone()
-      .resize({ width: 1280, height: 1280, fit: 'inside', withoutEnlargement: true })
-      .jpeg({ quality: 88, mozjpeg: true })
+      .resize({ width: 960, height: 960, fit: 'inside', withoutEnlargement: true })
+      .jpeg({ quality: 84 })
       .toBuffer();
 
     const meta = await sharp(normalizedBuffer).metadata();

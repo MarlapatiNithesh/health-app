@@ -3,14 +3,14 @@ import sharp from 'sharp';
 // Thresholds are deliberately conservative: they reject only photos that no model could read.
 // They apply to a greyscale copy that is at most ANALYSIS_WIDTH pixels wide, so they do not depend on camera resolution.
 export const QUALITY_LIMITS = Object.freeze({
-  minShortSidePx: 480,
-  minMeanBrightness: 45,
-  maxMeanBrightness: 215,
-  maxBlownShare: 0.35,
-  maxCenterBlownShare: 0.45,
-  minSharpness: 40,
-  minContrast: 14,
-  minCenterSharpness: 12,
+  minShortSidePx: 400,
+  minMeanBrightness: 30,
+  maxMeanBrightness: 238,
+  maxBlownShare: 0.78,
+  maxCenterBlownShare: 0.85,
+  minSharpness: 18,
+  minContrast: 10,
+  minCenterSharpness: 8,
   minCenterContrast: 10,
 });
 const ANALYSIS_WIDTH = 480;

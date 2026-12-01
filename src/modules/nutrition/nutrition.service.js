@@ -5,6 +5,7 @@ import {
 } from '../../domain/nutrition.js';
 import { assessImageQuality } from '../../domain/image-quality.js';
 import { reconstructMeal3DDepth } from '../../domain/image-depth-3d.js';
+import { buildPersonalizedDietPlan, evaluateFoodForMember } from '../../domain/diet-plan.js';
 import { analyzeMealPhotoInWorker } from '../../workers/worker.js';
 import { logger } from '../../logger.js';
 import { atWeight, estimateMeal, sumNutrition } from './meal-estimator.js';
@@ -26,7 +27,8 @@ export async function lookupOpenFoodFacts(code, fetchImpl = fetch) {
 
 export class NutritionService {
   constructor({
-    nutritionRepo, vitalsRepo, settingsService, recognizeText, lookupProduct = lookupOpenFoodFacts, foodVision = null, foodDatabase = null, now = () => new Date(),
+    nutritionRepo, vitalsRepo, settingsService, recognizeText, lookupProduct = lookupOpenFoodFacts,
+    foodVision = null, foodDatabase = null, notificationRepo = null, notificationService = null, now = () => new Date(),
   }) {
     this.repo = nutritionRepo;
     this.vitalsRepo = vitalsRepo;
@@ -35,6 +37,8 @@ export class NutritionService {
     this.lookupProduct = lookupProduct;
     this.foodVision = foodVision;
     this.foodDatabase = foodDatabase;
+    this.notificationRepo = notificationRepo;
+    this.notificationService = notificationService;
     this.now = now;
   }
 
@@ -45,20 +49,42 @@ export class NutritionService {
 
   async getDay(memberId, requestedDate) {
     const { timeZone, date } = await this.#context(memberId, requestedDate);
-    const [meals, profile, totals, glucose] = await Promise.all([
+    const [meals, profile, totals, glucose, dietInputs] = await Promise.all([
       this.repo.listMealsForDate(memberId, date),
       this.repo.getProfile(memberId),
       this.vitalsRepo.getDayTotalsForMetrics(memberId, date, ['hydration']),
       this.vitalsRepo.getLatest(memberId, ['blood_glucose'], { source: 'device' }),
+      this.repo.getMemberDietInputs?.(memberId).catch(() => null),
     ]);
     const manualGlucose = glucose.size ? null : await this.vitalsRepo.getLatest(memberId, ['blood_glucose'], { source: 'manual' });
     const latestGlucose = (glucose.get('blood_glucose') ?? manualGlucose?.get('blood_glucose')) ?? null;
 
+    const dietPlan = buildPersonalizedDietPlan({
+      member: dietInputs?.member ?? {},
+      profile,
+      conditions: dietInputs?.conditions ?? [],
+      medications: dietInputs?.medications ?? [],
+      allergies: dietInputs?.allergies ?? [],
+      now: this.now(),
+    });
+
     const total = sumMeals(meals);
-    const target = profile?.calorieTarget ?? null;
+    const target = profile?.calorieTarget ?? dietPlan.calorieTarget ?? null;
+    const resolvedMacros = profile?.macroTargets ?? dietPlan.macroTargets ?? {};
     const gi = dayGlycemicIndex(meals);
     const waterGlasses = round1((totals.hydration ?? 0) / ML_PER_GLASS);
-    const macro = (grams, key) => ({ grams, targetGrams: profile?.macroTargets?.[key] ?? null });
+    const macro = (grams, key) => {
+      const tg = resolvedMacros?.[key] ?? null;
+      return {
+        grams,
+        targetGrams: tg,
+        remainingGrams: tg == null ? null : Math.max(0, Math.round(tg - grams)),
+      };
+    };
+
+    const proteinLeftG = resolvedMacros?.proteinG != null ? Math.max(0, Math.round(resolvedMacros.proteinG - total.proteinG)) : null;
+    const fiberLeftG = resolvedMacros?.fiberG != null ? Math.max(0, Math.round(resolvedMacros.fiberG - total.fiberG)) : null;
+    const caloriesLeft = target == null ? null : Math.max(0, Math.round(target - total.calories));
 
     return {
       date,
@@ -66,7 +92,7 @@ export class NutritionService {
       energy: {
         consumedKcal: total.calories,
         targetKcal: target,
-        remainingKcal: target == null ? null : Math.max(0, Math.round(target - total.calories)),
+        remainingKcal: caloriesLeft,
         percent: percentOf(total.calories, target),
       },
       macros: {
@@ -74,10 +100,21 @@ export class NutritionService {
         fat: macro(total.fatG, 'fatG'), fiber: macro(total.fiberG, 'fiberG'),
       },
       sugarG: total.sugarG,
-      sodium: { consumedMg: total.sodiumMg },
+      sugarMaxG: dietPlan.sugarMaxG,
+      sodium: { consumedMg: total.sodiumMg, maxMg: dietPlan.sodiumMaxMg },
       water: {
-        glasses: waterGlasses, targetGlasses: profile?.waterTargetGlasses ?? 8, ml: Math.round(totals.hydration ?? 0),
+        glasses: waterGlasses, targetGlasses: dietPlan.waterTargetGlasses ?? 8, ml: Math.round(totals.hydration ?? 0),
         glassSizeMl: ML_PER_GLASS,
+      },
+      dietPlan: {
+        ...dietPlan,
+        shortfall: {
+          caloriesLeft,
+          proteinLeftG,
+          fiberLeftG,
+          sugarOverG: Math.max(0, Math.round((total.sugarG ?? 0) - dietPlan.sugarMaxG)),
+          sodiumOverMg: Math.max(0, Math.round((total.sodiumMg ?? 0) - dietPlan.sodiumMaxMg)),
+        },
       },
       glycemic: gi == null ? null : { index: gi, label: glycemicLabel(gi), note: `${glycemicLabel(gi)} glycaemic load across logged meals` },
       glucose: latestGlucose && { value: latestGlucose.value, unit: latestGlucose.unit, recordedAt: latestGlucose.recordedAt },
@@ -107,11 +144,73 @@ export class NutritionService {
       ...body, loggedAt, forDate, mealType: body.mealType ?? mealTypeForTime(hour, minute),
     });
     const day = await this.getDay(memberId, forDate);
+    const allergyWarnings = await this.#allergyWarnings(memberId, body, '', { allergies: day.allergies });
+    const dietWarnings = evaluateFoodForMember(body, day.dietPlan);
+    const warnings = [...allergyWarnings, ...dietWarnings];
+
+    if (this.notificationRepo && (allergyWarnings.length > 0 || dietWarnings.length > 0)) {
+      try {
+        const created = await this.notificationRepo.createNotification({
+          memberId,
+          category: 'nutrition_reminder',
+          priority: allergyWarnings.length > 0 ? 'high' : 'normal',
+          title: allergyWarnings.length > 0 ? `⚠️ Allergy Alert: ${meal.title}` : `🥗 Diet Check: ${meal.title}`,
+          body: warnings[0].message,
+          actionLabel: 'View Meals',
+          sourceType: 'diet_guard',
+          sourceRefId: meal.id,
+          idempotencyKey: `diet_meal_warn_${meal.id}`,
+          metadata: { type: 'diet_warning', mealId: meal.id, warnings },
+        });
+        if (created) await this.notificationService?.enqueue?.(created.id).catch(() => {});
+      } catch {}
+    }
+
+    if (this.notificationRepo && day.energy?.targetKcal) {
+      this.#notifyDailyGoalStatus(memberId, day).catch(() => {});
+    }
+
     return {
       meal,
-      day: { energy: day.energy, mealCount: day.mealCount },
-      warnings: await this.#allergyWarnings(memberId, body, '', { allergies: day.allergies }),
+      day: { energy: day.energy, mealCount: day.mealCount, dietPlan: day.dietPlan },
+      warnings,
     };
+  }
+
+  async #notifyDailyGoalStatus(memberId, day) {
+    const target = day.energy?.targetKcal;
+    const consumed = day.energy?.consumedKcal ?? 0;
+    const sf = day.dietPlan?.shortfall ?? {};
+    if (target && consumed >= target * 0.85 && consumed <= target * 1.15) {
+      const created = await this.notificationRepo.createNotification({
+        memberId,
+        category: 'goal_achievement',
+        priority: 'normal',
+        title: '🎯 Daily Diet Target Reached!',
+        body: `Great job! You logged ${Math.round(consumed)} of ${target} kcal (${Math.round(day.macros?.protein?.grams ?? 0)}g protein).`,
+        actionLabel: 'View Meals',
+        sourceType: 'diet_goal',
+        idempotencyKey: `diet_goal_hit_${memberId}_${day.date}`,
+        metadata: { currentCalories: consumed, targetCalories: target },
+      });
+      if (created) await this.notificationService?.enqueue?.(created.id).catch(() => {});
+    } else if (sf.sugarOverG > 0 || sf.sodiumOverMg > 0) {
+      const msg = sf.sugarOverG > 0
+        ? `Sugar is ${sf.sugarOverG}g over your ${day.sugarMaxG}g daily limit. Choose high-fibre whole foods for your next meal.`
+        : `Sodium is ${sf.sodiumOverMg}mg over your ${day.dietPlan.sodiumMaxMg}mg daily limit.`;
+      const created = await this.notificationRepo.createNotification({
+        memberId,
+        category: 'nutrition_reminder',
+        priority: 'high',
+        title: '⚠️ Daily Nutrition Limit Watch',
+        body: msg,
+        actionLabel: 'View Meals',
+        sourceType: 'diet_goal',
+        idempotencyKey: `diet_excess_${memberId}_${day.date}_${sf.sugarOverG > 0 ? 'sugar' : 'sodium'}`,
+        metadata: { shortfall: sf },
+      });
+      if (created) await this.notificationService?.enqueue?.(created.id).catch(() => {});
+    }
   }
 
   async #allergyWarnings(memberId, body, extraText = '', profile = null) {
@@ -231,10 +330,23 @@ export class NutritionService {
     }
     const meal = await estimateMeal(result.items, this.foodDatabase);
     const nutrition = { ...meal.nutrition, glycemicIndex: result.glycemicIndex == null ? null : Math.round(result.glycemicIndex) };
-    const profile = await this.repo.getProfile(memberId);
-    const warnings = await this.#allergyWarnings(
+    const [profile, dietInputs] = await Promise.all([
+      this.repo.getProfile(memberId),
+      this.repo.getMemberDietInputs?.(memberId).catch(() => null),
+    ]);
+    const dietPlan = buildPersonalizedDietPlan({
+      member: dietInputs?.member ?? {},
+      profile,
+      conditions: dietInputs?.conditions ?? [],
+      medications: dietInputs?.medications ?? [],
+      allergies: dietInputs?.allergies ?? [],
+      now: this.now(),
+    });
+    const allergyWarnings = await this.#allergyWarnings(
       memberId, { title: result.dishName, items: result.items }, result.allergens.join(' '), profile,
     );
+    const dietWarnings = evaluateFoodForMember({ title: result.dishName, items: result.items, ...nutrition }, dietPlan);
+    const warnings = [...allergyWarnings, ...dietWarnings];
     const lowConfidence = result.confidence < 0.5 || meal.reliability.level === 'low';
     const dishName = result.dishName || meal.items.map((i) => i.name).join(', ').slice(0, 60);
     const reliabilityText = { high: 'We are fairly confident about this meal.', medium: 'Please check the portions below.', low: 'This is a rough guess. Please check everything.' };

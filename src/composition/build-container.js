@@ -181,7 +181,7 @@ export function buildContainer(config) {
   const nutritionService = new NutritionService({
     nutritionRepo, vitalsRepo, settingsService, recognizeText: config.recognizeText ?? recognizeImageText,
     lookupProduct: config.lookupProduct, foodVision: config.foodVision ?? new FoodVisionClient(),
-    foodDatabase: config.foodDatabase ?? new UsdaFoodDatabase(), now: config.now,
+    foodDatabase: config.foodDatabase ?? new UsdaFoodDatabase(), notificationRepo, notificationService, now: config.now,
   });
   const dashboardService = new DashboardService({ taskRepo, medicationRepo, medicationService, appointmentService, vitalsRepo, settingsService, now: config.now });
   dashboardService.nutritionService = nutritionService;
@@ -290,6 +290,7 @@ export function buildContainer(config) {
   guardianService.notifier.afterEnrol = (memberId) => guardianAlerts.checkMember(memberId);
   const doseEscalation = new DoseEscalationService({ medicationRepo, caregiverRepo, notificationRepo, emailService, now: config.now });
   notificationService.onEvaluateTelemetry = (memberId) => guardianService.getWatching(memberId);
+  notificationService.getDietDay = (memberId) => nutritionService.getDay(memberId);
   healthService.notificationDispatchService = notificationService;
 
   // ── controllers ─────────────────────────────────────────────────
