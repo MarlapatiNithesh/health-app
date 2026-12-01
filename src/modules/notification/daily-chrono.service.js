@@ -25,6 +25,8 @@ export class DailyChronoService {
     vitalsRepo,
     nutritionRepo,
     notificationRepo,
+    nutritionService = null,
+    notificationService = null,
     now = () => new Date(),
   }) {
     this.pool = pool;
@@ -33,6 +35,8 @@ export class DailyChronoService {
     this.vitalsRepo = vitalsRepo;
     this.nutritionRepo = nutritionRepo;
     this.notificationRepo = notificationRepo;
+    this.nutritionService = nutritionService;
+    this.notificationService = notificationService;
     this.now = now;
   }
 
@@ -120,7 +124,17 @@ export class DailyChronoService {
       }
     }
 
-    // 3. Meal T-15m pre-reminders
+    // 3. Meal T-15m pre-reminders & not-taken meal patient alerts (with daily nutrition shortfall & disease pick)
+    const dietDay = this.nutritionService ? await this.nutritionService.getDay(member.id, today).catch(() => null) : null;
+    const dp = dietDay?.dietPlan;
+    const targetKcal = dietDay?.energy?.targetKcal;
+    const leftKcal = dp?.shortfall?.caloriesLeft;
+    const leftPro = dp?.shortfall?.proteinLeftG;
+    const safePick = dp?.recommendedFoods?.[0] ? ` Try: ${dp.recommendedFoods[0]}.` : '';
+    const dietCue = targetKcal && leftKcal != null
+      ? ` Still need ${leftKcal} kcal${leftPro != null ? ` & ${leftPro}g protein` : ''} today.${safePick}`
+      : safePick;
+
     const pendingMeals = await this.taskRepo.listPendingMealsForDate(member.id, today);
     for (const meal of pendingMeals) {
       if (!meal.dueAt) continue;
@@ -128,23 +142,43 @@ export class DailyChronoService {
       if (snoozedUntil && snoozedUntil > now) continue;
 
       const mealPreMins = meal.metadata?.reminderMinutesBefore ?? preMins;
-      if (mealPreMins <= 0) continue;
-
       const minsUntil = (new Date(meal.dueAt).getTime() - now.getTime()) / 60_000;
-      if (minsUntil > 0 && minsUntil <= mealPreMins) {
+      const minsOverdue = -minsUntil;
+
+      if (mealPreMins > 0 && minsUntil > 0 && minsUntil <= mealPreMins) {
         const created = await this.notificationRepo.createNotification({
           memberId: member.id,
           category: 'nutrition_reminder',
           priority: 'normal',
           title: `Upcoming ${meal.title} in ${Math.max(1, Math.ceil(minsUntil))}m`,
-          body: `Scheduled at ${localTime(meal.dueAt, tz)}. Prepare a balanced meal.`,
+          body: `Scheduled at ${localTime(meal.dueAt, tz)}.${dietCue || ' Prepare a balanced meal.'}`,
           sourceType: 'care_task',
           sourceRefId: meal.id,
           idempotencyKey: `meal:${meal.id}:pre`,
           metadata: { phase: 'pre_reminder', taskKind: 'meal', mealType: meal.metadata?.mealType },
         });
         if (created) out.preReminders += 1;
+      } else if (minsOverdue >= 20 && minsOverdue <= 360) {
+        const created = await this.notificationRepo.createNotification({
+          memberId: member.id,
+          category: 'nutrition_reminder',
+          priority: 'high',
+          title: `🍽️ ${meal.title} not logged yet`,
+          body: `You haven't logged ${meal.title} (${Math.round(minsOverdue)}m past ${localTime(meal.dueAt, tz)}).${dietCue || ' Log what you ate to stay on track.'}`,
+          actionLabel: 'Log Meal',
+          deepLink: 'health://goals/nutrition',
+          sourceType: 'care_task',
+          sourceRefId: meal.id,
+          idempotencyKey: `meal:${meal.id}:patient_missed`,
+          metadata: { phase: 'patient_missed_meal', taskKind: 'meal', mealType: meal.metadata?.mealType },
+        });
+        if (created) out.preReminders += 1;
       }
+    }
+
+    // 3b. Daily nutrition targets/shortfall + disease-specific food rules
+    if (this.notificationService?.evaluateDiseaseDietAlerts) {
+      await this.notificationService.evaluateDiseaseDietAlerts(member.id, now).catch(() => {});
     }
 
     // 4. Sleep & Fasting Schedule

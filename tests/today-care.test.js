@@ -401,6 +401,7 @@ describe('missed-dose escalation worker', () => {
   });
 
   it('syncs in-app guardian invite, low-stock refill notifications, /me/guardians/watching, and refill confirmation', async () => {
+    env.setNow(new Date(Date.now() + 5000));
     const patient = await env.createUser({ name: 'Nithesh Patient' });
     const guardian = await env.createUser({ name: 'Marlapati Guardian' });
     const medRes = await env.api('POST', '/me/care/medications', patient.token, {

@@ -43,6 +43,7 @@ export class ClinicalController {
   addCondition = asyncHandler(async (req, res) => {
     const patientId = ownPatientId(req);
     const record = await this.clinicalService.addCondition(patientId, req.body || {});
+    Promise.resolve(this.onDietInputsChanged?.(patientId)).catch(() => {});
     res.status(201).json({ condition: record });
   });
 
@@ -55,6 +56,7 @@ export class ClinicalController {
   addMedication = asyncHandler(async (req, res) => {
     const patientId = ownPatientId(req);
     const record = await this.clinicalService.addMedication(patientId, req.body || {});
+    Promise.resolve(this.onDietInputsChanged?.(patientId)).catch(() => {});
     res.status(201).json({ medication: record });
   });
 
@@ -67,6 +69,7 @@ export class ClinicalController {
   addAllergy = asyncHandler(async (req, res) => {
     const patientId = ownPatientId(req);
     const record = await this.clinicalService.addAllergy(patientId, req.body || {});
+    Promise.resolve(this.onDietInputsChanged?.(patientId)).catch(() => {});
     res.status(201).json({ allergy: record });
   });
 

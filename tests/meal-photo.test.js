@@ -515,6 +515,23 @@ describe('personalized diet plan, fast vision fallback, and bright plate toleran
     assert.match(summary, /Diet Check/i);
     assert.match(summary, /diet_shortfall/i);
     assert.match(summary, /Daily Nutrition Limit Watch/i);
+    assert.match(summary, /diet_disease_guide/i);
+
+    // Adding a new condition later (e.g., Cholesterol) immediately triggers a food alert for that disease
+    const condRes = await env.api('POST', '/medibot/patients/me/conditions', user.token, {
+      name: 'High Cholesterol / Dyslipidemia',
+      status: 'active',
+    });
+    assert.equal(condRes.status, 201);
+    await new Promise((r) => setTimeout(r, 120));
+
+    // Also advance past Dinner window (19:30 -> 20:05) and run DailyChronoService to emit patient not-taken meal notification
+    env.setNow(await env.instant(0, '20:05'));
+    await env.app.locals.dailyChrono.sweep();
+    const afterRes = await env.api('GET', '/notifications', user.token);
+    const afterSummary = afterRes.body.notifications.map((n) => `${n.sourceType || ''}:${n.metadata?.phase || ''}:${n.title}:${n.body}`).join(' || ');
+    assert.match(afterSummary, /Cholesterol/i);
+    assert.match(afterSummary, /Breakfast not logged yet|Lunch not logged yet|Dinner not logged yet/i);
   });
 });
 

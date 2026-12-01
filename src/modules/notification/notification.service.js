@@ -1,4 +1,5 @@
-                      import { logger } from '../../logger.js';
+import { logger } from '../../logger.js';
+import { buildDiseaseFoodAlert } from '../../domain/diet-plan.js';
 
 export const NOTIFICATION_CATEGORIES = {
   HEALTH_ALERT: 'health_alert',
@@ -150,9 +151,11 @@ export class NotificationService {
       return { notificationId: created?.id ?? null, decision: 'suppressed' };
     }
 
-    if (!bypassAll) {
+    const isClinicalDietSafety = ['diet_disease_guide', 'diet_guard'].includes(notification.sourceType);
+    if (!bypassAll && !isClinicalDietSafety) {
       const todayCount = await this.repo.getDailyCount(memberId, category);
-      if (todayCount >= pref.max_per_day) {
+      const effectiveCap = category === NOTIFICATION_CATEGORIES.NUTRITION_REMINDER ? Math.max(pref.max_per_day, 10) : pref.max_per_day;
+      if (todayCount >= effectiveCap) {
         logger.debug(`[NotifRules] cap hit cat=${category} member=${memberId} count=${todayCount}`);
         const created = await this.repo.createNotification({ ...notification, priority });
         if (created) await this.repo.suppress(created.id, 'daily_cap_exceeded');
@@ -1305,7 +1308,8 @@ export class NotificationService {
 
   async evaluateRealMemberTelemetry(memberId) {
     if (!this.repo || !memberId) return;
-    const today = new Date().toISOString().slice(0, 10);
+    const now = new Date();
+    const today = now.toISOString().slice(0, 10);
 
     try {
       // 1. Real step telemetry reconciliation from timeseries
@@ -1318,7 +1322,7 @@ export class NotificationService {
       await this.createChronoRegimenFromPrescription(memberId, { date: today });
 
       // 3. Circadian pacing for current time of day
-      const currentHour = new Date().getHours();
+      const currentHour = now.getHours();
       if (currentHour >= 7 && currentHour < 12) {
         await this.onMorningHydrationKickstart(memberId, { date: today });
       } else if (currentHour >= 12 && currentHour < 21) {
@@ -1333,51 +1337,81 @@ export class NotificationService {
         await this.onBedtimeNocturiaTaper(memberId, { date: today });
       }
       await this.onEvaluateTelemetry?.(memberId)?.catch?.(() => {});
-      if (this.getDietDay) {
-        const dietDay = await this.getDietDay(memberId).catch(() => null);
-        const dp = dietDay?.dietPlan;
-        const target = dietDay?.energy?.targetKcal;
-        if (target && dp) {
-          const consumed = Math.round(dietDay.energy?.consumedKcal ?? 0);
-          const sf = dp.shortfall || {};
-          const tz = dietDay.timeZone || 'Asia/Kolkata';
-          const localHour = Number(new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', hourCycle: 'h23' }).format(new Date()));
-          const medNote = dp.prescriptionNotes?.[0] ? ` ${dp.prescriptionNotes[0]}` : '';
-          const foodSuggestion = dp.recommendedFoods?.slice(0, 2).join(' or ') || 'whole foods and lean protein';
-
-          if (localHour >= 8 && localHour < 13 && consumed === 0) {
-            await this.dispatch({
-              memberId,
-              category: NOTIFICATION_CATEGORIES.NUTRITION_REMINDER,
-              priority: 'normal',
-              title: `🎯 Today's Diet Target: ${target} kcal`,
-              body: `Personalized for ${dp.goalLabel} (${dp.weightKg ? `${dp.weightKg}kg` : 'your profile'}): aim for ${dp.macroTargets?.proteinG ?? 70}g protein & <=${dp.sugarMaxG}g sugar.${medNote} Try: ${foodSuggestion}.`,
-              deepLink: 'health://goals/nutrition',
-              actionLabel: 'View Nutrition',
-              sourceType: 'diet_plan',
-              idempotencyKey: `diet_morning_${memberId}_${dietDay.date}`,
-              metadata: { targetKcal: target, dietPlan: dp.goalLabel },
-            });
-          } else if (localHour >= 14 && (consumed < target * 0.75 || (sf.proteinLeftG != null && sf.proteinLeftG > (dp.macroTargets?.proteinG ?? 70) * 0.45))) {
-            const leftKcal = Math.max(0, sf.caloriesLeft ?? (target - consumed));
-            const leftPro = Math.max(0, sf.proteinLeftG ?? 0);
-            await this.dispatch({
-              memberId,
-              category: NOTIFICATION_CATEGORIES.NUTRITION_REMINDER,
-              priority: localHour >= 19 ? 'high' : 'normal',
-              title: `🥗 Diet Goal Check: ${leftKcal} kcal left`,
-              body: `You've logged ${consumed}/${target} kcal (${sf.proteinLeftG != null ? `${leftPro}g protein left` : 'check macros'}). To hit your ${dp.goalLabel} target, try ${foodSuggestion}.${medNote}`,
-              deepLink: 'health://goals/nutrition',
-              actionLabel: 'Log Meal',
-              sourceType: 'diet_shortfall',
-              idempotencyKey: `diet_shortfall_${memberId}_${dietDay.date}_${localHour >= 19 ? 'eve' : 'aft'}`,
-              metadata: { currentCalories: consumed, targetCalories: target, shortfall: sf },
-            });
-          }
-        }
-      }
+      await this.evaluateDiseaseDietAlerts(memberId, now);
     } catch (err) {
       logger.warn('[NotifService] evaluateRealMemberTelemetry failed', { error: err.message });
+    }
+  }
+
+  /**
+   * Dispatches personalized daily nutrition target/shortfall notifications AND
+   * disease/prescription-specific food alerts (whenever conditions/medications are present or updated).
+   */
+  async evaluateDiseaseDietAlerts(memberId, now = new Date()) {
+    if (!this.repo || !memberId || !this.getDietDay) return;
+    const dietDay = await this.getDietDay(memberId).catch(() => null);
+    const dp = dietDay?.dietPlan;
+    if (!dp) return;
+
+    const tz = dietDay.timeZone || 'Asia/Kolkata';
+    const localHour = Number(new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', hourCycle: 'h23' }).format(now));
+    const target = dietDay?.energy?.targetKcal;
+    const consumed = Math.round(dietDay.energy?.consumedKcal ?? 0);
+    const sf = dp.shortfall || {};
+    const medNote = dp.prescriptionNotes?.[0] ? ` ${dp.prescriptionNotes[0]}` : '';
+    const foodSuggestion = dp.recommendedFoods?.slice(0, 2).join(' or ') || 'whole foods and lean protein';
+
+    if (target) {
+      const macrosLine = dp.macroTargets
+        ? `${dp.macroTargets.proteinG}g protein, ${dp.macroTargets.carbsG}g carbs, ${dp.macroTargets.fiberG}g fibre`
+        : `${dp.sugarMaxG}g max sugar`;
+
+      if (localHour >= 7 && localHour < 13 && consumed === 0) {
+        await this.dispatch({
+          memberId,
+          category: NOTIFICATION_CATEGORIES.NUTRITION_REMINDER,
+          priority: 'normal',
+          title: `🎯 Today's Nutrition Goal: ${target} kcal`,
+          body: `Daily need for ${dp.goalLabel}: ${target} kcal (${macrosLine}).${medNote} Best picks: ${foodSuggestion}.`,
+          deepLink: 'health://goals/nutrition',
+          actionLabel: 'View Nutrition',
+          sourceType: 'diet_plan',
+          idempotencyKey: `diet_morning_${memberId}_${dietDay.date}`,
+          metadata: { targetKcal: target, macros: dp.macroTargets, dietPlan: dp.goalLabel },
+        });
+      } else if (localHour >= 14 && (consumed < target * 0.75 || (sf.proteinLeftG != null && sf.proteinLeftG > (dp.macroTargets?.proteinG ?? 70) * 0.45))) {
+        const leftKcal = Math.max(0, sf.caloriesLeft ?? (target - consumed));
+        const leftPro = Math.max(0, sf.proteinLeftG ?? 0);
+        const leftFiber = Math.max(0, sf.fiberLeftG ?? 0);
+        await this.dispatch({
+          memberId,
+          category: NOTIFICATION_CATEGORIES.NUTRITION_REMINDER,
+          priority: localHour >= 19 ? 'high' : 'normal',
+          title: `🥗 Diet Goal Check: ${leftKcal} kcal left`,
+          body: `Logged ${consumed}/${target} kcal · still need ${leftPro}g protein & ${leftFiber}g fibre today. Try ${foodSuggestion}.${medNote}`,
+          deepLink: 'health://goals/nutrition',
+          actionLabel: 'Log Meal',
+          sourceType: 'diet_shortfall',
+          idempotencyKey: `diet_shortfall_${memberId}_${dietDay.date}_${localHour >= 19 ? 'eve' : 'aft'}`,
+          metadata: { currentCalories: consumed, targetCalories: target, shortfall: sf },
+        });
+      }
+    }
+
+    const diseaseAlert = buildDiseaseFoodAlert(dp);
+    if (diseaseAlert) {
+      await this.dispatch({
+        memberId,
+        category: NOTIFICATION_CATEGORIES.NUTRITION_REMINDER,
+        priority: 'high',
+        title: diseaseAlert.title,
+        body: diseaseAlert.body,
+        deepLink: 'health://goals/nutrition',
+        actionLabel: 'View Diet Plan',
+        sourceType: 'diet_disease_guide',
+        idempotencyKey: `diet_disease_${memberId}_${dietDay.date}_${diseaseAlert.signature}`,
+        metadata: { signature: diseaseAlert.signature, diseaseRules: dp.diseaseRules },
+      });
     }
   }
 }

@@ -119,21 +119,23 @@ const build3dPromptSuffix = (geometry3d) => {
   const vesselLine = geometry3d.estimatedFootprintCm2 != null
     ? `, cameraPerspective=${geometry3d.cameraAngleHint} (foreshortening ${geometry3d.foreshorteningRatio}), priorFootprint=${geometry3d.estimatedFootprintCm2} cm², meanHeight=${geometry3d.meanHeightCm} cm, peakHeight=${geometry3d.peakHeightCm} cm, priorVolume=${geometry3d.estimatedVolumeCm3} cm³`
     : '';
-  return `\n\n3D Topographic Depth-Relief Map (second image attached):\n- White/bright contour lines and warm colors mark raised food volume; dark navy marks the flat background surface.\n- Measured geometry cues: elevated food coverage ${geometry3d.plateCoveragePercent}%, center-to-rim elevation ratio ${geometry3d.centerPeakRatio}, profile=${geometry3d.estimatedProfile}${vesselLine}.\n- Volumetric calibration workflow: identify the plate/bowl/cup/spoon diameter in real cm first, compute each food item's occupied surface area (cm²) corrected for perspective foreshortening, multiply by estimated food height/depth in cm (estimatedDepthCm) and mound fill factor (~0.65–0.85) to compute volumeCm3, and multiply by cooked bulk density (g/cm³, e.g. steamed rice ~0.78, curry/soup ~0.95, grilled meat ~1.02, leafy veg ~0.35) to compute grams and scaleReference.`;
+  return `\n\nMeasured 3D Depth-Relief Geometry:\n- Elevated food coverage ${geometry3d.plateCoveragePercent}%, center-to-rim elevation ratio ${geometry3d.centerPeakRatio}, profile=${geometry3d.estimatedProfile}${vesselLine}.\n- Volumetric calibration workflow: identify the plate/bowl/cup/spoon diameter in real cm first, compute each food item's occupied surface area (cm²) corrected for perspective foreshortening, multiply by estimated food height/depth in cm (estimatedDepthCm) and mound fill factor (~0.65–0.85) to compute volumeCm3, and multiply by cooked bulk density (g/cm³, e.g. steamed rice ~0.78, curry/soup ~0.95, grilled meat ~1.02, leafy veg ~0.35) to compute grams and scaleReference.`;
 };
 
+const LIVE_FALLBACK_CHAIN = ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.1-flash-lite', 'gemini-3-flash-preview'];
+
 /**
- * Estimates the contents and 3D volumetric weight of a meal from a photo + 3D relief map with Google Gemini.
- * It never invents a result: with no key, or when the model fails, it throws so the caller can say so.
+ * Estimates the contents and 3D volumetric weight of a meal from a photo + 3D geometry cues with Google Gemini.
+ * It never invents a result: with no key, or when all models fail, it throws so the caller can say so.
  */
 export class FoodVisionClient {
   constructor({
     apiKey = process.env.GEMINI_API_KEY || '',
-    model = process.env.GEMINI_VISION_MODEL || 'gemini-flash-lite-latest',
+    model = process.env.GEMINI_VISION_MODEL || 'gemini-3.5-flash-lite',
     fallbackModel = undefined,
     thinkingLevel = process.env.GEMINI_VISION_THINKING || '',
     baseUrl = process.env.GEMINI_BASE_URL || DEFAULT_BASE_URL,
-    timeoutMs = Number(process.env.GEMINI_VISION_TIMEOUT_MS || 18_000),
+    timeoutMs = Number(process.env.GEMINI_VISION_TIMEOUT_MS || process.env.GEMINI_TIMEOUT_MS || 12_000),
     fetchImpl = fetch,
   } = {}) {
     this.apiKey = apiKey;
@@ -142,11 +144,20 @@ export class FoodVisionClient {
     this.fallbackModel = fallbackModel !== undefined
       ? fallbackModel
       : (this.baseUrl === DEFAULT_BASE_URL && fetchImpl === fetch
-        ? (model === 'gemini-flash-lite-latest' ? 'gemini-flash-latest' : 'gemini-flash-lite-latest')
+        ? (model === 'gemini-3.5-flash-lite' ? 'gemini-flash-lite-latest' : 'gemini-3.5-flash-lite')
         : '');
+    this.useLiveChain = fallbackModel === undefined && this.baseUrl === DEFAULT_BASE_URL && fetchImpl === fetch;
     this.thinkingLevel = thinkingLevel;
     this.timeoutMs = timeoutMs;
     this.fetch = fetchImpl;
+  }
+
+  #candidateModels() {
+    const base = [this.model, ...(this.fallbackModel ? [this.fallbackModel] : [])];
+    if (this.useLiveChain) {
+      for (const m of LIVE_FALLBACK_CHAIN) base.push(m);
+    }
+    return [...new Set(base.filter(Boolean))];
   }
 
   get configured() {
@@ -182,47 +193,53 @@ export class FoodVisionClient {
     const parts = buffer
       ? [
           { inline_data: { mime_type: mimeType, data: buffer.toString('base64') } },
-          ...(depthMap?.buffer ? [{ inline_data: { mime_type: depthMap.mimeType || 'image/png', data: depthMap.buffer.toString('base64') } }] : []),
           { text: promptText },
         ]
       : [{ text: textPrompt(description) }];
 
-    let response;
-    try {
-      response = await this.#callModel(this.model, parts, true);
-      if (!response.ok && this.thinkingLevel && response.status === 400) {
-        response = await this.#callModel(this.model, parts, false);
-      }
-      if (!response.ok && this.fallbackModel && this.fallbackModel !== this.model && [400, 404, 429, 500, 502, 503].includes(response.status)) {
-        logger.warn('[food-vision] retrying with fallback model', { primary: this.model, status: response.status, fallback: this.fallbackModel });
-        response = await this.#callModel(this.fallbackModel, parts, false);
-      }
-    } catch (err) {
-      if (this.fallbackModel && this.fallbackModel !== this.model) {
-        logger.warn('[food-vision] primary failed, retrying fallback', { error: err.name, primary: this.model, fallback: this.fallbackModel });
-        try {
-          response = await this.#callModel(this.fallbackModel, parts, false);
-        } catch (fallbackErr) {
-          logger.warn('[food-vision] fallback request failed', { error: fallbackErr.name });
-          throw new ApplicationError('The analysis service did not answer in time. Try again', 504, 'vision_timeout');
+    const models = this.#candidateModels();
+    let response = null;
+    let usedModel = this.model;
+    let lastErr = null;
+
+    for (let i = 0; i < models.length; i += 1) {
+      const m = models[i];
+      usedModel = m;
+      try {
+        response = await this.#callModel(m, parts, i === 0);
+        if (!response.ok && i === 0 && this.thinkingLevel && response.status === 400) {
+          response = await this.#callModel(m, parts, false);
         }
-      } else {
-        logger.warn('[food-vision] request failed', { error: err.name });
-        throw new ApplicationError('The analysis service did not answer in time. Try again', 504, 'vision_timeout');
+        if (response.ok) break;
+        const retryable = [400, 404, 429, 500, 502, 503].includes(response.status);
+        if (!retryable || i === models.length - 1) break;
+        logger.warn('[food-vision] retrying next model', { failed: m, status: response.status, next: models[i + 1] });
+        if (response.status === 503) await new Promise((r) => setTimeout(r, 300));
+      } catch (err) {
+        lastErr = err;
+        response = null;
+        if (i === models.length - 1) break;
+        logger.warn('[food-vision] model timed out/failed, trying next', { failed: m, error: err.name, next: models[i + 1] });
       }
+    }
+
+    if (!response) {
+      logger.warn('[food-vision] request failed across models', { error: lastErr?.name, models });
+      throw new ApplicationError('The analysis service did not answer in time. Try again', 504, 'vision_timeout');
     }
     if (response.status === 429) throw new ApplicationError('The analysis service is busy. Try again in a minute', 503, 'vision_busy');
     if (!response.ok) {
-      logger.warn('[food-vision] upstream error', { status: response.status, model: this.model });
+      logger.warn('[food-vision] upstream error', { status: response.status, model: usedModel });
       throw new ApplicationError('The analysis service could not process that photo', 502, 'vision_failed');
     }
 
     let body = await response.json().catch(() => null);
     let candidate = body?.candidates?.[0];
     let text = candidate?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
-    if (!text && this.fallbackModel && this.fallbackModel !== this.model) {
+    if (!text && models.length > 1) {
+      const retryModel = models.find((m) => m !== usedModel) || models[1];
       try {
-        const retryRes = await this.#callModel(this.fallbackModel, parts, false);
+        const retryRes = await this.#callModel(retryModel, parts, false);
         if (retryRes.ok) {
           body = await retryRes.json().catch(() => null);
           candidate = body?.candidates?.[0];

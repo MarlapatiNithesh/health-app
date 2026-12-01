@@ -290,7 +290,10 @@ export function buildContainer(config) {
   };
   guardianService.notifier.afterEnrol = (memberId) => guardianAlerts.checkMember(memberId);
   const doseEscalation = new DoseEscalationService({ medicationRepo, taskRepo, caregiverRepo, notificationRepo, emailService, now: config.now });
-  const dailyChrono = new DailyChronoService({ pool, medicationRepo, taskRepo, vitalsRepo, nutritionRepo, notificationRepo, now: config.now });
+  const dailyChrono = new DailyChronoService({
+    pool, medicationRepo, taskRepo, vitalsRepo, nutritionRepo, notificationRepo,
+    nutritionService, notificationService, now: config.now,
+  });
   notificationService.onEvaluateTelemetry = (memberId) => guardianService.getWatching(memberId);
   notificationService.getDietDay = (memberId) => nutritionService.getDay(memberId);
   healthService.notificationDispatchService = notificationService;
@@ -329,6 +332,9 @@ export function buildContainer(config) {
     document: config.documentController ?? medibot.resolve('documentController'),
     chat: config.orchestratorController ?? medibot.resolve('orchestratorController'),
   };
+  if (controllers.clinical) {
+    controllers.clinical.onDietInputsChanged = (memberId) => notificationService.evaluateDiseaseDietAlerts(memberId);
+  }
 
   return {
     pool,
