@@ -353,19 +353,27 @@ export function CareScreen({ openAddMedModal }) {
           subtitle={voiceAlertTarget.subtitle}
           onTake={() => {
             if (voiceAlertTarget.dose && voiceAlertTarget.dose.id !== 'test-dose') {
-              handleTake(voiceAlertTarget.dose);
-            } else {
-              showToast('✓ Test dose marked as taken!');
+              return handleTake(voiceAlertTarget.dose);
             }
-            setVoiceAlertTarget(null);
+            showToast('✓ Test dose marked as taken!');
+          }}
+          onNotTaken={() => {
+            if (voiceAlertTarget.dose && voiceAlertTarget.dose.id !== 'test-dose') {
+              return handleSnooze(voiceAlertTarget.dose);
+            }
+            showToast('⏰ Marked not taken — reminder set for 15 minutes.');
           }}
           onSnooze={() => {
             if (voiceAlertTarget.dose && voiceAlertTarget.dose.id !== 'test-dose') {
-              handleSnooze(voiceAlertTarget.dose);
-            } else {
-              showToast('⏰ Reminder snoozed for 15 minutes.');
+              return handleSnooze(voiceAlertTarget.dose);
             }
-            setVoiceAlertTarget(null);
+            showToast('⏰ Reminder snoozed for 15 minutes.');
+          }}
+          onSkip={() => {
+            if (voiceAlertTarget.dose && voiceAlertTarget.dose.id !== 'test-dose') {
+              return act(voiceAlertTarget.dose.id, () => api.skipCareDose(voiceAlertTarget.dose.id), `${tidyLabel(voiceAlertTarget.dose.name)} skipped`);
+            }
+            showToast('Dose skipped for today.');
           }}
           onClose={() => setVoiceAlertTarget(null)}
         />

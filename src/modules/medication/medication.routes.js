@@ -15,6 +15,10 @@ export function createMedicationRouter(controller, { jwtSecret, memberRepo, cons
   router.post('/doses/:id/snooze', asyncHandler(controller.snoozeDose));
   router.post('/doses/:id/skip', asyncHandler(controller.skipDose));
 
+  router.post('/meals/:id/complete', asyncHandler(controller.completeMeal));
+  router.post('/meals/:id/snooze', asyncHandler(controller.snoozeMeal));
+  router.post('/meals/:id/skip', asyncHandler(controller.skipMeal));
+
   router.get('/history', asyncHandler(controller.getDoseHistory));
   router.get('/medications', asyncHandler(controller.listMedications));
   router.post('/medications', asyncHandler(controller.createMedication));

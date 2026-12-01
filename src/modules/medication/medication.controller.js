@@ -53,6 +53,22 @@ export class MedicationController {
     res.json({ status: 'ok', ...(await this.care.skipDose(req.memberId, id)) });
   };
 
+  completeMeal = async (req, res) => {
+    const { id } = parse(idParam, req.params);
+    res.json({ status: 'ok', ...(await this.care.completeMeal(req.memberId, id)) });
+  };
+
+  snoozeMeal = async (req, res) => {
+    const { id } = parse(idParam, req.params);
+    const body = parse(snoozeBody, req.body);
+    res.json({ status: 'ok', ...(await this.care.snoozeMeal(req.memberId, id, body)) });
+  };
+
+  skipMeal = async (req, res) => {
+    const { id } = parse(idParam, req.params);
+    res.json({ status: 'ok', ...(await this.care.skipMeal(req.memberId, id)) });
+  };
+
   listMedications = async (req, res) => {
     res.json({ status: 'ok', ...(await this.care.listMedications(req.memberId)) });
   };

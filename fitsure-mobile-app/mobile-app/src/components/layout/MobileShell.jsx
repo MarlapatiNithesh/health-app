@@ -8,6 +8,7 @@ export function MobileShell({
   setCurrentTab,
   openSosModal,
   openNotificationsModal,
+  unreadNotifCount = 0,
   children,
 }) {
   const { member } = useAuth();
@@ -100,7 +101,11 @@ export function MobileShell({
               title="Health Notifications & Alarms"
             >
               <span className="material-symbols-outlined text-[18px]">notifications</span>
-              <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-red-500 border border-white"></span>
+              {unreadNotifCount > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-red-500 text-white text-[9px] font-black flex items-center justify-center border border-white">
+                  {unreadNotifCount > 9 ? '9+' : unreadNotifCount}
+                </span>
+              )}
             </button>
 
             {/* SOS Emergency Trigger Button */}

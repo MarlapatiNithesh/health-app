@@ -1135,19 +1135,30 @@ export function HomeScreen({
           subtitle={voiceAlertItem.subtitle}
           onTake={() => {
             if (voiceAlertItem.item?.id) {
-              handleTakeDose(voiceAlertItem.item.id, voiceAlertItem.item.title);
-            } else {
-              showToast('✓ Dose marked as taken!');
+              return handleTakeDose(voiceAlertItem.item.id, voiceAlertItem.item.title);
             }
-            setVoiceAlertItem(null);
+            showToast('✓ Dose marked as taken!');
+          }}
+          onNotTaken={() => {
+            if (voiceAlertItem.item?.id) {
+              return handleSnoozeDose(voiceAlertItem.item.id, voiceAlertItem.item.title);
+            }
+            showToast('⏰ Marked not taken — reminder set for 15 minutes.');
           }}
           onSnooze={() => {
             if (voiceAlertItem.item?.id) {
-              handleSnoozeDose(voiceAlertItem.item.id, voiceAlertItem.item.title);
-            } else {
-              showToast('⏰ Dose snoozed for 15 minutes.');
+              return handleSnoozeDose(voiceAlertItem.item.id, voiceAlertItem.item.title);
             }
-            setVoiceAlertItem(null);
+            showToast('⏰ Dose snoozed for 15 minutes.');
+          }}
+          onSkip={async () => {
+            if (voiceAlertItem.item?.id) {
+              await api.skipCareDose(voiceAlertItem.item.id);
+              showToast(`${voiceAlertItem.item.title || 'Dose'} skipped for today.`);
+              await fetchDashboardData();
+            } else {
+              showToast('Dose skipped for today.');
+            }
           }}
           onClose={() => setVoiceAlertItem(null)}
         />

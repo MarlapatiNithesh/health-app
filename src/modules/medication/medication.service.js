@@ -31,6 +31,8 @@ export class MedicationService {
     clinicalService,
     settingsService,
     notificationRepo = null,
+    taskRepo = null,
+    nutritionRepo = null,
     packLookup = null,
     now = () => new Date(),
   }) {
@@ -43,6 +45,8 @@ export class MedicationService {
     this.appointmentService = appointmentService;
     this.clinicalService = clinicalService;
     this.notificationRepo = notificationRepo;
+    this.taskRepo = taskRepo;
+    this.nutritionRepo = nutritionRepo;
     this.now = now;
   }
 
@@ -209,7 +213,7 @@ export class MedicationService {
     }
 
     const { dose, transitioned } = await this.medicationRepo.takeDose(memberId, doseId, when);
-    if (transitioned) await this.medicationRepo.suppressDoseReminders(memberId, doseId);
+    await this.medicationRepo.suppressDoseReminders(memberId, doseId);
     const current = dose ?? await this.medicationRepo.getDose(memberId, doseId);
 
     const today = localDate(timeZone, now);
@@ -240,6 +244,7 @@ export class MedicationService {
     const dose = await this.medicationRepo.snoozeDose(memberId, doseId, until);
     if (!dose) throw new ApplicationError('Only a pending dose can be snoozed', 409, 'dose_not_pending');
 
+    await this.medicationRepo.suppressDoseReminders(memberId, doseId);
     await this.#notify(memberId, {
       category: 'medication_reminder',
       priority: 'high',
@@ -263,6 +268,68 @@ export class MedicationService {
     if (!dose) throw new ApplicationError('Only a pending dose can be skipped', 409, 'dose_not_pending');
     await this.medicationRepo.suppressDoseReminders(memberId, doseId);
     return { dose: doseDto(dose, { timeZone, now }) };
+  }
+
+  /* ── scheduled meals ───────────────────────────────────────────── */
+
+  async completeMeal(memberId, taskId, { completedAt = null } = {}) {
+    if (!this.taskRepo) throw notFound('Meal');
+    const now = this.now();
+    const when = completedAt ?? now;
+    const existing = await this.taskRepo.getTask(memberId, taskId);
+    if (!existing || existing.kind !== 'meal') throw notFound('Meal');
+
+    const mealTask = await this.taskRepo.completeMealTask(memberId, taskId, when);
+    if (this.nutritionRepo) {
+      const mealType = String(existing.metadata?.mealType || existing.title || 'meal').toLowerCase();
+      const loggedToday = await this.nutritionRepo.listMealsForDate(memberId, existing.forDate);
+      const already = loggedToday.some((m) => String(m.mealType || '').toLowerCase() === mealType);
+      if (!already) {
+        await this.nutritionRepo.createMeal(memberId, {
+          mealType: ['breakfast', 'lunch', 'dinner', 'snack'].includes(mealType) ? mealType : 'other',
+          title: existing.title || 'Scheduled Meal',
+          loggedAt: when,
+          forDate: existing.forDate,
+          source: 'manual',
+          calories: 350,
+        }).catch(() => {});
+      }
+    }
+    return { meal: mealTask };
+  }
+
+  async snoozeMeal(memberId, taskId, { minutes = 15 } = {}) {
+    if (!this.taskRepo) throw notFound('Meal');
+    const now = this.now();
+    const existing = await this.taskRepo.getTask(memberId, taskId);
+    if (!existing || existing.kind !== 'meal') throw notFound('Meal');
+    const until = new Date(now.getTime() + minutes * 60_000);
+    const mealTask = await this.taskRepo.snoozeMealTask(memberId, taskId, until);
+    if (!mealTask) throw new ApplicationError('Only a pending meal can be snoozed', 409, 'meal_not_pending');
+
+    await this.#notify(memberId, {
+      category: 'nutrition_reminder',
+      priority: 'high',
+      title: `Time for ${mealTask.title}`,
+      body: mealTask.subtitle ?? 'Your snoozed meal reminder is due.',
+      scheduledAt: until,
+      expiresAt: new Date(until.getTime() + 6 * 3_600_000),
+      sourceType: 'care_task',
+      sourceRefId: mealTask.id,
+      idempotencyKey: `meal:${mealTask.id}:snooze:${until.getTime()}`,
+      actionLabel: 'Mark Meal Done',
+      metadata: { taskKind: 'meal', mealType: mealTask.metadata?.mealType },
+    });
+    return { meal: mealTask };
+  }
+
+  async skipMeal(memberId, taskId) {
+    if (!this.taskRepo) throw notFound('Meal');
+    const existing = await this.taskRepo.getTask(memberId, taskId);
+    if (!existing || existing.kind !== 'meal') throw notFound('Meal');
+    const mealTask = await this.taskRepo.skipMealTask(memberId, taskId);
+    if (!mealTask) throw new ApplicationError('Only a pending meal can be skipped', 409, 'meal_not_pending');
+    return { meal: mealTask };
   }
 
   /* ── medications ───────────────────────────────────────────────── */

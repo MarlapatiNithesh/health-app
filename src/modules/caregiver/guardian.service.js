@@ -15,9 +15,14 @@ export const TRIGGER_DEFINITIONS = Object.freeze({
     plain: () => 'Tell my guardians if my blood pressure or blood sugar reaches a dangerous level.',
   },
   missed_medication: {
-    title: 'Missed Medication', plainTitle: 'A missed medicine', unit: 'minutes', threshold: 30,
+    title: 'Missed Medication', plainTitle: 'A missed medicine', unit: 'minutes', threshold: 60,
     text: (t) => `Dose overdue by more than ${t} minutes`,
     plain: (t) => `Tell my guardians if I have not taken a medicine ${t} minutes after it was due.`,
+  },
+  missed_meal: {
+    title: 'Missed Meal', plainTitle: 'A missed meal', unit: 'minutes', threshold: 60,
+    text: (t) => `Meal not logged within ${t} minutes of scheduled time`,
+    plain: (t) => `Tell my guardians if I have not had a meal ${t} minutes after its scheduled time.`,
   },
   dehydration: {
     title: 'Severe Dehydration', plainTitle: 'Not drinking enough', unit: 'glasses', threshold: 4,
@@ -170,6 +175,12 @@ export class GuardianService {
     const overdue = tasks.filter((t) => t.kind === 'medication' && ['pending', 'upcoming'].includes(t.status) && t.dueAt
       && (at - new Date(t.dueAt)) / 60_000 > by.missed_medication.threshold);
     for (const task of overdue) flag('missed_medication', `${task.title} overdue by ${Math.round((at - new Date(task.dueAt)) / 60_000)} minutes`);
+
+    const loggedMealTypes = new Set(meals.map((m) => String(m.mealType || '').toLowerCase()));
+    const overdueMeals = tasks.filter((t) => t.kind === 'meal' && ['pending', 'upcoming'].includes(t.status) && t.dueAt
+      && !loggedMealTypes.has(String(t.metadata?.mealType || '').toLowerCase())
+      && (at - new Date(t.dueAt)) / 60_000 >= by.missed_meal.threshold);
+    for (const mealTask of overdueMeals) flag('missed_meal', `${mealTask.title} not logged for ${Math.round((at - new Date(mealTask.dueAt)) / 60_000)} minutes`, mealTask.metadata?.mealType || mealTask.title);
 
     for (const med of meds) {
       const supply = supplyInfo(med.details);

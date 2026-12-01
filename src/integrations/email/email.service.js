@@ -97,4 +97,16 @@ export class EmailService {
       [BrevoParams.MINUTES_OVERDUE]: minutesOverdue,
     });
   }
+
+  async sendMissedMealToCaregiver(to, { recipientName, patientName, mealName, scheduledTime, minutesOverdue }) {
+    return this.sendEmergencyAlert(to, {
+      recipientName,
+      patientName,
+      symptom: `Missed Meal: ${mealName}`,
+      mapsUrl: '',
+      vitalsSummary: `${patientName} has not logged ${mealName} (scheduled at ${scheduledTime}, ${minutesOverdue} minutes overdue). Please check in with them.`,
+      medicalSummary: `Scheduled meal time: ${scheduledTime} (${minutesOverdue} minutes ago)`,
+      occurredAt: scheduledTime,
+    });
+  }
 }

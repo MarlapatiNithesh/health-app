@@ -43,11 +43,13 @@ import { AddMedicineModal } from './components/modals/AddMedicineModal';
 import { LogoutModal } from './components/modals/LogoutModal';
 import { NotificationCenterModal } from './components/screens/NotificationCenterModal';
 import { HeadsUpNotificationBanner } from './components/notifications/HeadsUpNotificationBanner';
+import { VoiceAlertModal } from './components/common/VoiceAlertModal';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { HealthPermissionsModal } from './components/common/HealthPermissionsModal';
 import { AboutYouGate, aboutYouMissing, aboutYouSkipKey } from './components/common/AboutYouGate';
 import { getHealthConsentStorageKeys, getHealthMemberId } from './utils/healthConsent';
-import { api } from './services/api';
+import { api, DATA_CHANGED_EVENT } from './services/api';
+import { voiceAlertService } from './services/voiceAlertService';
 
 export default function App() {
   const { isAuthenticated, member, token } = useAuth();
@@ -109,6 +111,198 @@ export default function App() {
   const [showAddMedModal, setShowAddMedModal] = useState(false);
   const [showLogoutModal, setShowLogoutModal] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
+  const [unreadNotifCount, setUnreadNotifCount] = useState(0);
+  const [activeVoiceAlert, setActiveVoiceAlert] = useState(null); // { type, title, subtitle, notif }
+
+  const voiceTypeForNotif = (notif) => {
+    const cat = notif?.category || '';
+    if (notif?.priority === 'critical' || cat === 'emergency_protocol' || cat === 'safety_alert' || cat === 'health_alert') {
+      return 'emergency';
+    }
+    if (cat === 'nutrition_reminder' || cat === 'hydration_reminder') {
+      return 'meal';
+    }
+    return 'medicine';
+  };
+
+  const openVoiceForNotification = (notif) => {
+    if (!notif) return;
+    setActiveVoiceAlert({
+      type: voiceTypeForNotif(notif),
+      title: notif.title || 'Medicine Reminder',
+      subtitle: notif.body || '',
+      notif,
+    });
+  };
+
+  const isMealNotif = (notif) =>
+    notif?.metadata?.taskKind === 'meal' || notif?.category === 'nutrition_reminder';
+
+  const handleNotificationAction = async (notif, label) => {
+    if (!notif) return;
+    const isTest = String(notif.id || '').startsWith('test-');
+    try {
+      if (!isTest && notif.sourceType === 'care_task' && notif.sourceRefId && /take|taken|mark|done|ले लिया|खा लिया/i.test(label || '')) {
+        if (isMealNotif(notif)) {
+          await api.completeCareMeal(notif.sourceRefId);
+        } else {
+          await api.takeCareDose(notif.sourceRefId);
+        }
+        await api.recordNotificationEngagement(notif.id, 'dismissed').catch(() => {});
+      } else if (!isTest) {
+        await api.executeNotificationAction?.(notif.id, label);
+        await api.recordNotificationEngagement(notif.id, 'dismissed').catch(() => {});
+      }
+    } catch (e) {
+      console.warn('Notification action error:', e);
+    } finally {
+      window.dispatchEvent(new CustomEvent('fitsure:dismiss-heads-up', { detail: { id: notif.id, sourceRefId: notif.sourceRefId } }));
+      window.dispatchEvent(new CustomEvent('fitsure:notifications-updated'));
+    }
+  };
+
+  const resolveVoiceOutcome = async (notif, outcome) => {
+    const isTest = String(notif?.id || '').startsWith('test-');
+    const meal = isMealNotif(notif);
+    try {
+      if (!isTest && notif?.sourceType === 'care_task' && notif?.sourceRefId) {
+        if (outcome === 'TAKE') {
+          await (meal ? api.completeCareMeal(notif.sourceRefId) : api.takeCareDose(notif.sourceRefId));
+        } else if (outcome === 'NOT_TAKEN' || outcome === 'SNOOZE') {
+          await (meal ? api.snoozeCareMeal(notif.sourceRefId, 15) : api.snoozeCareDose(notif.sourceRefId, 15));
+        } else if (outcome === 'SKIP') {
+          await (meal ? api.skipCareMeal(notif.sourceRefId) : api.skipCareDose(notif.sourceRefId));
+        }
+      }
+      if (!isTest && notif?.id) {
+        await api.recordNotificationEngagement(notif.id, 'dismissed').catch(() => {});
+      }
+    } catch (e) {
+      console.warn(`Voice ${outcome} failed:`, e);
+    } finally {
+      window.dispatchEvent(new CustomEvent('fitsure:dismiss-heads-up', { detail: { id: notif?.id, sourceRefId: notif?.sourceRefId } }));
+      window.dispatchEvent(new CustomEvent('fitsure:notifications-updated'));
+    }
+  };
+
+  // Listen for manual/test voice triggers (e.g. from MoreScreen settings)
+  useEffect(() => {
+    const onTriggerVoice = (e) => {
+      if (e?.detail) openVoiceForNotification(e.detail);
+    };
+    window.addEventListener('fitsure:trigger-voice-alert', onTriggerVoice);
+    return () => window.removeEventListener('fitsure:trigger-voice-alert', onTriggerVoice);
+  }, []);
+
+  // Live homepage & app-wide notification watcher (polls every 20s and auto-pops banner + voice)
+  useEffect(() => {
+    if (!isAuthenticated || !member?.id || activeScreen !== null || needsAbout || needsGoal) return;
+
+    const storageKey = `fitsure:seen_notif_ids:${member.id}`;
+    const readSeenIds = () => {
+      try {
+        const raw = localStorage.getItem(storageKey);
+        return raw ? new Set(JSON.parse(raw)) : null;
+      } catch {
+        return null;
+      }
+    };
+    const saveSeenIds = (set) => {
+      try {
+        localStorage.setItem(storageKey, JSON.stringify([...set].slice(-100)));
+      } catch {}
+    };
+
+    // Request browser notification permission softly once if available
+    if (typeof window !== 'undefined' && 'Notification' in window && window.Notification.permission === 'default') {
+      try { window.Notification.requestPermission().catch(() => {}); } catch {}
+    }
+
+    let cancelled = false;
+
+    const checkNotifications = async () => {
+      try {
+        const res = await api.getNotifications({ limit: 20 });
+        if (cancelled) return;
+        const list = res?.notifications || [];
+        const unread = list.filter((n) => n.status !== 'read' && n.status !== 'dismissed' && n.status !== 'suppressed');
+        setUnreadNotifCount(unread.length);
+
+        let seen = readSeenIds();
+        const isFirstSeed = seen === null;
+        if (isFirstSeed) seen = new Set();
+
+        const nowMs = Date.now();
+        // On first load, only pop unread items created within the last 10 minutes; mark older ones seen
+        const freshUnread = [];
+        for (const n of unread) {
+          if (seen.has(n.id)) continue;
+          const createdMs = Date.parse(n.createdAt || n.created_at || '') || nowMs;
+          const ageMs = nowMs - createdMs;
+          if (isFirstSeed && ageMs > 10 * 60_000) {
+            seen.add(n.id);
+          } else {
+            freshUnread.push(n);
+          }
+        }
+
+        if (freshUnread.length > 0) {
+          freshUnread.forEach((n) => seen.add(n.id));
+          saveSeenIds(seen);
+
+          const latest = freshUnread[0];
+          // 1. Pop the FitSure homepage heads-up banner
+          window.dispatchEvent(new CustomEvent('newLiveNotification', { detail: latest }));
+
+          // 2. Browser OS notification if granted
+          if (typeof window !== 'undefined' && 'Notification' in window && window.Notification.permission === 'granted') {
+            try {
+              new window.Notification(latest.title, { body: latest.body });
+            } catch {}
+          }
+
+          // 3. Auto-open Voice Alert (chime + Hindi/English voice + 8s listener) when enabled
+          // Pre-reminders (T-15m) play a gentle chime on the banner without interrupting with the full modal
+          const vs = voiceAlertService.getSettings();
+          const isPreReminder = latest.metadata?.phase === 'pre_reminder';
+          const isVoiceWorthy =
+            latest.priority === 'critical' ||
+            latest.priority === 'high' ||
+            ['medication_reminder', 'chrono_regimen', 'emergency_protocol', 'safety_alert', 'health_alert', 'nutrition_reminder'].includes(latest.category);
+
+          if (vs.enabled && isPreReminder) {
+            voiceAlertService.playChime(voiceTypeForNotif(latest));
+          } else if (vs.enabled && vs.autoPlayOnPush && isVoiceWorthy) {
+            openVoiceForNotification(latest);
+          }
+        } else if (isFirstSeed) {
+          saveSeenIds(seen);
+        }
+      } catch {
+        // silent network retry next tick
+      }
+    };
+
+    const initialTimer = setTimeout(checkNotifications, 1500);
+    const pollTimer = setInterval(checkNotifications, 20_000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') checkNotifications();
+    };
+    const onDataChanged = () => checkNotifications();
+
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener(DATA_CHANGED_EVENT, onDataChanged);
+    window.addEventListener('fitsure:notifications-updated', onDataChanged);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(initialTimer);
+      clearInterval(pollTimer);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener(DATA_CHANGED_EVENT, onDataChanged);
+      window.removeEventListener('fitsure:notifications-updated', onDataChanged);
+    };
+  }, [isAuthenticated, member?.id, activeScreen, needsAbout, needsGoal]);
 
   // Screen routing handler
   const handleOpenScreen = (screenId) => {
@@ -362,6 +556,7 @@ export default function App() {
           setCurrentTab={setCurrentTab}
           openSosModal={() => setShowSosModal(true)}
           openNotificationsModal={() => setShowNotifications(true)}
+          unreadNotifCount={unreadNotifCount}
         >
           {/* The tabs stay alive once opened (hidden, not removed), so coming back shows what you left and nothing is fetched again
               unless something changed. Screens refresh themselves when their data changes. */}
@@ -418,13 +613,8 @@ export default function App() {
           {/* System Heads-Up Notification Banner */}
           <HeadsUpNotificationBanner
             onOpenNotificationCenter={() => setShowNotifications(true)}
-            onActionClick={async (notif, label) => {
-              try {
-                await api.executeNotificationAction?.(notif.id, label);
-              } catch (e) {
-                console.warn('Action error:', e);
-              }
-            }}
+            onActionClick={handleNotificationAction}
+            onVoiceClick={openVoiceForNotification}
           />
         </MobileShell>
       )}
@@ -477,7 +667,27 @@ export default function App() {
       <NotificationCenterModal
         isOpen={showNotifications}
         onClose={() => setShowNotifications(false)}
+        onVoiceTrigger={openVoiceForNotification}
       />
+
+      {activeVoiceAlert && (
+        <VoiceAlertModal
+          isOpen={Boolean(activeVoiceAlert)}
+          type={activeVoiceAlert.type}
+          title={activeVoiceAlert.title}
+          subtitle={activeVoiceAlert.subtitle}
+          data={activeVoiceAlert.notif}
+          onTake={(notif) => resolveVoiceOutcome(notif, 'TAKE')}
+          onNotTaken={(notif) => resolveVoiceOutcome(notif, 'NOT_TAKEN')}
+          onSnooze={(notif) => resolveVoiceOutcome(notif, 'SNOOZE')}
+          onSkip={(notif) => resolveVoiceOutcome(notif, 'SKIP')}
+          onSos={() => {
+            setActiveVoiceAlert(null);
+            setShowSosModal(true);
+          }}
+          onClose={() => setActiveVoiceAlert(null)}
+        />
+      )}
     </ErrorBoundary>
   );
 }

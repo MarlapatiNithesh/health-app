@@ -118,7 +118,7 @@ describe('Today + Care plan (full flow)', () => {
   it('care plan: the "If a dose is missed" protocol is the escalation policy from the design', async () => {
     const p = (await get('/v1/me/care/plan')).body.missedDoseProtocol;
     assert.equal(p.title, 'If a dose is missed');
-    assert.deepEqual(p.rules, ['Remind again every 10 minutes for an hour', 'Tell Daniel (caregiver) if still missed after 30 minutes']);
+    assert.deepEqual(p.rules, ['Remind again every 15 minutes for an hour', 'Tell Daniel (caregiver) if still missed after 60 minutes']);
     assert.equal(p.settings.caregiverContactId, anna.daniel.id);
   });
 
@@ -287,7 +287,8 @@ describe('care settings', () => {
     const s = (await env.api('GET', '/v1/me/care/settings', user.token)).body.settings;
     assert.deepEqual(s.goals, { steps: 6000, sleepHours: 7, activeMinutes: 20 });
     assert.equal(s.emergencyNumber, '112');
-    assert.equal(s.missedDose.repeatEveryMinutes, 10);
+    assert.equal(s.missedDose.repeatEveryMinutes, 15);
+    assert.equal(s.missedDose.notifyCaregiverAfterMinutes, 60);
     assert.deepEqual(s.dailyPlan.map((i) => i.key), ['walk']);
   });
 
@@ -329,12 +330,12 @@ describe('missed-dose escalation worker', () => {
   const reminders = () => count(env, "SELECT count(*)::int n FROM notifications WHERE member_id=$1 AND category='medication_reminder'", [anna.id]);
   const caregiverMails = () => env.sent.filter((m) => m.template === 'MISSED_DOSE_CAREGIVER');
 
-  it('repeats the reminder every 10 minutes (current slot only) and does nothing for a future dose', async () => {
+  it('repeats the reminder every 15 minutes (current slot only) and does nothing for a future dose', async () => {
     await anna.get('/v1/me/care/plan');
     const stats = await sweep();
     assert.equal(stats.reminders, 1, 'only Amlodipine (12 min late) is inside the one-hour window; Metformin is 72 min late');
     assert.equal(await reminders(), 1);
-    assert.equal(caregiverMails().length, 1, 'Metformin is 72 min overdue, past the 30 minute caregiver threshold');
+    assert.equal(caregiverMails().length, 1, 'Metformin is 72 min overdue, past the 60 minute guardian threshold');
     assert.equal(caregiverMails()[0].to, 'daniel@family.test');
     assert.equal(caregiverMails()[0].params.MEDICATION_NAME, 'Metformin 500 mg');
     assert.equal(caregiverMails()[0].params.SCHEDULED_TIME, '08:00');
@@ -347,15 +348,19 @@ describe('missed-dose escalation worker', () => {
     assert.equal(caregiverMails().length, 1);
   });
 
-  it('moves to the next slot as time passes and alerts the caregiver for the second dose at 30 minutes', async () => {
+  it('moves to the next slot at 35m and alerts the guardian at 60+ minutes', async () => {
     env.setNow(await env.instant(0, '09:35'));
-    const stats = await sweep();
+    let stats = await sweep();
     assert.equal(stats.reminders, 1);
+    assert.equal(stats.caregiverAlerts, 0, 'under 60 minutes: no guardian email yet');
+    assert.equal(await reminders(), 2);
+
+    env.setNow(await env.instant(0, '10:05'));
+    stats = await sweep();
     assert.equal(stats.caregiverAlerts, 1);
     assert.equal(caregiverMails().length, 2);
     assert.equal(caregiverMails()[1].params.MEDICATION_NAME, 'Amlodipine 5 mg');
-    assert.equal(caregiverMails()[1].params.MINUTES_OVERDUE, 35);
-    assert.equal(await reminders(), 2);
+    assert.equal(caregiverMails()[1].params.MINUTES_OVERDUE, 65);
   });
 
   it('stops everything once the dose is taken, and silences reminders not yet delivered', async () => {
@@ -382,7 +387,7 @@ describe('missed-dose escalation worker', () => {
 
   it('retries a failed caregiver email on the next sweep instead of dropping it', async () => {
     await env.api('PUT', '/v1/me/care/settings', anna.token, { missedDose: { enabled: true } });
-    env.setNow(await env.instant(0, '20:45'));
+    env.setNow(await env.instant(0, '21:05'));
     await anna.get('/v1/me/care/plan');
     const before = caregiverMails().length;
     env.mail.fail = true;

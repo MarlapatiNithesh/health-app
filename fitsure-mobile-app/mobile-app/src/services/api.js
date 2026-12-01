@@ -762,19 +762,74 @@ export const api = {
 
   // ── Care Plan & Medication Refill APIs ──
   getCarePlan: () => request('/v1/me/care/plan'),
-  takeCareDose: (id, body = {}) =>
-    request(`/v1/me/care/doses/${id}/take`, {
+  takeCareDose: async (id, body = {}) => {
+    const res = await request(`/v1/me/care/doses/${id}/take`, {
       method: 'POST',
       body: JSON.stringify(body),
-    }),
-  snoozeCareDose: (id, minutes = 15) =>
-    request(`/v1/me/care/doses/${id}/snooze`, {
+    });
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('fitsure:dismiss-heads-up', { detail: { sourceRefId: id } }));
+      window.dispatchEvent(new CustomEvent('fitsure:notifications-updated'));
+    }
+    return res;
+  },
+  snoozeCareDose: async (id, minutes = 15) => {
+    const res = await request(`/v1/me/care/doses/${id}/snooze`, {
       method: 'POST',
       body: JSON.stringify({ minutes }),
-    }),
-  skipCareDose: (id) =>
-    request(`/v1/me/care/doses/${id}/skip`, {
+    });
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('fitsure:dismiss-heads-up', { detail: { sourceRefId: id } }));
+      window.dispatchEvent(new CustomEvent('fitsure:notifications-updated'));
+    }
+    return res;
+  },
+  skipCareDose: async (id) => {
+    const res = await request(`/v1/me/care/doses/${id}/skip`, {
       method: 'POST',
+    });
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('fitsure:dismiss-heads-up', { detail: { sourceRefId: id } }));
+      window.dispatchEvent(new CustomEvent('fitsure:notifications-updated'));
+    }
+    return res;
+  },
+  completeCareMeal: async (id) => {
+    const res = await request(`/v1/me/care/meals/${id}/complete`, {
+      method: 'POST',
+    });
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('fitsure:dismiss-heads-up', { detail: { sourceRefId: id } }));
+      window.dispatchEvent(new CustomEvent('fitsure:notifications-updated'));
+    }
+    return res;
+  },
+  snoozeCareMeal: async (id, minutes = 15) => {
+    const res = await request(`/v1/me/care/meals/${id}/snooze`, {
+      method: 'POST',
+      body: JSON.stringify({ minutes }),
+    });
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('fitsure:dismiss-heads-up', { detail: { sourceRefId: id } }));
+      window.dispatchEvent(new CustomEvent('fitsure:notifications-updated'));
+    }
+    return res;
+  },
+  skipCareMeal: async (id) => {
+    const res = await request(`/v1/me/care/meals/${id}/skip`, {
+      method: 'POST',
+    });
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('fitsure:dismiss-heads-up', { detail: { sourceRefId: id } }));
+      window.dispatchEvent(new CustomEvent('fitsure:notifications-updated'));
+    }
+    return res;
+  },
+  getAlarms: () => request('/v1/me/alarms'),
+  updateAlarms: (body) =>
+    request('/v1/me/alarms', {
+      method: 'PUT',
+      body: JSON.stringify(body),
     }),
   requestRefills: (medicationIds) =>
     request('/v1/me/care/refills', {
