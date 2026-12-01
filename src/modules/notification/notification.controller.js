@@ -5,18 +5,26 @@ import { clampInt } from '../../util/paging.js';
 
 const VALID_PLATFORMS = ['ios', 'android', 'web'];
 const VALID_ENGAGEMENT_TYPES = ['read', 'dismissed', 'tapped'];
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export class NotificationController {
   constructor({ notificationRepo, notificationService, notificationDispatchService }) {
     this.repo     = notificationRepo;
     this.dispatch = notificationService || notificationDispatchService;
+    this._telemetryEvalAt = new Map();
+  }
+
+  async #maybeEvaluateTelemetry(memberId, { force = false } = {}) {
+    if (!this.dispatch?.evaluateRealMemberTelemetry) return;
+    const now = Date.now();
+    const last = this._telemetryEvalAt.get(memberId) ?? 0;
+    if (!force && now - last < 10 * 60_000) return;
+    this._telemetryEvalAt.set(memberId, now);
+    await this.dispatch.evaluateRealMemberTelemetry(memberId).catch(() => {});
   }
 
   registerToken = async (req, res) => {
     const memberId = req.memberId;
-    if (this.dispatch?.evaluateRealMemberTelemetry) {
-      await this.dispatch.evaluateRealMemberTelemetry(memberId).catch(() => {});
-    }
     const { platform, token, appVersion, deviceModel } = req.body ?? {};
 
     if (!platform || !VALID_PLATFORMS.includes(platform)) {
@@ -34,9 +42,6 @@ export class NotificationController {
 
   deregisterToken = async (req, res) => {
     const memberId = req.memberId;
-    if (this.dispatch?.evaluateRealMemberTelemetry) {
-      await this.dispatch.evaluateRealMemberTelemetry(memberId).catch(() => {});
-    }
     const { token } = req.params;
 
     const removed = await this.repo.deactivateToken(memberId, decodeURIComponent(token));
@@ -47,9 +52,6 @@ export class NotificationController {
 
   listPreferences = async (req, res) => {
     const memberId = req.memberId;
-    if (this.dispatch?.evaluateRealMemberTelemetry) {
-      await this.dispatch.evaluateRealMemberTelemetry(memberId).catch(() => {});
-    }
     const rows = await this.repo.getPreferences(memberId);
 
     const configured = new Map(rows.map((r) => [r.category, r]));
@@ -61,9 +63,6 @@ export class NotificationController {
 
   updatePreference = async (req, res) => {
     const memberId = req.memberId;
-    if (this.dispatch?.evaluateRealMemberTelemetry) {
-      await this.dispatch.evaluateRealMemberTelemetry(memberId).catch(() => {});
-    }
     const { category } = req.params;
 
     if (!Object.values(NOTIFICATION_CATEGORIES).includes(category)) {
@@ -88,13 +87,8 @@ export class NotificationController {
 
   listNotifications = async (req, res) => {
     const memberId = req.memberId;
-    if (this.dispatch?.evaluateRealMemberTelemetry) {
-      await this.dispatch.evaluateRealMemberTelemetry(memberId).catch(() => {});
-    }
+    await this.#maybeEvaluateTelemetry(memberId);
     const { status, category, stream, limit = '50', offset = '0' } = req.query;
-    if (this.dispatch?.evaluateRealMemberTelemetry) {
-      await this.dispatch.evaluateRealMemberTelemetry(memberId).catch(() => {});
-    }
 
     const notifications = await this.repo.listForMember(memberId, {
       status:   status ?? null,
@@ -122,9 +116,6 @@ export class NotificationController {
 
   getStats = async (req, res) => {
     const memberId = req.memberId;
-    if (this.dispatch?.evaluateRealMemberTelemetry) {
-      await this.dispatch.evaluateRealMemberTelemetry(memberId).catch(() => {});
-    }
     const days = clampInt(req.query.days, { min: 1, max: 90, fallback: 7 });
     const stats = await this.repo.getDeliveryStats(memberId, days);
     res.json({ stats, periodDays: days });
@@ -132,12 +123,12 @@ export class NotificationController {
 
   recordEngagement = async (req, res) => {
     const memberId = req.memberId;
-    if (this.dispatch?.evaluateRealMemberTelemetry) {
-      await this.dispatch.evaluateRealMemberTelemetry(memberId).catch(() => {});
-    }
     const { id: notificationId } = req.params;
     const { eventType } = req.body ?? {};
 
+    if (!UUID_RE.test(String(notificationId || ''))) {
+      throw new ApplicationError('Invalid notification id', 422, 'validation_error');
+    }
     if (!VALID_ENGAGEMENT_TYPES.includes(eventType)) {
       throw new ApplicationError(`eventType must be one of: ${VALID_ENGAGEMENT_TYPES.join(', ')}`, 400, 'validation_error');
     }
@@ -148,13 +139,13 @@ export class NotificationController {
 
   executeAction = async (req, res) => {
     const memberId = req.memberId;
-    if (this.dispatch?.evaluateRealMemberTelemetry) {
-      await this.dispatch.evaluateRealMemberTelemetry(memberId).catch(() => {});
-    }
     const { id: notificationId } = req.params;
     const { actionLabel, payload = {} } = req.body ?? {};
 
-    if (!actionLabel) {
+    if (!UUID_RE.test(String(notificationId || ''))) {
+      throw new ApplicationError('Invalid notification id', 422, 'validation_error');
+    }
+    if (!actionLabel || typeof actionLabel !== 'string') {
       throw new ApplicationError('actionLabel is required', 400, 'validation_error');
     }
 
@@ -164,24 +155,19 @@ export class NotificationController {
 
   createChronoRegimen = async (req, res) => {
     const memberId = req.memberId;
-    if (this.dispatch?.evaluateRealMemberTelemetry) {
-      await this.dispatch.evaluateRealMemberTelemetry(memberId).catch(() => {});
-    }
     const { date, prescriptionId } = req.body ?? {};
 
     const results = await this.dispatch.createChronoRegimenFromPrescription(memberId, { date, prescriptionId });
     res.status(201).json({
       success: true,
-      message: 'MediBot 5-dose prescription chrono-regimen created and scheduled',
+      message: 'FitSure prescription reminder schedule created and active',
       doses: results,
     });
   };
 
   syncLiveTelemetry = async (req, res) => {
     const memberId = req.memberId;
-    if (this.dispatch?.evaluateRealMemberTelemetry) {
-      await this.dispatch.evaluateRealMemberTelemetry(memberId).catch(() => {});
-    }
+    await this.#maybeEvaluateTelemetry(memberId, { force: true });
     const notifications = await this.repo.listForMember(memberId, { limit: 50 });
     res.json({
       success: true,
@@ -190,11 +176,14 @@ export class NotificationController {
     });
   };
 
+  markAllRead = async (req, res) => {
+    const updatedCount = await this.repo.markAllRead(req.memberId);
+    res.json({ success: true, updatedCount });
+  };
+
   getStreamsSummary = async (req, res) => {
     const memberId = req.memberId;
-    if (this.dispatch?.evaluateRealMemberTelemetry) {
-      await this.dispatch.evaluateRealMemberTelemetry(memberId).catch(() => {});
-    }
+    await this.#maybeEvaluateTelemetry(memberId);
     const notifications = await this.repo.listForMember(memberId, { limit: 100 });
     const mapped = notifications.map(this.#mapNotification);
 
@@ -222,10 +211,10 @@ export class NotificationController {
           keyTriggers: ['07:15 AM Metabolic Kickstart', '02:30 PM Adaptive Catch-up', '05:30 PM Trail Boost'],
         },
         stream3: {
-          name: 'Tier 3: Active Prescription Medications (MediBot Regimen)',
+          name: 'Tier 3: Active Prescription Medications (FitSure Regimen)',
           dispatchPolicy: 'Chrono-Regimen: Meal-Cushioned & Bedtime Timing',
           activeCount: streamCounts.stream3_chrono_regimen,
-          keyTriggers: ['07:30 PPI Empty Stomach', '08:30 Breakfast Metformin/Amox', '13:30 Lunch Amox', '19:30 Dinner Metformin/Amox', '21:45 Bedtime Statin'],
+          keyTriggers: ['07:30 PPI Empty Stomach', '08:30 Breakfast Meds', '13:30 Lunch Dose', '19:30 Dinner Meds', '21:45 Bedtime Meds'],
         },
         stream4: {
           name: 'Tier 4: Bedtime Sleep Protection & Nocturia Guard',

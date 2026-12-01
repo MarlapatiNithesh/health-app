@@ -1,1 +1,31 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" />
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+  <uses-permission android:name="android.permission.WAKE_LOCK" />
+  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+  <application>
+    <service
+      android:name=".FitSureVoiceService"
+      android:exported="false" />
+
+    <receiver
+      android:name=".FitSureAlarmReceiver"
+      android:exported="false">
+      <intent-filter>
+        <action android:name="android.intent.action.BOOT_COMPLETED" />
+        <action android:name="expo.modules.fitsurebluetooth.ACTION_MEDICINE_ALARM" />
+        <action android:name="expo.modules.fitsurebluetooth.ACTION_POLL_NOTIFICATIONS" />
+      </intent-filter>
+    </receiver>
+
+    <receiver
+      android:name=".FitSureActionReceiver"
+      android:exported="false">
+      <intent-filter>
+        <action android:name="expo.modules.fitsurebluetooth.ACTION_DOSE_TAKE" />
+        <action android:name="expo.modules.fitsurebluetooth.ACTION_DOSE_SNOOZE" />
+        <action android:name="expo.modules.fitsurebluetooth.ACTION_VOICE_REPLY" />
+      </intent-filter>
+    </receiver>
+  </application>
+</manifest>

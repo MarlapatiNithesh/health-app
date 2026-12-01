@@ -7,6 +7,7 @@ import {
 } from './auth.repository.js';
 import { createAccessToken, createRefreshToken, createResetToken, readToken } from '../../security/tokens.js';
 import { ApplicationError } from '../../errors/application-error.js';
+import { withTransaction } from '../../database/pool.js';
 import { logger } from '../../logger.js';
 import { assertEmailVerified } from '../../integrations/oauth2/oauth2.service.js';
 
@@ -56,11 +57,15 @@ function deriveNameFromEmail(email) {
 }
 
 function memberDto(member) {
+  const rawAvatar = member.avatarUrl ?? null;
+  const avatarUrl = typeof rawAvatar === 'string' && rawAvatar.startsWith('/v1/shared/')
+    ? rawAvatar.replace(/^\/v1/, '')
+    : rawAvatar;
   return {
     id: member.id,
     email: member.email,
     fullName: member.fullName ?? null,
-    avatarUrl: member.avatarUrl ?? null,
+    avatarUrl,
     emailVerified: member.emailVerified ?? false,
     status: member.status,
   };
@@ -94,6 +99,11 @@ export class AuthService {
     this.twoFactor = opts.twoFactor ?? null;
   }
 
+  async #runInTransaction(fn) {
+    if (this.repo?.pool?.connect) return withTransaction(this.repo.pool, fn);
+    return fn(undefined);
+  }
+
   /* ── Token issuance ───────────────────────────────────────────── */
 
   issueTokens(memberId, meta = {}) {
@@ -113,13 +123,17 @@ export class AuthService {
 
   /* ── Email signup ─────────────────────────────────────────────── */
 
-  async #recordTerms(memberId) {
-    await this.repo.markTermsAccepted(memberId);
+  async #grantTermsConsent(memberId) {
     try {
       await this.onTermsAccepted?.(memberId);
     } catch (err) {
       logger.error('[auth] consent grant failed after terms acceptance', { memberId, err: err.message });
     }
+  }
+
+  async #recordTerms(memberId) {
+    await this.repo.markTermsAccepted(memberId);
+    await this.#grantTermsConsent(memberId);
   }
 
   async signup({ email, password, fullName = null, acceptTerms = false, phone = null, goal = null }, meta = {}) {
@@ -137,20 +151,29 @@ export class AuthService {
     const defaultAvatar = `https://ui-avatars.com/api/?name=${encodeURIComponent(cleanFullName)}&background=84cc16&color=132205&rounded=true&bold=true`;
 
     const passwordHash = await hashPassword(password);
-    const member = await this.repo.createWithEmail({ email: cleanEmail, passwordHash, fullName: cleanFullName });
-    if (!member) throw new ApplicationError('Email already registered', 409, 'email_taken');
-
-    try {
-      await this.repo.saveSignupIdentity(member.id, { avatarUrl: defaultAvatar, identity: { phone, goal, signupMethod: 'email' } });
-    } catch (e) {
-      logger.warn('[auth] failed to persist signup identity metadata', { err: e.message });
-    }
-
-    // Issue + email the verification token.
-    await this.#recordTerms(member.id);
-
     const rawToken = generateToken();
-    await this.repo.saveVerificationToken(member.id, sha256(rawToken));
+    const tokenHash = sha256(rawToken);
+
+    // Commit member creation, profile metadata, terms acceptance, and verification token atomically.
+    const member = await this.#runInTransaction(async (client) => {
+      const created = await this.repo.createWithEmail(
+        { email: cleanEmail, passwordHash, fullName: cleanFullName },
+        client,
+      );
+      if (!created) throw new ApplicationError('Email already registered', 409, 'email_taken');
+      if (typeof this.repo.saveSignupIdentity === 'function') {
+        await this.repo.saveSignupIdentity(
+          created.id,
+          { avatarUrl: defaultAvatar, identity: { phone, goal, signupMethod: 'email' } },
+          client,
+        );
+      }
+      await this.repo.markTermsAccepted(created.id, client);
+      await this.repo.saveVerificationToken(created.id, tokenHash, client);
+      return created;
+    });
+
+    await this.#grantTermsConsent(member.id);
     await this.#safeSend(() => this.email?.sendVerificationEmail(member.email, rawToken, member.fullName));
 
     logger.info('[auth] signup', { memberId: member.id });
@@ -297,9 +320,12 @@ export class AuthService {
     const member = await this.repo.findById(claims.sub);
     if (!member?.passwordHash || passwordFingerprint(member.passwordHash) !== claims.pwf) throw invalid();
 
-    await this.repo.updatePasswordHash(member.id, await hashPassword(newPassword));
-    // Security: a password change invalidates every existing session.
-    await this.repo.revokeAllSessions(member.id);
+    const newHash = await hashPassword(newPassword);
+    await this.#runInTransaction(async (client) => {
+      await this.repo.updatePasswordHash(member.id, newHash, client);
+      // Security: a password change invalidates every existing session atomically.
+      await this.repo.revokeAllSessions(member.id, client);
+    });
     await this.#safeSend(() => this.email?.sendPasswordChangedEmail(member.email, member.fullName));
 
     logger.info('[auth] password reset completed', { memberId: member.id });

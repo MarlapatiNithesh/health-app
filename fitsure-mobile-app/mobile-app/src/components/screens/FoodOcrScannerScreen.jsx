@@ -29,7 +29,7 @@ function prepareImage(file, quarterTurns) {
         ctx.drawImage(img, -w / 2, -h / 2, w, h);
         canvas.toBlob((blob) => {
           URL.revokeObjectURL(url);
-          resolve(blob ? new File([blob], 'meal.jpg', { type: 'image/jpeg' }) : file);
+          resolve(blob || file);
         }, 'image/jpeg', 0.9);
       } catch {
         URL.revokeObjectURL(url);
@@ -41,8 +41,94 @@ function prepareImage(file, quarterTurns) {
   });
 }
 
+// Fast on-device clarity & center-framing check so users know right away if their camera shot is blurry, dark, or off-center
+function inspectCapturedPhoto(file) {
+  return new Promise((resolve) => {
+    if (!file) { resolve(null); return; }
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const w0 = img.naturalWidth || 0;
+        const h0 = img.naturalHeight || 0;
+        if (Math.min(w0, h0) < 480) {
+          URL.revokeObjectURL(url);
+          resolve({ ok: false, tip: 'Photo resolution is too small. Move slightly closer and use the main rear camera.' });
+          return;
+        }
+        const scale = Math.min(1, 240 / Math.max(w0, h0));
+        const w = Math.max(24, Math.round(w0 * scale));
+        const h = Math.max(24, Math.round(h0 * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, w, h);
+        const rgba = ctx.getImageData(0, 0, w, h).data;
+        const lum = new Float32Array(w * h);
+        let sum = 0; let sumSq = 0; let blown = 0;
+        for (let i = 0; i < w * h; i += 1) {
+          const p = i * 4;
+          const v = 0.299 * rgba[p] + 0.587 * rgba[p + 1] + 0.114 * rgba[p + 2];
+          lum[i] = v;
+          sum += v; sumSq += v * v;
+          if (v >= 245) blown += 1;
+        }
+        const n = w * h;
+        const mean = sum / n;
+        const contrast = Math.sqrt(Math.max(0, sumSq / n - mean * mean));
+        const blownShare = blown / n;
+
+        const cx0 = Math.floor(w * 0.2); const cx1 = Math.ceil(w * 0.8);
+        const cy0 = Math.floor(h * 0.2); const cy1 = Math.ceil(h * 0.8);
+        let cSum = 0; let cSq = 0; let cCount = 0;
+        let lapSum = 0; let lapSq = 0; let lapCount = 0;
+        for (let y = cy0; y < cy1; y += 1) {
+          for (let x = cx0; x < cx1; x += 1) {
+            const idx = y * w + x;
+            const v = lum[idx];
+            cSum += v; cSq += v * v; cCount += 1;
+            if (x > 0 && x < w - 1 && y > 0 && y < h - 1) {
+              const lap = 4 * v - lum[idx - 1] - lum[idx + 1] - lum[idx - w] - lum[idx + w];
+              lapSum += lap; lapSq += lap * lap; lapCount += 1;
+            }
+          }
+        }
+        const cMean = cCount ? cSum / cCount : 0;
+        const cContrast = cCount ? Math.sqrt(Math.max(0, cSq / cCount - cMean * cMean)) : 0;
+        const lapMean = lapCount ? lapSum / lapCount : 0;
+        const cSharpness = lapCount ? lapSq / lapCount - lapMean * lapMean : 0;
+
+        URL.revokeObjectURL(url);
+        if (mean < 45) return resolve({ ok: false, tip: 'Photo looks too dark. Turn on flash or move to brighter light.' });
+        if (mean > 215 || blownShare > 0.35) return resolve({ ok: false, tip: 'Too much glare or overexposure. Tilt the plate away from direct light.' });
+        if (contrast < 14 || cContrast < 10) return resolve({ ok: false, tip: 'Center of frame looks empty or flat. Center the plate clearly inside the ring.' });
+        if (cSharpness < 12) return resolve({ ok: false, tip: 'Center food looks slightly blurry. Hold steady and tap to focus on the food.' });
+        resolve({ ok: true, tip: 'Photo is crisp & centered — ready for 3D portion scan' });
+      } catch {
+        URL.revokeObjectURL(url);
+        resolve(null);
+      }
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); resolve(null); };
+    img.src = url;
+  });
+}
+
 // Nutrition of an item at its (possibly corrected) weight
 const at = (item, key) => ((item.per100g?.[key] ?? 0) * (item.grams || 0)) / 100;
+const FOOD_TYPE_LABELS = {
+  protein: 'Protein',
+  grain_starch: 'Grain / Starch',
+  vegetable: 'Vegetable',
+  fruit: 'Fruit',
+  dairy: 'Dairy',
+  fat_oil: 'Fats & Oils',
+  sweet_dessert: 'Sweet',
+  beverage: 'Beverage',
+  mixed_dish: 'Mixed Dish',
+  other: 'Food',
+};
 
 export default function FoodOcrScannerScreen({ onOpenScreen, onMealLogged }) {
   const { notify } = useDialog();
@@ -64,6 +150,7 @@ export default function FoodOcrScannerScreen({ onOpenScreen, onMealLogged }) {
   const [saveError, setSaveError] = useState('');
   const [opening, setOpening] = useState(false);
   const [cameraMessage, setCameraMessage] = useState('');
+  const [previewCheck, setPreviewCheck] = useState(null);
   const started = useRef(false);
 
   const back = () => onOpenScreen?.('nutrition_dashboard');
@@ -73,9 +160,11 @@ export default function FoodOcrScannerScreen({ onOpenScreen, onMealLogged }) {
     if (preview) URL.revokeObjectURL(preview);
     setFile(picked);
     setPreview(URL.createObjectURL(picked));
+    setPreviewCheck(null);
     setTurns(0);
     setProblem(''); setSaveError(''); setByHand(false);
     setStage('preview');
+    inspectCapturedPhoto(picked).then((res) => { if (res) setPreviewCheck(res); });
   };
 
   // The phone app opens its own camera (back lens) and asks for permission the first time
@@ -112,8 +201,12 @@ export default function FoodOcrScannerScreen({ onOpenScreen, onMealLogged }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => () => {
+    if (preview) URL.revokeObjectURL(preview);
+  }, [preview]);
+
   const retake = () => {
-    setStage('camera'); setFile(null); setPreview(null); setScan(null); setItems([]); setProblem(''); setByHand(false);
+    setStage('camera'); setFile(null); setPreview(null); setPreviewCheck(null); setScan(null); setItems([]); setProblem(''); setByHand(false);
     setTitle(''); setCalories(''); setProtein(''); setCarbs(''); setFat(''); setSaveError(''); setHint(''); setTurns(0);
     setTimeout(openCamera, 200);
   };
@@ -199,7 +292,7 @@ export default function FoodOcrScannerScreen({ onOpenScreen, onMealLogged }) {
   const showForm = stage === 'review' && (scan || byHand);
   const edited = items.some((i) => Number(i.grams) !== Number(i.original));
   const range = scan?.range?.calories;
-  const unsure = scan && (scan.lowConfidence || scan.reliability?.level !== 'high');
+  const unsure = scan && scan.confidence < 0.55;
 
   return (
     <div className="relative w-full max-w-[430px] mx-auto min-h-screen bg-[#f7f8fb] text-[#131b2e] flex flex-col font-sans select-none overflow-x-hidden">
@@ -225,18 +318,21 @@ export default function FoodOcrScannerScreen({ onOpenScreen, onMealLogged }) {
                 <div className="absolute top-0 right-0 w-9 h-9 border-t-4 border-r-4 border-[#97E432] rounded-tr-2xl"></div>
                 <div className="absolute bottom-0 left-0 w-9 h-9 border-b-4 border-l-4 border-[#97E432] rounded-bl-2xl"></div>
                 <div className="absolute bottom-0 right-0 w-9 h-9 border-b-4 border-r-4 border-[#97E432] rounded-br-2xl"></div>
+                <div className="absolute inset-0 flex items-center justify-center">
+                  <div className="w-44 h-44 rounded-full border-2 border-dashed border-[#97E432]/65" />
+                </div>
               </div>
-              <div className="text-center px-8">
-                <span className="material-symbols-outlined text-[48px] text-[#97E432]">restaurant</span>
-                <p className="text-white text-sm font-bold leading-snug mt-1">{opening ? 'Opening the camera…' : 'Take a photo of your food'}</p>
-                <p className="text-slate-300 text-xs mt-1">{opening ? 'Allow the camera if the phone asks' : 'Tap the green button to open the camera'}</p>
+              <div className="text-center px-8 relative z-10">
+                <span className="material-symbols-outlined text-[44px] text-[#97E432]">restaurant</span>
+                <p className="text-white text-sm font-bold leading-snug mt-1">{opening ? 'Opening the camera…' : 'Center your plate inside the ring'}</p>
+                <p className="text-slate-300 text-xs mt-1">{opening ? 'Allow the camera if asked' : 'Hold at a slight ~35° angle so food height is clear'}</p>
               </div>
             </div>
 
             <div className="rounded-2xl bg-white border border-slate-100 p-3 text-[11px] font-semibold text-slate-600 space-y-1">
-              <p>📷 Hold the phone above the plate, so the whole plate is inside the frame.</p>
-              <p>💡 Use good light and keep still until the picture is sharp.</p>
-              <p>🥄 Keep a spoon, cup or the plate edge in view. It helps us judge the amount.</p>
+              <p>🎯 Fit the whole plate or bowl inside the center ring (~35° angle shows 3D mound height).</p>
+              <p>💡 Bright indoor light and a steady hand keep textures crisp — avoid glare or shadows.</p>
+              <p>🥄 Include a spoon, bowl rim, or cup edge for accurate weight & volume scaling.</p>
             </div>
 
             {cameraMessage && (
@@ -259,6 +355,18 @@ export default function FoodOcrScannerScreen({ onOpenScreen, onMealLogged }) {
             <div className="rounded-3xl overflow-hidden bg-slate-900 border border-slate-100 shadow-sm flex items-center justify-center aspect-[4/3.4]">
               <img src={preview} alt="Your meal" className="max-w-full max-h-full object-contain transition-transform" style={{ transform: `rotate(${turns * 90}deg)${turns % 2 ? ' scale(0.75)' : ''}` }} />
             </div>
+            {previewCheck && (
+              <div className={`rounded-2xl px-3 py-2 border text-xs font-bold flex items-center gap-2 ${
+                previewCheck.ok
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  : 'bg-amber-50 border-amber-200 text-amber-950'
+              }`}>
+                <span className="material-symbols-outlined text-[18px]">
+                  {previewCheck.ok ? 'verified' : 'warning'}
+                </span>
+                <span>{previewCheck.tip}</span>
+              </div>
+            )}
             <div className="grid grid-cols-3 gap-2">
               <button type="button" onClick={() => setTurns((t) => (t + 1) % 4)} className="py-2.5 rounded-xl bg-white border border-slate-200 text-slate-700 font-bold text-xs flex items-center justify-center space-x-1 cursor-pointer">
                 <span className="material-symbols-outlined text-[18px]">rotate_right</span><span>Rotate</span>
@@ -330,22 +438,64 @@ export default function FoodOcrScannerScreen({ onOpenScreen, onMealLogged }) {
                         : `We found ${items.length} ${items.length === 1 ? 'food' : 'foods'} on your plate.`}
                     </p>
                     <p className="text-[11px] font-semibold text-slate-600 mt-0.5">
-                      Estimated from your photo{range && range[0] !== range[1] ? ` · about ${range[0]} to ${range[1]} kcal` : ''}. Change the grams if they are not right.
+                      {scan.depth3d
+                        ? `3D scan (${scan.depth3d.estimatedProfile.replace('_', ' ')}${scan.depth3d.peakHeightCm ? ` · ~${scan.depth3d.peakHeightCm} cm tall` : ''}${scan.depth3d.estimatedVolumeCm3 ? ` · ~${scan.depth3d.estimatedVolumeCm3} cm³` : ''}) · `
+                        : 'Estimated from your photo · '}
+                      {range && range[0] !== range[1] ? `about ${range[0]} to ${range[1]} kcal` : `${calories} kcal`}. Adjust grams if needed.
                     </p>
                   </div>
                 )}
 
-                {unsure && (
-                  <div className="rounded-2xl bg-white border border-slate-100 p-3 space-y-2">
-                    <p className="text-xs font-bold text-slate-800">What is this food, and how much is there?</p>
-                    <input
-                      type="text"
-                      value={hint}
-                      onChange={(e) => setHint(e.target.value)}
-                      placeholder="For example: chia seeds, 2 spoons"
-                      className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm font-semibold focus:outline-none focus:border-[#7cc81f]"
-                    />
-                    <button type="button" onClick={analyze} className="w-full py-2 rounded-xl bg-neutral-900 text-white font-bold text-xs cursor-pointer">Read the photo again with this</button>
+                {scan && (
+                  <div className="rounded-2xl bg-white border border-slate-200 p-3 space-y-2">
+                    <p className="text-xs font-bold text-slate-800">
+                      {unsure ? 'What is this food, and how much is there?' : 'Wrong food detected? Tell FitSure & re-check'}
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {['Oats bowl', 'Chocolate oats', 'Ragi malt', 'Cooked rice', 'Dal curry', 'Salad'].map((chip) => (
+                        <button
+                          key={chip}
+                          type="button"
+                          onClick={async () => {
+                            setHint(chip);
+                            setProblem(''); setSaveError('');
+                            setStage('analyzing');
+                            try {
+                              const ready = await prepareImage(file, turns);
+                              const res = await api.scanFoodPhoto(ready, chip);
+                              if (res?.status === 'needs_review' && res.nutrition) {
+                                const list = (res.items ?? []).map((it) => ({ ...it, original: it.grams }));
+                                setScan(res); setItems(list); setTitle(res.dish?.name || chip);
+                                if (list.length && list.every((it) => it.per100g)) syncTotals(list);
+                                else {
+                                  setCalories(res.nutrition.calories ?? ''); setProtein(res.nutrition.proteinG ?? '');
+                                  setCarbs(res.nutrition.carbsG ?? ''); setFat(res.nutrition.fatG ?? '');
+                                }
+                              } else {
+                                setScan(null); setItems([]);
+                                setProblem(res?.message || 'Could not re-analyze this photo.');
+                              }
+                            } catch (err) {
+                              setProblem(err?.message || 'Could not re-analyze this photo.');
+                            }
+                            setStage('review');
+                          }}
+                          className="px-2.5 py-1 rounded-full bg-slate-100 hover:bg-[#97E432]/30 text-[11px] font-bold text-slate-800 cursor-pointer"
+                        >
+                          {chip}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={hint}
+                        onChange={(e) => setHint(e.target.value)}
+                        placeholder="e.g. roasted oats, 1 small bowl"
+                        className="flex-1 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold focus:outline-none focus:border-[#7cc81f]"
+                      />
+                      <button type="button" onClick={analyze} className="px-3.5 py-2 rounded-xl bg-neutral-900 text-white font-bold text-xs cursor-pointer shrink-0">Re-check</button>
+                    </div>
                   </div>
                 )}
 
@@ -374,9 +524,19 @@ export default function FoodOcrScannerScreen({ onOpenScreen, onMealLogged }) {
                           <div key={idx} className="bg-slate-50 rounded-xl px-3 py-2 border border-slate-100">
                             <div className="flex items-start justify-between gap-2">
                               <div className="min-w-0">
-                                <div className="text-xs font-bold text-slate-900 truncate">{i.name}</div>
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="text-xs font-bold text-slate-900 truncate">{i.name}</span>
+                                  {i.foodType && (
+                                    <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 shrink-0">
+                                      {FOOD_TYPE_LABELS[i.foodType] || i.foodType}
+                                    </span>
+                                  )}
+                                </div>
                                 <div className="text-[10px] font-semibold text-slate-500">
-                                  {i.household || ''}{i.household ? ' · ' : ''}{i.source?.type === 'usda' ? 'food-database values' : 'AI estimate'}
+                                  {i.household || ''}{i.household ? ' · ' : ''}
+                                  {i.volumeCm3 ? `~${i.volumeCm3} cm³ · ` : ''}
+                                  {i.estimatedDepthCm ? `${i.estimatedDepthCm} cm deep · ` : ''}
+                                  {i.source?.type === 'usda' ? 'USDA match' : '3D Gemini estimate'}
                                 </div>
                               </div>
                               <div className="flex items-center gap-1.5 shrink-0">
@@ -422,6 +582,20 @@ export default function FoodOcrScannerScreen({ onOpenScreen, onMealLogged }) {
                       </div>
                     ))}
                   </div>
+                  {scan?.composition?.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {scan.composition.map((c) => (
+                        <span key={c.type} className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">
+                          {FOOD_TYPE_LABELS[c.type] || c.type}: {c.percent}% ({c.calories} kcal)
+                        </span>
+                      ))}
+                      {scan?.nutrition?.glycemicIndex != null && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+                          GI {scan.nutrition.glycemicIndex}
+                        </span>
+                      )}
+                    </div>
+                  )}
                   {scan?.reliability?.note && <p className="text-[10px] font-medium text-slate-500">{scan.reliability.note}</p>}
                 </div>
 

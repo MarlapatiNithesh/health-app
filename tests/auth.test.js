@@ -19,7 +19,7 @@ describe('auth: signup, login, sessions, social', () => {
     assert.ok(r.body.accessToken && r.body.refreshToken);
     const row = (await env.pool.query('SELECT terms_accepted_at FROM members WHERE id=$1', [r.body.member.id])).rows[0];
     assert.ok(row.terms_accepted_at);
-    const care = await env.api('GET', '/v1/me/records', r.body.accessToken);
+    const care = await env.api('GET', '/me/records', r.body.accessToken);
     assert.equal(care.status, 200);
   });
 
@@ -64,7 +64,7 @@ describe('auth: signup, login, sessions, social', () => {
     assert.ok(refreshed.body.accessToken && refreshed.body.refreshToken);
     assert.equal((await env.api('POST', '/auth/refresh', null, { refreshToken: 'nonsense' })).status, 401);
     assert.equal((await env.api('POST', '/auth/refresh', null, { refreshToken: first.accessToken })).status, 401);
-    assert.equal((await env.api('GET', '/v1/me/records', refreshed.body.refreshToken)).status, 401, 'a refresh token is not an access token');
+    assert.equal((await env.api('GET', '/me/records', refreshed.body.refreshToken)).status, 401, 'a refresh token is not an access token');
   });
 
   const lastCode = () => env.sent.filter((m) => m.template === 'RESET_PASSWORD').at(-1).params.RESET_CODE;
@@ -121,9 +121,9 @@ describe('auth: signup, login, sessions, social', () => {
   it('a member can set the health goal, and it is returned with the profile', async () => {
     const s = await signup();
     const token = s.body.accessToken;
-    assert.equal((await env.api('PUT', '/v1/me/goal', token, { goal: 'nonsense' })).status, 422);
-    assert.equal((await env.api('PUT', '/v1/me/goal', token, { goal: 'cardio' })).body.goal, 'cardio');
-    assert.equal((await env.api('GET', '/v1/me/profile', token)).body.goal, 'cardio');
+    assert.equal((await env.api('PUT', '/me/goal', token, { goal: 'nonsense' })).status, 422);
+    assert.equal((await env.api('PUT', '/me/goal', token, { goal: 'cardio' })).body.goal, 'cardio');
+    assert.equal((await env.api('GET', '/me/profile', token)).body.goal, 'cardio');
   });
 
   it('verifies email once', async () => {
@@ -189,7 +189,7 @@ describe('auth: signup, login, sessions, social', () => {
         assert.equal(first.status, 200);
         assert.equal(first.body.isNewUser, true);
         assert.equal(first.body.member.emailVerified, true);
-        assert.equal((await env.api('GET', '/v1/me/records', first.body.accessToken)).status, 200);
+        assert.equal((await env.api('GET', '/me/records', first.body.accessToken)).status, 200);
         const again = await callback((await env.api('GET', '/auth/oauth/google/url')).body.state);
         assert.equal(again.status, 200);
         assert.equal(again.body.isNewUser, false);

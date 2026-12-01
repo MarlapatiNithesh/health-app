@@ -6,21 +6,29 @@ export class NotificationSchedulerWorker {
     this.push     = pushService;
     this.interval = intervalMs;
     this._timer   = null;
+    this._running = false;
   }
 
   start() {
+    if (this._timer) return this;
     this._timer = setInterval(() => this.#tick(), this.interval);
+    this._timer.unref?.();
     logger.info(`[NotifScheduler] Started. Polling every ${this.interval}ms`);
     this.#tick();
     return this;
   }
 
   stop() {
-    clearInterval(this._timer);
+    if (this._timer) {
+      clearInterval(this._timer);
+      this._timer = null;
+    }
     logger.info('[NotifScheduler] Stopped.');
   }
 
   async #tick() {
+    if (this._running) return;
+    this._running = true;
     try {
       const due = await this.repo.pollDue(50);
       if (!due.length) return;
@@ -37,6 +45,8 @@ export class NotificationSchedulerWorker {
       }));
     } catch (err) {
       logger.error('[NotifScheduler] Tick error', { err: err.message });
+    } finally {
+      this._running = false;
     }
   }
 }

@@ -43,6 +43,9 @@ export class DocumentController {
       ? req.body.docType
       : undefined;
     const { title, documentDate } = parse(documentMetaBody, req.body);
+    const background = req.query?.background === '1'
+      || req.body?.background === 'true'
+      || req.get('x-background-process') === 'true';
 
     const document = await this.documentService.uploadAndProcess(req.memberId, {
       originalname: file.originalname,
@@ -52,10 +55,12 @@ export class DocumentController {
       docType,
       title,
       documentDate,
+      background,
     });
 
-    res.status(201).json({
-      message: 'Document uploaded and processed successfully',
+    const isProcessing = Boolean(document?.processingInBackground || document?.extractionStatus === 'processing');
+    res.status(isProcessing ? 202 : 201).json({
+      message: isProcessing ? 'Document saved and reading in background' : 'Document uploaded and processed successfully',
       document,
     });
   });

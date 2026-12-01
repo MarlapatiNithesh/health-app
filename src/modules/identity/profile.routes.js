@@ -6,7 +6,7 @@ import { photoUpload } from '../../middleware/feature-access.js';
 
 /**
  * Profile hub, history, dossier, analytics, app settings, FHIR export, devices and "add medicine by photo".
- * Mounted under /v1/me. Identity and settings work without clinical consent; anything that reads health data needs it.
+ * Mounted under /me. Identity and settings work without clinical consent; anything that reads health data needs it.
  */
 export function createProfileRouter(controller, { jwtSecret, memberRepo, consentGate }) {
   const router = Router();

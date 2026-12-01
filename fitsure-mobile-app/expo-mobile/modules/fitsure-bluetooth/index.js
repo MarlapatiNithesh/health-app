@@ -6,6 +6,9 @@ export const hasNativeBluetooth = Boolean(native);
 export async function getBondedDevices() {
   try { return native ? await native.getBondedDevices() : []; } catch { return []; }
 }
+export async function lookupDevice(address) {
+  try { return native && typeof native.lookupDevice === 'function' ? await native.lookupDevice(address) : null; } catch { return null; }
+}
 export async function startDiscovery(onDevice, onDone) {
   if (!native) return false;
   const subs = [native.addListener('onDevice', onDevice), native.addListener('onDone', () => { subs.forEach((s) => s.remove()); onDone?.(); })];
@@ -14,3 +17,22 @@ export async function startDiscovery(onDevice, onDone) {
 export async function stopDiscovery() { try { await native?.stopDiscovery(); } catch { /* nothing to stop */ } }
 export async function saveToDownloads(filename, base64, mime) { if (!native) throw new Error('NATIVE_MISSING'); return native.saveToDownloads(filename, base64, mime); }
 export async function pairDevice(address) { try { return native ? await native.pairDevice(address) : 'failed'; } catch { return 'failed'; } }
+export async function speakText(text, languageTag = 'en-IN', rate = 0.92) {
+  try { return native && typeof native.speakText === 'function' ? await native.speakText(String(text || ''), String(languageTag || 'en-IN'), Number(rate) || 0.92) : false; } catch { return false; }
+}
+export async function stopSpeaking() {
+  try { return native && typeof native.stopSpeaking === 'function' ? await native.stopSpeaking() : false; } catch { return false; }
+}
+export async function syncBackgroundConfig({ apiUrl, token, voiceEnabled, voiceLang }) {
+  try { return native && typeof native.syncBackgroundConfig === 'function' ? await native.syncBackgroundConfig(apiUrl || null, token || null, voiceEnabled, voiceLang || null) : false; } catch { return false; }
+}
+export async function scheduleDoseAlarms(doses = []) {
+  try { return native && typeof native.scheduleDoseAlarms === 'function' ? await native.scheduleDoseAlarms(JSON.stringify(doses || [])) : false; } catch { return false; }
+}
+export async function showActionableNotification({ title, body, doseId = '', notifId = '', medName = '', isCritical = false, spokenText = '' }) {
+  try { return native && typeof native.showActionableNotification === 'function' ? await native.showActionableNotification(title, body, doseId, notifId, medName, Boolean(isCritical), spokenText) : false; } catch { return false; }
+}
+export async function uploadMultipart({ url, token, fieldName = 'image', filename = 'meal.jpg', mime = 'image/jpeg', base64Data, hint = '' }) {
+  if (!native || typeof native.uploadMultipart !== 'function') throw new Error('NATIVE_MISSING');
+  return native.uploadMultipart(url, token, fieldName, filename, mime, base64Data, hint);
+}

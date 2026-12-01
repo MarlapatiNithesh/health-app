@@ -232,6 +232,17 @@ export class NotificationRepository {
     return rows[0] ?? null;
   }
 
+  async markAllRead(memberId) {
+    const { rowCount } = await this.pool.query(
+      `UPDATE notifications
+       SET status = 'read', read_at = COALESCE(read_at, now()), updated_at = now()
+       WHERE member_id = $1
+         AND status NOT IN ('read', 'dismissed', 'suppressed', 'failed')`,
+      [memberId],
+    );
+    return rowCount;
+  }
+
   async markFailed(notificationId, reason) {
     await this.pool.query(
       `UPDATE notifications
@@ -272,6 +283,8 @@ export class NotificationRepository {
     if (status) {
       conditions.push(`n.status = $${idx++}`);
       params.push(status);
+    } else {
+      conditions.push(`n.status NOT IN ('suppressed', 'failed')`);
     }
     if (category) {
       conditions.push(`n.category = $${idx++}`);

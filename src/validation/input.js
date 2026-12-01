@@ -9,6 +9,10 @@ const PHONE_PROVIDERS = new Set([
   'phone_pedometer',
   'samsung_health',
   'apple_watch',
+  'noise',
+  'boat',
+  'fire_boltt',
+  'amazfit',
 ]);
 
 const ALL_PROVIDERS = new Set([
@@ -28,6 +32,10 @@ const ALL_PROVIDERS = new Set([
   'ringconn',
   'withings',
   'ultrahuman',
+  'noise',
+  'boat',
+  'fire_boltt',
+  'amazfit',
   'inbody',
   'glucobase_cgm',
   'manual',
@@ -38,7 +46,13 @@ const METRIC_ALIASES = new Map([
   ['active_calories', 'calories'],
   ['active_energy_burned', 'calories'],
   ['blood_oxygen', 'spo2'],
+  ['oxygen_saturation', 'spo2'],
   ['body_weight', 'weight'],
+  ['body_temperature', 'temperature'],
+  ['skin_temperature', 'temperature'],
+  ['heart_rate_variability', 'hrv'],
+  ['heart_rate_variability_rmssd', 'hrv'],
+  ['heart_rate_variability_sdnn', 'hrv'],
 ]);
 
 function normalizeMetricName(metric) {
@@ -47,22 +61,22 @@ function normalizeMetricName(metric) {
 }
 
 const HEALTH_METRICS = new Map([
-  ['steps', { units: ['count'], minimum: 0, maximum: 1_000_000 }],
+  ['steps', { units: ['count', 'steps'], minimum: 0, maximum: 1_000_000 }],
   ['heart_rate', { units: ['count/min', 'bpm'], minimum: 20, maximum: 300 }],
   ['resting_heart_rate', { units: ['count/min', 'bpm'], minimum: 20, maximum: 200 }],
-  ['hrv', { units: ['ms'], minimum: 1, maximum: 1_000 }],
+  ['hrv', { units: ['ms', 's'], minimum: 1, maximum: 1_000 }],
   ['spo2', { units: ['%', 'percent'], minimum: 50, maximum: 100 }],
-  ['weight', { units: ['kg'], minimum: 1, maximum: 500 }],
+  ['weight', { units: ['kg', 'lb', 'lbs'], minimum: 1, maximum: 500 }],
   ['height', { units: ['cm'], minimum: 30, maximum: 300 }],
-  ['sleep', { units: ['minutes', 'min'], minimum: 0, maximum: 1_440 }],
+  ['sleep', { units: ['minutes', 'min', 'hours'], minimum: 0, maximum: 1_440 }],
   ['workout', { units: ['minutes', 'min'], minimum: 0, maximum: 1_440 }],
   ['respiratory_rate', { units: ['count/min', 'br/min'], minimum: 1, maximum: 120 }],
-  ['temperature', { units: ['°C', 'degC'], minimum: -10, maximum: 50 }],
+  ['temperature', { units: ['°C', 'degC', 'C', '°F', 'F'], minimum: -10, maximum: 50 }],
   ['blood_glucose', { units: ['mg/dL', 'mmol/L'], minimum: 20, maximum: 1_000 }],
   ['blood_pressure_systolic', { units: ['mmHg'], minimum: 40, maximum: 300 }],
   ['blood_pressure_diastolic', { units: ['mmHg'], minimum: 30, maximum: 200 }],
   ['vo2_max', { units: ['mL/kg/min'], minimum: 10, maximum: 100 }],
-  ['calories', { units: ['kcal', 'calories'], minimum: 0, maximum: 50_000 }],
+  ['calories', { units: ['kcal', 'calories', 'cal'], minimum: 0, maximum: 50_000 }],
   ['distance', { units: ['m', 'km'], minimum: 0, maximum: 500_000 }],
   ['hydration', { units: ['mL', 'L'], minimum: 0, maximum: 50_000 }],
 ]);
@@ -270,14 +284,55 @@ export function validateHealthSample(sample = {}, index = 0) {
       [{ field: fieldPrefix, message: 'Only supported health providers and metrics may be uploaded.' }]);
   }
 
-  if (typeof sample.value !== 'number' || !Number.isFinite(sample.value)
-    || sample.value < rule.minimum || sample.value > rule.maximum) {
-    validationError('sample value is outside the accepted range',
-      [{ field: `${fieldPrefix}.value`, message: `Use a number from ${rule.minimum} to ${rule.maximum}.` }]);
-  }
   if (!rule.units.includes(unit)) {
     validationError('sample unit is invalid',
       [{ field: `${fieldPrefix}.unit`, message: `Expected ${rule.units.join(' or ')}.` }]);
+  }
+
+  let value = sample.value;
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    validationError('sample value is outside the accepted range',
+      [{ field: `${fieldPrefix}.value`, message: `Use a number from ${rule.minimum} to ${rule.maximum}.` }]);
+  }
+
+  // Normalize compatible native SDK / BLE units into canonical DB units prior to bounds check
+  if (metric === 'spo2' && value >= 0.5 && value <= 1) {
+    value = Math.round(value * 1000) / 10;
+    unit = '%';
+  } else if (metric === 'spo2' && unit === 'percent') {
+    unit = '%';
+  }
+  if (metric === 'steps' && unit === 'steps') {
+    unit = 'count';
+  }
+  if (metric === 'temperature' && (unit === '°F' || unit === 'F')) {
+    value = Math.round(((value - 32) * (5 / 9)) * 100) / 100;
+    unit = '°C';
+  } else if (metric === 'temperature' && (unit === 'C' || unit === 'degC')) {
+    unit = '°C';
+  }
+  if (metric === 'hrv' && unit === 's') {
+    value = Math.round(value * 1000 * 10) / 10;
+    unit = 'ms';
+  }
+  if (metric === 'weight' && (unit === 'lb' || unit === 'lbs')) {
+    value = Math.round(value * 0.45359237 * 100) / 100;
+    unit = 'kg';
+  }
+  if (metric === 'blood_glucose' && unit === 'mmol/L') {
+    value = Math.round(value * 18.0182 * 10) / 10;
+    unit = 'mg/dL';
+  }
+  if (metric === 'sleep' && unit === 'hours') {
+    value = Math.round(value * 60);
+    unit = 'minutes';
+  } else if (metric === 'sleep' && unit === 'min') {
+    unit = 'minutes';
+  }
+
+  if (value < rule.minimum || value > rule.maximum) {
+    validationError('sample value is outside the accepted range',
+      [{ field: `${fieldPrefix}.value`, message: `Use a number from ${rule.minimum} to ${rule.maximum}.` }]);
   }
 
   const timestamp = Date.parse(recordedAt);
@@ -295,15 +350,20 @@ export function validateHealthSample(sample = {}, index = 0) {
     ? rawAgg
     : (['steps', 'calories', 'distance'].includes(metric) && (externalId.includes('-today-') || externalId.includes('-history-') || externalId.includes('steps-today') || externalId.includes('steps-history')) ? 'daily_total' : null);
 
+  const metadata = sample.metadata && typeof sample.metadata === 'object' && !Array.isArray(sample.metadata)
+    ? sample.metadata
+    : null;
+
   return {
     provider,
     metric,
     externalId,
     recordedAt: new Date(timestamp).toISOString(),
     unit,
-    value: sample.value,
+    value,
     deviceId,
     ...(aggregation ? { aggregation } : {}),
+    ...(metadata ? { metadata } : {}),
   };
 }
 

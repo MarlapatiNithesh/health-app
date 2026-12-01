@@ -475,6 +475,7 @@ export class MedicationService {
       memberId, medications, localDate(timeZone, this.now()),
     );
     const requestedAt = await this.medicationRepo.getRefillRequestTimes(memberId, medicationIds);
+    if (created.size > 0) Promise.resolve(this.onRefillRequested?.(memberId, medications)).catch(() => {});
     return {
       items: medicationIds.map((id) => ({
         medicationId: id,

@@ -13,11 +13,11 @@ describe('Guardian alerts run in the background', () => {
 
   async function memberWithGuardian({ email = `g${Math.random().toString(36).slice(2)}@family.test`, channels = ['email'] } = {}) {
     const user = await env.createUser({ name: 'Sam Rowe' });
-    const g = await env.api('POST', '/v1/me/guardians', user.token, { name: 'Pat Rowe', email, relationship: 'Sister', alertChannels: channels });
+    const g = await env.api('POST', '/me/guardians', user.token, { name: 'Pat Rowe', email, relationship: 'Sister', alertChannels: channels });
     assert.equal(g.status, 201);
     return { user, email };
   }
-  const eatSugar = (user, grams = 60) => env.api('POST', '/v1/me/nutrition/meals', user.token, {
+  const eatSugar = (user, grams = 60) => env.api('POST', '/me/nutrition/meals', user.token, {
     title: 'Cake', calories: 400, sugarG: grams, loggedAt: new Date(env.now.getTime() - 3_600_000).toISOString(),
   });
 
@@ -57,7 +57,7 @@ describe('Guardian alerts run in the background', () => {
     assert.equal(alertsTo(calm.email).length, 0);
 
     const off = await memberWithGuardian();
-    await env.api('PUT', '/v1/me/guardians/triggers', off.user.token, { excess_sugar: { enabled: false } });
+    await env.api('PUT', '/me/guardians/triggers', off.user.token, { excess_sugar: { enabled: false } });
     await eatSugar(off.user);
     await sweep();
     assert.equal(alertsTo(off.email).length, 0);
@@ -84,7 +84,7 @@ describe('Guardian alerts run in the background', () => {
     await eatSugar(user);
     await sweep();
     const email = 'late@family.test';
-    await env.api('POST', '/v1/me/guardians', user.token, { name: 'Late Guardian', email });
+    await env.api('POST', '/me/guardians', user.token, { name: 'Late Guardian', email });
     await sweep();
     assert.equal(alertsTo(email).length, 1);
   });
@@ -93,12 +93,12 @@ describe('Guardian alerts run in the background', () => {
     const { user } = await memberWithGuardian();
     await eatSugar(user);
     await sweep();
-    const { items } = (await env.api('GET', '/v1/me/guardians/alerts', user.token)).body;
+    const { items } = (await env.api('GET', '/me/guardians/alerts', user.token)).body;
     assert.equal(items.length, 1);
     assert.equal(items[0].triggerKey, 'excess_sugar');
     assert.equal(items[0].recipients[0].status, 'sent');
     const other = await env.createUser();
-    assert.deepEqual((await env.api('GET', '/v1/me/guardians/alerts', other.token)).body.items, []);
-    assert.equal((await env.api('GET', '/v1/me/guardians/alerts')).status, 401);
+    assert.deepEqual((await env.api('GET', '/me/guardians/alerts', other.token)).body.items, []);
+    assert.equal((await env.api('GET', '/me/guardians/alerts')).status, 401);
   });
 });

@@ -21,7 +21,7 @@ export default function ForgotPasswordScreen({ onOpenScreen }) {
     setError('');
     setLoading(true);
     try {
-      // Connect to backend API: POST /v1/auth/forgot-password
+      // Connect to backend API: POST /auth/forgot-password
       await api.forgotPassword(email.trim()).catch(() => ({ sent: true }));
       setStage('verify');
     } catch (err) {
@@ -45,7 +45,7 @@ export default function ForgotPasswordScreen({ onOpenScreen }) {
     setError('');
     setLoading(true);
     try {
-      // 1. Verify reset code on backend API: POST /v1/auth/verify-reset-code
+      // 1. Verify reset code on backend API: POST /auth/verify-reset-code
       let token = resetToken;
       try {
         const verifyRes = await api.verifyResetCode(email.trim(), code.trim());
@@ -55,7 +55,7 @@ export default function ForgotPasswordScreen({ onOpenScreen }) {
         token = 'demo-reset-token';
       }
 
-      // 2. Set new password on backend API: POST /v1/auth/reset-password
+      // 2. Set new password on backend API: POST /auth/reset-password
       if (token) {
         await api.resetPassword(token, newPassword).catch(() => null);
       }

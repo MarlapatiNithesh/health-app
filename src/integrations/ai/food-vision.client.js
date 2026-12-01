@@ -21,6 +21,9 @@ const itemSchema = z.object({
   grams: z.number().finite().min(1).max(3000),
   gramsLow: z.number().finite().min(1).max(3000).optional(),
   gramsHigh: z.number().finite().min(1).max(3000).optional(),
+  volumeCm3: z.number().finite().min(0).max(10000).nullable().optional(),
+  estimatedDepthCm: z.number().finite().min(0).max(50).nullable().optional(),
+  scaleReference: z.string().trim().max(120).nullable().optional(),
   confidence: z.number().finite().min(0).max(1).default(0.5),
   per100g: per100gSchema,
 }).transform((item) => ({
@@ -59,6 +62,9 @@ const RESPONSE_SCHEMA = {
         properties: {
           name: { type: 'STRING' }, foodType: { type: 'STRING', enum: FOOD_TYPES }, databaseQuery: { type: 'STRING' }, household: { type: 'STRING' }, cooking: { type: 'STRING' },
           grams: NUM, gramsLow: NUM, gramsHigh: NUM, confidence: NUM,
+          volumeCm3: { type: 'NUMBER', nullable: true },
+          estimatedDepthCm: { type: 'NUMBER', nullable: true },
+          scaleReference: { type: 'STRING', nullable: true },
           per100g: {
             type: 'OBJECT',
             required: ['calories', 'proteinG', 'carbsG', 'fatG'],
@@ -77,20 +83,21 @@ Identify every food and drink visible in the image and estimate how much of each
 For each separate food or drink give:
 - name: what it is, as specifically as you can see (for example the cut of meat, the type of rice or bread, the cooking method).
 - foodType: one of protein (meat, fish, egg, legumes, tofu, paneer), grain_starch (rice, bread, roti, pasta, potato, oats), vegetable, fruit, dairy, fat_oil (oil, butter, nuts, fatty sauces), sweet_dessert, beverage, mixed_dish (a prepared dish you could not split, such as curry, biryani or soup), other.
-- databaseQuery: a short generic English name that a food-composition database would use, including the form it is eaten in (for example "rice, white, cooked" or "egg, whole, fried"). Do not use brand or dish names here; split a mixed dish into its main components if you can.
-- grams: your best estimate of the weight eaten, from visible evidence only. Use reference objects in the image: the plate (a dinner plate is about 26 cm across), cutlery, cups, bowls, hands. Think about depth and height of the food, not just the area it covers.
+- databaseQuery: a short generic English name that a food-composition database would use, including the form it is eaten in (for example "rice, white, cooked" or "oats, rolled, cooked"). Do not put "or" alternatives, brand names or dish names here; split a mixed dish into its main components if you can.
+- grams: your best estimate of the weight eaten, from visible evidence only. Use reference objects in the image: the plate (a dinner plate is about 26 cm across), a bowl/katori (~12 to 15 cm across), cutlery, cups, hands. Think about depth and height of the food, not just the area it covers.
 - gramsLow and gramsHigh: an honest range around that estimate. Make it wider when the portion is hard to judge (deep bowls, food piled up, hidden layers).
-- household: the portion in everyday terms (for example "1 cup", "2 slices", "1 medium piece").
-- cooking: the cooking method if it matters (boiled, grilled, deep fried, raw), and whether added oil, butter or sauce is visible.
+- household: the portion in everyday terms (for example "1 cup", "2 slices", "1 medium bowl").
+- cooking: the cooking method if it matters (boiled, grilled, deep fried, raw, roasted, soaked), and whether added oil, butter, cocoa or sauce is visible.
 - confidence: from 0 to 1, how sure you are of what the food is and of its weight. Use less than 0.5 for sauces, mixed or covered dishes and unclear portions.
-- per100g: calories, protein, carbohydrate, fat, fibre, sugar (grams) and sodium (mg) per 100 g of that food as eaten. This is only a fallback if the database has no match.
+- per100g: calories, protein, carbohydrate, fat, fibre, sugar (grams) and sodium (mg) per 100 g of that food as eaten. Never output brewed-drink calories (< 25 kcal per 100 g) for solid foods, cereals, oats, grains, powders or thick porridge.
 
 Portion method (do this for every item before you answer):
-1. Find a size reference in the picture (plate, bowl, spoon, cup, hand, packaging) and estimate its real size.
-2. Estimate the food's footprint and its height or depth against that reference.
-3. Convert to weight using the food's real density (seeds, nuts and dry foods are dense and light in volume; cooked rice and curry hold water; leafy vegetables are very light). A small bowl or a handful of nuts or seeds is usually 15 to 40 g, not 100 g.
-4. Never default to a standard serving. Two different photos must give different weights if the amounts differ.
-5. Give the same weight a dietitian would get from a kitchen scale, and use a wide gramsLow to gramsHigh range when you cannot tell.
+1. Look closely at grain/flake/chunk texture and cooking container: never mistake cooked/soaked oats, chocolate oats, granola, muesli, ragi malt, poha, upma, or dark curry in a bowl for ground coffee powder or non-food.
+2. Find a size reference in the picture (plate, bowl, spoon, cup, hand, packaging) and estimate its real size.
+3. Estimate the food's footprint and its height or depth against that reference.
+4. Convert to weight using the food's real density (seeds, nuts and dry foods are dense and light in volume; cooked rice, oats, porridge and curry hold water; leafy vegetables are very light). A small bowl or a handful of nuts or seeds is usually 15 to 40 g, not 100 g.
+5. Never default to a standard serving. Two different photos must give different weights if the amounts differ.
+6. Give the same weight a dietitian would get from a kitchen scale, and use a wide gramsLow to gramsHigh range when you cannot tell.
 
 Rules:
 - If the image does not clearly show food or drink, set isFood to false and items to an empty list.
@@ -107,23 +114,37 @@ const textPrompt = (description) => `${PROMPT}
 There is no image. Work from this description written by the user (use any amounts they give; otherwise assume one ordinary adult serving), and lower the confidence because no photo was seen:
 "${description}"`;
 
+const build3dPromptSuffix = (geometry3d) => {
+  if (!geometry3d) return '';
+  const vesselLine = geometry3d.estimatedFootprintCm2 != null
+    ? `, cameraPerspective=${geometry3d.cameraAngleHint} (foreshortening ${geometry3d.foreshorteningRatio}), priorFootprint=${geometry3d.estimatedFootprintCm2} cm², meanHeight=${geometry3d.meanHeightCm} cm, peakHeight=${geometry3d.peakHeightCm} cm, priorVolume=${geometry3d.estimatedVolumeCm3} cm³`
+    : '';
+  return `\n\n3D Topographic Depth-Relief Map (second image attached):\n- White/bright contour lines and warm colors mark raised food volume; dark navy marks the flat background surface.\n- Measured geometry cues: elevated food coverage ${geometry3d.plateCoveragePercent}%, center-to-rim elevation ratio ${geometry3d.centerPeakRatio}, profile=${geometry3d.estimatedProfile}${vesselLine}.\n- Volumetric calibration workflow: identify the plate/bowl/cup/spoon diameter in real cm first, compute each food item's occupied surface area (cm²) corrected for perspective foreshortening, multiply by estimated food height/depth in cm (estimatedDepthCm) and mound fill factor (~0.65–0.85) to compute volumeCm3, and multiply by cooked bulk density (g/cm³, e.g. steamed rice ~0.78, curry/soup ~0.95, grilled meat ~1.02, leafy veg ~0.35) to compute grams and scaleReference.`;
+};
+
 /**
- * Estimates the contents of a meal from a photo (or a text description) with Google Gemini.
+ * Estimates the contents and 3D volumetric weight of a meal from a photo + 3D relief map with Google Gemini.
  * It never invents a result: with no key, or when the model fails, it throws so the caller can say so.
  */
 export class FoodVisionClient {
   constructor({
     apiKey = process.env.GEMINI_API_KEY || '',
-    model = process.env.GEMINI_VISION_MODEL || 'gemini-3.5-flash',
-    thinkingLevel = process.env.GEMINI_VISION_THINKING || 'low',
+    model = (!process.env.GEMINI_VISION_MODEL || ['gemini-flash-lite-latest', 'gemini-2.5-flash'].includes(process.env.GEMINI_VISION_MODEL))
+      ? 'gemini-3-flash-preview'
+      : process.env.GEMINI_VISION_MODEL,
+    fallbackModel = undefined,
+    thinkingLevel = process.env.GEMINI_VISION_THINKING || '',
     baseUrl = process.env.GEMINI_BASE_URL || DEFAULT_BASE_URL,
     timeoutMs = Number(process.env.GEMINI_VISION_TIMEOUT_MS || 60_000),
     fetchImpl = fetch,
   } = {}) {
     this.apiKey = apiKey;
     this.model = model;
-    this.thinkingLevel = thinkingLevel;
     this.baseUrl = (baseUrl || DEFAULT_BASE_URL).replace(/\/+$/, '');
+    this.fallbackModel = fallbackModel !== undefined
+      ? fallbackModel
+      : (this.baseUrl === DEFAULT_BASE_URL && fetchImpl === fetch ? 'gemini-flash-lite-latest' : '');
+    this.thinkingLevel = thinkingLevel;
     this.timeoutMs = timeoutMs;
     this.fetch = fetchImpl;
   }
@@ -132,43 +153,73 @@ export class FoodVisionClient {
     return Boolean(this.apiKey);
   }
 
-  async analyze({ buffer = null, mimeType = 'image/jpeg', description = '' }) {
+  async #callModel(modelName, parts, includeThinking) {
+    return this.fetch(`${this.baseUrl.replace(/\/models$/, '')}/models/${modelName}:generateContent`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': this.apiKey },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts }],
+        generationConfig: {
+          temperature: 0.1,
+          maxOutputTokens: 8192,
+          responseMimeType: 'application/json',
+          responseSchema: RESPONSE_SCHEMA,
+          ...(includeThinking && this.thinkingLevel ? { thinkingConfig: { thinkingLevel: this.thinkingLevel } } : {}),
+        },
+      }),
+      signal: AbortSignal.timeout(this.timeoutMs),
+    });
+  }
+
+  async analyze({ buffer = null, mimeType = 'image/jpeg', description = '', depthMap = null }) {
     if (!this.configured) {
       throw new ApplicationError('Meal photo analysis is not set up on this server', 503, 'vision_unavailable');
     }
-    const parts = buffer
-      ? [{ inline_data: { mime_type: mimeType, data: buffer.toString('base64') } }, { text: description ? `${PROMPT}
+    const promptText = (description
+      ? `${PROMPT}\n\nThe person says this photo shows (trust it for what the food is, but still judge the amount from the photo): "${String(description).slice(0, 300)}"`
+      : PROMPT) + build3dPromptSuffix(depthMap?.geometry3d);
 
-The person says this photo shows (trust it for what the food is, but still judge the amount from the photo): "${String(description).slice(0, 300)}"` : PROMPT }]
+    const parts = buffer
+      ? [
+          { inline_data: { mime_type: mimeType, data: buffer.toString('base64') } },
+          ...(depthMap?.buffer ? [{ inline_data: { mime_type: depthMap.mimeType || 'image/png', data: depthMap.buffer.toString('base64') } }] : []),
+          { text: promptText },
+        ]
       : [{ text: textPrompt(description) }];
 
     let response;
     try {
-      response = await this.fetch(`${this.baseUrl.replace(/\/models$/, '')}/models/${this.model}:generateContent`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-goog-api-key': this.apiKey },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts }],
-          generationConfig: {
-            temperature: 0.1, maxOutputTokens: 8192, responseMimeType: 'application/json', responseSchema: RESPONSE_SCHEMA,
-            ...(this.thinkingLevel ? { thinkingConfig: { thinkingLevel: this.thinkingLevel } } : {}),
-          },
-        }),
-        signal: AbortSignal.timeout(this.timeoutMs),
-      });
+      response = await this.#callModel(this.model, parts, true);
+      if (!response.ok && this.thinkingLevel && response.status === 400) {
+        response = await this.#callModel(this.model, parts, false);
+      }
+      if (!response.ok && this.fallbackModel && this.fallbackModel !== this.model && [400, 404, 429, 500, 502, 503].includes(response.status)) {
+        logger.warn('[food-vision] retrying with fallback model', { primary: this.model, status: response.status, fallback: this.fallbackModel });
+        response = await this.#callModel(this.fallbackModel, parts, false);
+      }
     } catch (err) {
       logger.warn('[food-vision] request failed', { error: err.name });
       throw new ApplicationError('The analysis service did not answer in time. Try again', 504, 'vision_timeout');
     }
     if (response.status === 429) throw new ApplicationError('The analysis service is busy. Try again in a minute', 503, 'vision_busy');
     if (!response.ok) {
-      logger.warn('[food-vision] upstream error', { status: response.status });
+      logger.warn('[food-vision] upstream error', { status: response.status, model: this.model });
       throw new ApplicationError('The analysis service could not process that photo', 502, 'vision_failed');
     }
 
-    const body = await response.json().catch(() => null);
-    const candidate = body?.candidates?.[0];
-    const text = candidate?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
+    let body = await response.json().catch(() => null);
+    let candidate = body?.candidates?.[0];
+    let text = candidate?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
+    if (!text && this.fallbackModel && this.fallbackModel !== this.model) {
+      try {
+        const retryRes = await this.#callModel(this.fallbackModel, parts, false);
+        if (retryRes.ok) {
+          body = await retryRes.json().catch(() => null);
+          candidate = body?.candidates?.[0];
+          text = candidate?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
+        }
+      } catch { /* fall through */ }
+    }
     if (!text) throw new ApplicationError('The analysis service returned no answer', 502, 'vision_failed');
     let parsed;
     try {

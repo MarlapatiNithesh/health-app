@@ -7,6 +7,7 @@ import { DocumentMapper } from './document.mapper.js';
 import { globalS3Storage } from '../../integrations/storage/s3.storage.js';
 import { globalGeminiClient } from '../../integrations/ai/gemini.client.js';
 import { globalDocumentReader } from '../../integrations/ai/document-reader.client.js';
+import { enqueueBackground } from '../../workers/worker.js';
 import { ApplicationError } from '../../errors/application-error.js';
 
 const MED_REGEX = /\b([A-Z][a-z]{3,20})\s+(\d+\s*(?:mg|ml|mcg|g))\s*(daily|twice daily|od|bd|tid)?\b/gi;
@@ -93,14 +94,34 @@ export class DocumentService {
       documentDate: file.documentDate,
     });
 
-    try {
-      await this.#runExtractionPipeline(patientId, document.id, file.buffer, file.mimetype || 'application/pdf', visualHash, docType, autoType);
-    } catch (err) {
-      logger.error('Document extraction pipeline error', { documentId: document.id, error: err.message });
-      if (typeof this.documentRepo?.updateExtractionStatus === 'function') {
-        await this.documentRepo.updateExtractionStatus(document.id, 'failed', { errorCode: err.message }).catch(() => { });
+    const runExtraction = async (docId) => {
+      try {
+        await this.#runExtractionPipeline(patientId, docId, file.buffer, file.mimetype || 'application/pdf', visualHash, docType, autoType);
+      } catch (err) {
+        logger.error('Document extraction pipeline error', { documentId: docId, error: err.message });
+        if (typeof this.documentRepo?.updateExtractionStatus === 'function') {
+          await this.documentRepo.updateExtractionStatus(docId, 'failed', { errorCode: err.message }).catch(() => { });
+        }
       }
+    };
+
+    if (file.background) {
+      if (typeof this.documentRepo?.updateExtractionStatus === 'function') {
+        await this.documentRepo.updateExtractionStatus(document.id, 'processing').catch(() => { });
+      }
+      enqueueBackground(`doc-extract:${document.id}`, () => runExtraction(document.id), {
+        dedupeKey: `doc-extract:${document.id}`,
+      });
+      const queuedDto = DocumentMapper.toDto({
+        ...document,
+        extractionStatus: 'processing',
+        compressedSizeBytes: uploadMeta.compressedSizeBytes,
+        compression: 'gzip',
+      });
+      return { ...queuedDto, processingInBackground: true };
     }
+
+    await runExtraction(document.id);
 
     const refreshed = await this.documentRepo.findDocumentById(patientId, document.id);
     return refreshed || DocumentMapper.toDto({

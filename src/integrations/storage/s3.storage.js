@@ -97,16 +97,15 @@ export class S3StorageService {
       }
     }
 
-    // Always write local fallback — mirrors S3 key path under localFallbackDir
+    // Always write local fallback synchronously inside uploadDocument so immediate downloads never race.
     const localFilePath = path.join(this.localFallbackDir, 'documents', patientId, `${sha256}.gz`);
-    setImmediate(async () => {
-      try {
-        await mkdir(path.dirname(localFilePath), { recursive: true });
-        await writeFile(localFilePath, compressed);
-      } catch (err) {
-        logger.warn('Local S3 fallback write error', { error: err.message });
-      }
-    });
+    try {
+      await mkdir(path.dirname(localFilePath), { recursive: true });
+      await writeFile(localFilePath, compressed);
+    } catch (err) {
+      logger.warn('Local S3 fallback write error', { error: err.message });
+      if (!client) throw err;
+    }
 
     return {
       storageKey,

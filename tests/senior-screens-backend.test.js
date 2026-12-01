@@ -9,11 +9,11 @@ describe('Meals, MediBot and Guardian screens: history and plain-language answer
   after(async () => { await env.close(); });
 
   it('meal history lists meals by day with friendly names, times, water and a summary', async () => {
-    assert.equal((await anna.post('/v1/me/nutrition/meals', { title: 'Porridge with banana', mealType: 'breakfast', calories: 320 })).status, 201);
-    assert.equal((await anna.post('/v1/me/nutrition/meals', { title: 'Dal and rice', mealType: 'lunch', calories: 540 })).status, 201);
-    assert.equal((await anna.post('/v1/me/nutrition/water', { glasses: 2 })).status, 201);
+    assert.equal((await anna.post('/me/nutrition/meals', { title: 'Porridge with banana', mealType: 'breakfast', calories: 320 })).status, 201);
+    assert.equal((await anna.post('/me/nutrition/meals', { title: 'Dal and rice', mealType: 'lunch', calories: 540 })).status, 201);
+    assert.equal((await anna.post('/me/nutrition/water', { glasses: 2 })).status, 201);
 
-    const res = await anna.get('/v1/me/nutrition/history?days=7');
+    const res = await anna.get('/me/nutrition/history?days=7');
     assert.equal(res.status, 200);
     assert.equal(res.body.windowDays, 7);
     assert.equal(res.body.summary.mealCount, 2);
@@ -25,12 +25,12 @@ describe('Meals, MediBot and Guardian screens: history and plain-language answer
     assert.deepEqual(today.meals.map((m) => m.mealLabel).sort(), ['Breakfast', 'Lunch']);
     for (const meal of today.meals) assert.match(meal.time, /^\d{2}:\d{2}$/);
 
-    assert.equal((await anna.get('/v1/me/nutrition/history?days=0')).status, 422);
-    assert.equal((await anna.get('/v1/me/nutrition/history?days=500')).status, 422);
+    assert.equal((await anna.get('/me/nutrition/history?days=0')).status, 422);
+    assert.equal((await anna.get('/me/nutrition/history?days=500')).status, 422);
   });
 
   it('a new member has an empty meal history, not made-up meals', async () => {
-    const res = await env.api('GET', '/v1/me/nutrition/history?days=14', fresh.token);
+    const res = await env.api('GET', '/me/nutrition/history?days=14', fresh.token);
     assert.equal(res.status, 200);
     assert.deepEqual(res.body.days, []);
     assert.equal(res.body.summary.averageKcal, null);
@@ -53,13 +53,13 @@ describe('Meals, MediBot and Guardian screens: history and plain-language answer
   });
 
   it('guardian triggers and alerts are written in plain words', async () => {
-    const before = (await anna.get('/v1/me/guardians')).body;
+    const before = (await anna.get('/me/guardians')).body;
     for (const t of before.triggers) {
       assert.ok(t.plainTitle && t.plainText, `${t.key} has plain wording`);
       assert.ok(!/systolic|mmHg|biometric/i.test(t.plainText), `${t.key}: no jargon in the plain text`);
     }
 
-    const enrol = await anna.post('/v1/me/guardians', { contactId: anna.daniel.id, relationship: 'Son', accessLevel: 'primary', alertChannels: ['email'] });
+    const enrol = await anna.post('/me/guardians', { contactId: anna.daniel.id, relationship: 'Son', accessLevel: 'primary', alertChannels: ['email'] });
     assert.equal(enrol.status, 201);
     const guardianId = enrol.body.guardian.id;
 
@@ -67,7 +67,7 @@ describe('Meals, MediBot and Guardian screens: history and plain-language answer
       `INSERT INTO guardian_alert_log (member_id, trigger_key, detail, recipients) VALUES ($1, 'missed_medication', 'Metformin overdue', $2::jsonb)`,
       [anna.id, JSON.stringify([{ guardianId, channel: 'email', status: 'sent' }, { guardianId: '00000000-0000-0000-0000-000000000000', channel: 'email', status: 'failed' }])],
     );
-    const alerts = (await anna.get('/v1/me/guardians/alerts')).body.items;
+    const alerts = (await anna.get('/me/guardians/alerts')).body.items;
     assert.equal(alerts.length, 1);
     assert.equal(alerts[0].title, 'A missed medicine');
     assert.equal(alerts[0].day, 'Today');
@@ -77,7 +77,7 @@ describe('Meals, MediBot and Guardian screens: history and plain-language answer
     assert.equal(alerts[0].told[1].delivered, false);
     assert.equal(alerts[0].told[1].name, 'A guardian');
 
-    const status = (await anna.get('/v1/me/guardians/status')).body;
+    const status = (await anna.get('/me/guardians/status')).body;
     for (const b of status.breached) assert.ok(b.plainTitle, 'a breach has a plain title');
   });
 });

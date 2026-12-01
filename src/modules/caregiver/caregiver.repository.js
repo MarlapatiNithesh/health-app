@@ -221,4 +221,42 @@ export class CaregiverRepository {
     );
     return rows;
   }
+
+  /** Linked FitSure accounts for a patient's enrolled guardians (matched by email). */
+  async listGuardianAccounts(patientId, client = this.pool) {
+    const { rows } = await client.query(
+      `SELECT DISTINCT ON (gm.id)
+              c.id AS "contactId", c.name, c.email, gm.id AS "guardianMemberId", gm.full_name AS "guardianAccountName"
+         FROM care_contacts c
+         JOIN members gm ON gm.email IS NOT NULL AND c.email IS NOT NULL AND lower(gm.email) = lower(c.email)
+        WHERE c.member_id = $1 AND c.is_guardian AND gm.status = 'active' AND gm.id <> $1
+        ORDER BY gm.id, c.created_at DESC`,
+      [patientId],
+    );
+    return rows;
+  }
+
+  /** Patients who have enrolled the given FitSure member as their guardian (matched by email). */
+  async listGuardedPatients(guardianMemberId, client = this.pool) {
+    const { rows } = await client.query(
+      `SELECT DISTINCT ON (c.member_id)
+              c.member_id AS "patientId",
+              COALESCE(m.full_name, m.email, 'Family Member') AS "patientName",
+              m.email AS "patientEmail",
+              c.relationship,
+              c.access_level AS "accessLevel",
+              c.id AS "contactId",
+              c.created_at AS "addedAt"
+         FROM members gm
+         JOIN care_contacts c ON c.email IS NOT NULL AND gm.email IS NOT NULL AND lower(c.email) = lower(gm.email)
+         JOIN members m ON m.id = c.member_id
+        WHERE gm.id = $1
+          AND c.is_guardian = TRUE
+          AND m.status = 'active'
+          AND c.member_id <> $1
+        ORDER BY c.member_id, c.created_at DESC`,
+      [guardianMemberId],
+    );
+    return rows;
+  }
 }

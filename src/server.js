@@ -35,6 +35,9 @@ async function start() {
       url: `http://localhost:${config.port}`,
     });
   });
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
+  server.requestTimeout = 120_000;
 
   function shutdown() {
     logger.info('Shutdown signal received — draining connections…');
@@ -48,6 +51,7 @@ async function start() {
 
     server.close(async () => {
       try {
+        await app.locals?.stopWorkers?.();
         await pool?.end?.();
         logger.info('Shutdown complete');
         process.exit(0);

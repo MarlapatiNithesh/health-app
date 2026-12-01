@@ -1,3 +1,7 @@
+const normalizeAvatarUrl = (url) => (typeof url === 'string' && url.startsWith('/v1/shared/')
+  ? url.replace(/^\/v1/, '')
+  : (url ?? null));
+
 export class MemberMapper {
   static toMemberDto(member) {
     if (!member) return null;
@@ -26,10 +30,11 @@ export class MemberMapper {
     };
     profile.wellnessScore = wellnessScore;
     profile.healthScore = wellnessScore;
+    if (profile.avatarUrl) profile.avatarUrl = normalizeAvatarUrl(profile.avatarUrl);
 
     return {
       id: member.id,
-      avatarUrl: member.avatarUrl ?? member.profile?.avatarUrl ?? member.avatar_url ?? null,
+      avatarUrl: normalizeAvatarUrl(member.avatarUrl ?? member.profile?.avatarUrl ?? member.avatar_url),
       email: member.email ?? null,
       emailVerified: member.emailVerified ?? false,
       status: member.status || 'active',
@@ -64,7 +69,7 @@ export class MemberMapper {
     if (!updated) return null;
     return {
       fullName: updated.fullName ?? null,
-      avatarUrl: updated.avatarUrl ?? undefined,
+      avatarUrl: updated.avatarUrl ? normalizeAvatarUrl(updated.avatarUrl) : undefined,
       dob: updated.dob ?? null,
       gender: updated.gender ?? null,
       bloodGroup: updated.bloodGroup ?? null,

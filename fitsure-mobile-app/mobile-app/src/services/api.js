@@ -4,6 +4,64 @@ import { toNative } from '../native/nativeBridge';
 
 const BASE_URL = ''; // Relative path uses Vite proxy to localhost:4000
 
+let nativeScanCounter = 0;
+function nativeUploadOnce(endpoint, dataUrl, mime, filename, dishHint = '') {
+  return new Promise((resolve, reject) => {
+    nativeScanCounter += 1;
+    const id = nativeScanCounter;
+    const timer = setTimeout(() => {
+      window.removeEventListener('nativeScanResult', onResult);
+      reject(new Error('Meal photo upload timed out. Please try again.'));
+    }, 78_000);
+    const onResult = (ev) => {
+      const d = ev?.detail;
+      if (!d || d.id !== id) return;
+      clearTimeout(timer);
+      window.removeEventListener('nativeScanResult', onResult);
+      if (d.status >= 200 && d.status < 300 && d.data) resolve(d.data);
+      else reject(new Error(d.error || 'Could not analyze the meal photo right now.'));
+    };
+    window.addEventListener('nativeScanResult', onResult);
+    toNative('NATIVE_SCAN_FOOD', {
+      id,
+      endpoint,
+      token: getAuthToken(),
+      base64: dataUrl,
+      mime: mime || 'image/jpeg',
+      filename: filename || 'meal.jpg',
+      dishHint,
+    });
+  });
+}
+
+function nativeUploadScan(endpoint, blob, dishHint = '') {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read the photo for upload.'));
+    reader.onloadend = async () => {
+      const dataUrl = String(reader.result || '');
+      const mime = blob?.type || 'image/jpeg';
+      const filename = blob?.name || 'meal.jpg';
+      try {
+        resolve(await nativeUploadOnce(endpoint, dataUrl, mime, filename, dishHint));
+      } catch (err) {
+        if (/reset|pipe|socket|eof|network|connect/i.test(String(err?.message || ''))) {
+          try {
+            await new Promise((r) => setTimeout(r, 350));
+            resolve(await nativeUploadOnce(endpoint, dataUrl, mime, filename, dishHint));
+            return;
+          } catch (retryErr) {
+            reject(retryErr);
+            return;
+          }
+        }
+        reject(err);
+      }
+    };
+    reader.readAsDataURL(blob);
+  });
+}
+
 function getAuthToken() {
   return localStorage.getItem('wellness_token') || '';
 }
@@ -16,7 +74,7 @@ function refreshSession() {
   const refreshToken = localStorage.getItem('wellness_refresh');
   if (!refreshToken) return Promise.resolve(null);
   if (!refreshing) {
-    refreshing = fetch(`${BASE_URL}/v1/auth/refresh`, {
+    refreshing = fetch(`${BASE_URL}/auth/refresh`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify({ refreshToken }),
@@ -60,11 +118,23 @@ async function request(endpoint, options = {}, retried = false) {
     headers['Content-Type'] = 'application/json';
   }
 
-  const response = await fetch(`${BASE_URL}${endpoint}`, {
-    ...options,
-    headers,
-    ...(body !== undefined ? { body } : {}),
-  });
+  let response;
+  try {
+    response = await fetch(`${BASE_URL}${endpoint}`, {
+      ...options,
+      headers,
+      ...(body !== undefined ? { body } : {}),
+    });
+  } catch (networkErr) {
+    if (!retried) {
+      await new Promise((r) => setTimeout(r, 550));
+      return request(endpoint, options, true);
+    }
+    const err = new Error('Could not reach the FitSure server. Check your connection and try again.');
+    err.isNetworkError = true;
+    err.cause = networkErr;
+    throw err;
+  }
 
   const contentType = response.headers.get('content-type') || '';
   let data = null;
@@ -73,7 +143,7 @@ async function request(endpoint, options = {}, retried = false) {
   } else {
     data = await response.text();
   }
-  if (response.status === 401 && !retried && !endpoint.startsWith('/v1/auth/') && !endpoint.startsWith('/phone/')) {
+  if (response.status === 401 && !retried && !endpoint.startsWith('/auth/') && !endpoint.startsWith('/phone/')) {
     const fresh = await refreshSession();
     if (fresh) {
       const retryHeaders = { ...(options.headers || {}) };
@@ -110,7 +180,7 @@ async function request(endpoint, options = {}, retried = false) {
   // A saved change anywhere (dose taken, reading logged, meal added...) tells every open screen to reload,
   // so Home, Medicines, Health and Meals always show the same numbers.
   const method = String(options.method || 'GET').toUpperCase();
-  if (method !== 'GET' && typeof window !== 'undefined' && endpoint.startsWith('/v1/me')) {
+  if (method !== 'GET' && typeof window !== 'undefined' && endpoint.startsWith('/me')) {
     window.dispatchEvent(new CustomEvent(DATA_CHANGED_EVENT, { detail: { endpoint, method } }));
   }
 
@@ -142,64 +212,64 @@ export const api = {
 
   // ── Authentication Endpoints ──
   signup: (payload) =>
-    request('/v1/auth/signup', {
+    request('/auth/signup', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
 
   recordConsent: (payload) =>
-    request('/v1/me/consents', {
+    request('/me/consents', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
 
   updatePhoneHealthConnection: (payload) =>
-    request('/v1/me/phone-health/connection', {
+    request('/me/phone-health/connection', {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
 
   login: (email, password) =>
-    request('/v1/auth/login', {
+    request('/auth/login', {
       method: 'POST',
       body: JSON.stringify({ email, password }),
     }),
 
   forgotPassword: (email) =>
-    request('/v1/auth/forgot-password', {
+    request('/auth/forgot-password', {
       method: 'POST',
       body: JSON.stringify({ email }),
     }),
 
   verifyResetCode: (email, code) =>
-    request('/v1/auth/verify-reset-code', {
+    request('/auth/verify-reset-code', {
       method: 'POST',
       body: JSON.stringify({ email, code }),
     }),
 
   resetPassword: (resetToken, newPassword) =>
-    request('/v1/auth/reset-password', {
+    request('/auth/reset-password', {
       method: 'POST',
       body: JSON.stringify({ resetToken, newPassword }),
     }),
 
   getOAuthUrl: (provider) =>
-    request(`/v1/auth/oauth/${provider}/url`),
+    request(`/auth/oauth/${provider}/url`),
 
   loginWithGoogle: (idToken) =>
-    request('/v1/auth/oauth/google', {
+    request('/auth/oauth/google', {
       method: 'POST',
       body: JSON.stringify({ idToken, acceptTerms: true }),
     }),
 
   loginWithFacebook: (accessToken) =>
-    request('/v1/auth/oauth/facebook', {
+    request('/auth/oauth/facebook', {
       method: 'POST',
       body: JSON.stringify({ accessToken, acceptTerms: true }),
     }),
 
   uploadHealthSamples: (samples) =>
-    request('/v1/me/phone-health/sync', {
+    request('/me/phone-health/sync', {
       method: 'POST',
       body: JSON.stringify(Array.isArray(samples) ? { samples } : samples),
     }),
@@ -218,38 +288,38 @@ export const api = {
     }),
 
   // ── 2. Member Profile & Health ──
-  getProfile: () => request('/v1/me/profile'),
+  getProfile: () => request('/me/profile'),
 
   updateProfile: (data) =>
-    request('/v1/me/profile', {
+    request('/me/profile', {
       method: 'PATCH',
       body: JSON.stringify(data),
     }),
 
   updateMemberProfile: (data) =>
-    request('/v1/me/profile', {
+    request('/me/profile', {
       method: 'PATCH',
       body: JSON.stringify(data),
     }),
 
-  getDailySummary: () => request('/v1/me/daily-summary'),
+  getDailySummary: () => request('/me/daily-summary'),
 
-  getProfileHistory: () => request('/v1/me/profile/history'),
+  getProfileHistory: () => request('/me/profile/history'),
 
-  getWeightProgress: () => request('/v1/me/profile/weight-progress'),
+  getWeightProgress: () => request('/me/profile/weight-progress'),
 
   recordMemberConsent: (type = 'health_data', granted = true, version = '1.0') =>
-    request('/v1/me/consents', {
+    request('/me/consents', {
       method: 'POST',
       body: JSON.stringify({ type, granted, version }),
     }),
-  getMemberConsent: (type = 'health_data') => request(`/v1/me/consents/${type}`),
+  getMemberConsent: (type = 'health_data') => request(`/me/consents/${type}`),
 
-  getPhoneHealthConnection: () => request('/v1/me/phone-health/connection'),
+  getPhoneHealthConnection: () => request('/me/phone-health/connection'),
 
   updatePhoneHealthConnection: (data = {}) => {
     const isIOS = typeof navigator !== 'undefined' && /iphone|ipad|ipod/i.test(navigator.userAgent || '');
-    return request('/v1/me/phone-health/connection', {
+    return request('/me/phone-health/connection', {
       method: 'PUT',
       body: JSON.stringify({
         provider: isIOS ? 'apple_health' : 'health_connect',
@@ -262,56 +332,56 @@ export const api = {
   },
 
   syncPhoneHealth: (samples) =>
-    request('/v1/me/phone-health/sync', {
+    request('/me/phone-health/sync', {
       method: 'POST',
       body: JSON.stringify(Array.isArray(samples) ? { samples } : samples),
     }),
   logManualHealthSamples: (samples) =>
-    request('/v1/me/health/manual', {
+    request('/me/health/manual', {
       method: 'POST',
       body: JSON.stringify({ samples }),
     }),
 
-  deleteAccount: () => request('/v1/me', { method: 'DELETE' }),
+  deleteAccount: () => request('/me', { method: 'DELETE' }),
 
   // ── OpenWearables Provider Integration ──
-  getWearableProviders: () => request('/v1/wearables/providers'),
-  getWearableConnections: () => request('/v1/wearables/connections'),
+  getWearableProviders: () => request('/wearables/providers'),
+  getWearableConnections: () => request('/wearables/connections'),
   createWearableConnectSession: (brand, redirectUrl) =>
-    request('/v1/wearables/connect-session', {
+    request('/wearables/connect-session', {
       method: 'POST',
       body: JSON.stringify({ brand, redirectUrl }),
     }),
   connectWearableProvider: (provider, options = {}) =>
-    request(`/v1/wearables/connections/${encodeURIComponent(provider)}/connect`, {
+    request(`/wearables/connections/${encodeURIComponent(provider)}/connect`, {
       method: 'POST',
       body: JSON.stringify(options),
     }),
   syncWearableProvider: (provider, options = {}) =>
-    request(`/v1/wearables/connections/${encodeURIComponent(provider)}/sync`, {
+    request(`/wearables/connections/${encodeURIComponent(provider)}/sync`, {
       method: 'POST',
       body: JSON.stringify(options),
     }),
   disconnectWearableProvider: (provider) =>
-    request(`/v1/wearables/connections/${encodeURIComponent(provider)}`, {
+    request(`/wearables/connections/${encodeURIComponent(provider)}`, {
       method: 'DELETE',
     }),
   disconnectAllWearableProviders: () =>
-    request('/v1/wearables/connections', {
+    request('/wearables/connections', {
       method: 'DELETE',
     }),
-  getWearableDevices: () => request('/v1/wearables/devices'),
-  createWearableSdkSession: () => request('/v1/wearables/sdk-session', { method: 'POST' }),
-  syncWearableSdkData: () => request('/v1/wearables/sdk-sync', { method: 'POST' }),
+  getWearableDevices: () => request('/wearables/devices'),
+  createWearableSdkSession: () => request('/wearables/sdk-session', { method: 'POST' }),
+  syncWearableSdkData: () => request('/wearables/sdk-sync', { method: 'POST' }),
   disconnectWearableSdkProvider: (provider) =>
-    request(`/v1/wearables/sdk-connection/${encodeURIComponent(provider)}`, { method: 'DELETE' }),
-  getWearableSyncRuns: () => request('/v1/wearables/sync/runs'),
-  getWearableSyncRecent: (limit = 50) => request(`/v1/wearables/sync/recent?limit=${limit}`),
-  getWearableTimeseries: (params = {}) => request(`/v1/wearables/timeseries?${new URLSearchParams(params).toString()}`),
-  getWearableWorkouts: (params = {}) => request(`/v1/wearables/workouts?${new URLSearchParams(params).toString()}`),
-  getWearableSleep: (params = {}) => request(`/v1/wearables/sleep?${new URLSearchParams(params).toString()}`),
-  getWearableHealthScores: (params = {}) => request(`/v1/wearables/health-scores?${new URLSearchParams(params).toString()}`),
-  getWearableWomensHealth: (params = {}) => request(`/v1/wearables/womens-health?${new URLSearchParams(params).toString()}`),
+    request(`/wearables/sdk-connection/${encodeURIComponent(provider)}`, { method: 'DELETE' }),
+  getWearableSyncRuns: () => request('/wearables/sync/runs'),
+  getWearableSyncRecent: (limit = 50) => request(`/wearables/sync/recent?limit=${limit}`),
+  getWearableTimeseries: (params = {}) => request(`/wearables/timeseries?${new URLSearchParams(params).toString()}`),
+  getWearableWorkouts: (params = {}) => request(`/wearables/workouts?${new URLSearchParams(params).toString()}`),
+  getWearableSleep: (params = {}) => request(`/wearables/sleep?${new URLSearchParams(params).toString()}`),
+  getWearableHealthScores: (params = {}) => request(`/wearables/health-scores?${new URLSearchParams(params).toString()}`),
+  getWearableWomensHealth: (params = {}) => request(`/wearables/womens-health?${new URLSearchParams(params).toString()}`),
   importAppleXml: async (file, onProgress) => {
     const token = getAuthToken();
     const filename = file?.name || 'export.xml';
@@ -324,7 +394,7 @@ export const api = {
     if (typeof XMLHttpRequest !== 'undefined' && typeof onProgress === 'function') {
       return new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
-        xhr.open('POST', `${BASE_URL}/v1/wearables/import/apple/xml?filename=${encodeURIComponent(filename)}`);
+        xhr.open('POST', `${BASE_URL}/wearables/import/apple/xml?filename=${encodeURIComponent(filename)}`);
         Object.entries(headers).forEach(([k, v]) => xhr.setRequestHeader(k, v));
 
         xhr.upload.onprogress = (evt) => {
@@ -356,7 +426,7 @@ export const api = {
       });
     }
 
-    const response = await fetch(`${BASE_URL}/v1/wearables/import/apple/xml?filename=${encodeURIComponent(filename)}`, {
+    const response = await fetch(`${BASE_URL}/wearables/import/apple/xml?filename=${encodeURIComponent(filename)}`, {
       method: 'POST',
       headers,
       body: file,
@@ -392,7 +462,7 @@ export const api = {
       const [ai, doc, health] = await Promise.all([
         request('/medibot/consents/ai_processing').catch(() => ({ consent: { granted: true } })),
         request('/medibot/consents/document_upload').catch(() => ({ consent: { granted: true } })),
-        request('/v1/me/consents/health_data').catch(() => ({ consent: { granted: false } })),
+        request('/me/consents/health_data').catch(() => ({ consent: { granted: false } })),
       ]);
       return {
         consents: {
@@ -418,11 +488,12 @@ export const api = {
 
   // ── 4. Clinical Documents & OCR Vault ──
   // docType is optional: left out, the server decides from what it reads in the file
-  uploadDocument: (file, docType = null) => {
+  uploadDocument: (file, docType = null, { background = false } = {}) => {
     const formData = new FormData();
     formData.append('file', file);
     if (docType) formData.append('docType', docType);
-    return request('/medibot/documents', {
+    if (background) formData.append('background', 'true');
+    return request(background ? '/medibot/documents?background=1' : '/medibot/documents', {
       method: 'POST',
       body: formData,
     });
@@ -716,193 +787,249 @@ export const api = {
   // ── AI Health Notification System (4 Streams: Emergency, Circadian, MediBot Regimen, Sleep Guard) ──
   getNotifications: (params = {}) => {
     const q = new URLSearchParams(params).toString();
-    return request(`/v1/notifications${q ? `?${q}` : ''}`);
+    return request(`/notifications${q ? `?${q}` : ''}`);
   },
-  getNotificationStats: (days = 7) => request(`/v1/notifications/stats?days=${days}`),
-  getStreamsSummary: () => request('/v1/notifications/streams/summary'),
+  getNotificationStats: (days = 7) => request(`/notifications/stats?days=${days}`),
+  getStreamsSummary: () => request('/notifications/streams/summary'),
   recordNotificationEngagement: (id, eventType) =>
-    request(`/v1/notifications/${id}/engage`, {
+    request(`/notifications/${id}/engage`, {
       method: 'POST',
       body: { eventType },
     }),
   executeNotificationAction: (id, actionLabel, payload = {}) =>
-    request(`/v1/notifications/${id}/action`, {
+    request(`/notifications/${id}/action`, {
       method: 'POST',
       body: { actionLabel, payload },
     }),
+  markAllNotificationsRead: () =>
+    request('/notifications/mark-all-read', { method: 'POST', body: {} }),
   simulateNotificationStream: (streamKey, options = {}) =>
-    request('/v1/notifications/simulate-stream', {
+    request('/notifications/simulate-stream', {
       method: 'POST',
       body: { streamKey, options },
     }),
   createChronoRegimen: (payload = {}) =>
-    request('/v1/notifications/chrono-regimen', {
+    request('/notifications/chrono-regimen', {
       method: 'POST',
       body: payload,
     }),
-  getNotificationPreferences: () => request('/v1/notifications/preferences'),
+  getNotificationPreferences: () => request('/notifications/preferences'),
   updateNotificationPreference: (category, pref) =>
-    request(`/v1/notifications/preferences/${category}`, {
+    request(`/notifications/preferences/${category}`, {
       method: 'PUT',
       body: pref,
     }),
   registerDeviceToken: (data) =>
-    request('/v1/notifications/tokens', {
+    request('/notifications/tokens', {
       method: 'POST',
       body: data,
     }),
 
   // ── Today Dashboard & Essentials Endpoints ──
-  getTodayDashboard: () => request('/v1/me/today'),
+  getTodayDashboard: () => request('/me/today'),
   markTodayTask: (taskId, status = 'done') =>
-    request(`/v1/me/today/tasks/${taskId}`, {
+    request(`/me/today/tasks/${taskId}`, {
       method: 'PATCH',
       body: JSON.stringify({ status }),
     }),
 
   // ── Care Plan & Medication Refill APIs ──
-  getCarePlan: () => request('/v1/me/care/plan'),
+  getCarePlan: () => request('/me/care/plan'),
   takeCareDose: (id, body = {}) =>
-    request(`/v1/me/care/doses/${id}/take`, {
+    request(`/me/care/doses/${id}/take`, {
       method: 'POST',
       body: JSON.stringify(body),
     }),
   snoozeCareDose: (id, minutes = 15) =>
-    request(`/v1/me/care/doses/${id}/snooze`, {
+    request(`/me/care/doses/${id}/snooze`, {
       method: 'POST',
       body: JSON.stringify({ minutes }),
     }),
   skipCareDose: (id) =>
-    request(`/v1/me/care/doses/${id}/skip`, {
+    request(`/me/care/doses/${id}/skip`, {
       method: 'POST',
     }),
   requestRefills: (medicationIds) =>
-    request('/v1/me/care/refills', {
+    request('/me/care/refills', {
       method: 'POST',
       body: JSON.stringify({ medicationIds }),
     }),
   requestMedicationRefill: (id) =>
-    request(`/v1/me/care/medications/${id}/refill`, {
+    request(`/me/care/medications/${id}/refill`, {
       method: 'POST',
     }),
-  listCareMedications: () => request('/v1/me/care/medications'),
+  listCareMedications: () => request('/me/care/medications'),
   createCareMedication: (payload) =>
-    request('/v1/me/care/medications', {
+    request('/me/care/medications', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
   updateCareMedication: (id, patch) =>
-    request(`/v1/me/care/medications/${id}`, {
+    request(`/me/care/medications/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
     }),
-  getCareHistory: (days = 14) => request(`/v1/me/care/history?days=${days}`),
+  getCareHistory: (days = 14) => request(`/me/care/history?days=${days}`),
   scanMedicineLabel: (imageFileOrBlob) => {
     const formData = new FormData();
     formData.append('image', imageFileOrBlob);
-    return request('/v1/me/medicine-scan', { method: 'POST', body: formData });
+    return request('/me/medicine-scan', { method: 'POST', body: formData });
   },
 
   // ── Health readings (blood pressure, glucose, weight, heart rate, SpO2, walking) ──
-  getVitals: () => request('/v1/me/vitals'),
+  getVitals: () => request('/me/vitals'),
   getVitalsSeries: (metric, range = 'W', date = null) =>
-    request(`/v1/me/vitals/series?metric=${encodeURIComponent(metric)}&range=${range}${date ? `&date=${date}` : ''}`),
+    request(`/me/vitals/series?metric=${encodeURIComponent(metric)}&range=${range}${date ? `&date=${date}` : ''}`),
   getVitalsHistory: (metric, days = 30) =>
-    request(`/v1/me/vitals/history?metric=${encodeURIComponent(metric)}&days=${days}`),
+    request(`/me/vitals/history?metric=${encodeURIComponent(metric)}&days=${days}`),
   acceptVitalsInsight: (key) =>
-    request('/v1/me/vitals/insight/accept', {
+    request('/me/vitals/insight/accept', {
       method: 'POST',
       body: JSON.stringify({ key }),
     }),
-  getDevices: () => request('/v1/me/devices'),
-  getIdentityHub: () => request('/v1/me/identity'),
-  setGoal: (goal) => request('/v1/me/goal', { method: 'PUT', body: JSON.stringify({ goal }) }),
-  uploadAvatar: (file) => { const fd = new FormData(); fd.append('image', file); return request('/v1/me/avatar', { method: 'POST', body: fd }); },
-  getGuardians: () => request('/v1/me/guardians'),
-  addGuardian: (g) => request('/v1/me/guardians', { method: 'POST', body: JSON.stringify(g) }),
-  removeGuardian: (id) => request(`/v1/me/guardians/${id}`, { method: 'DELETE' }),
-  setGuardianTriggers: (t) => request('/v1/me/guardians/triggers', { method: 'PUT', body: JSON.stringify(t) }),
-  dispatchGuardianRefill: (data = {}) => request('/v1/me/guardians/refill-dispatch', { method: 'POST', body: JSON.stringify(data) }),
-  listGuardianRefills: () => request('/v1/me/guardians/refill-requests'),
-  getGuardianRefillByToken: (token) => request(`/v1/shared/guardian/refill/${token}`),
-  confirmGuardianRefillOrder: (token, data = {}) => request(`/v1/shared/guardian/refill/${token}/confirm`, { method: 'POST', body: JSON.stringify(data) }),
-  getEmergency: () => request('/v1/me/emergency'),
-  saveWatch: (watch) => request('/v1/me/devices/watch', { method: 'PUT', body: JSON.stringify(watch) }),
-  forgetWatch: () => request('/v1/me/devices/watch', { method: 'DELETE' }),
-  sendEmergencyAlert: (body) => request('/v1/me/emergency/alerts', { method: 'POST', body: JSON.stringify(body) }),
-  getRecordsOverview: () => request('/v1/me/records'),
-  getRecordsCalendar: (from, to) => request(`/v1/me/records/calendar?from=${from}&to=${to}`),
-  getRecordsDay: (date) => request(`/v1/me/records/day?date=${date}`),
+  getDevices: () => request('/me/devices'),
+  getIdentityHub: () => request('/me/identity'),
+  setGoal: (goal) => request('/me/goal', { method: 'PUT', body: JSON.stringify({ goal }) }),
+  uploadAvatar: async (file) => {
+    let prepared = file;
+    try {
+      if (typeof document !== 'undefined' && file && file.size > 900 * 1024) {
+        const url = URL.createObjectURL(file);
+        try {
+          const img = await new Promise((res, rej) => {
+            const el = new Image();
+            el.onload = () => res(el);
+            el.onerror = rej;
+            el.src = url;
+          });
+          const maxDim = 960;
+          const scale = Math.min(1, maxDim / Math.max(img.width || maxDim, img.height || maxDim));
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round((img.width || maxDim) * scale));
+          canvas.height = Math.max(1, Math.round((img.height || maxDim) * scale));
+          const ctx = canvas.getContext('2d');
+          ctx?.drawImage(img, 0, 0, canvas.width, canvas.height);
+          const jpegBlob = await new Promise((res) => canvas.toBlob(res, 'image/jpeg', 0.86));
+          if (jpegBlob && jpegBlob.size > 0 && jpegBlob.size < file.size) {
+            prepared = new File([jpegBlob], 'avatar.jpg', { type: 'image/jpeg' });
+          }
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+      }
+    } catch {}
+    const fd = new FormData();
+    fd.append('image', prepared, prepared?.name || 'avatar.jpg');
+    try {
+      return await request('/me/avatar', { method: 'POST', body: fd });
+    } catch (err) {
+      if (err?.isNetworkError && typeof window !== 'undefined' && window.ReactNativeWebView) {
+        return nativeUploadScan('/me/avatar', prepared, '');
+      }
+      throw err;
+    }
+  },
+  getGuardians: () => request('/me/guardians'),
+  addGuardian: (g) => request('/me/guardians', { method: 'POST', body: JSON.stringify(g) }),
+  removeGuardian: (id) => request(`/me/guardians/${id}`, { method: 'DELETE' }),
+  setGuardianTriggers: (t) => request('/me/guardians/triggers', { method: 'PUT', body: JSON.stringify(t) }),
+  dispatchGuardianRefill: (data = {}) => request('/me/guardians/refill-dispatch', { method: 'POST', body: JSON.stringify(data) }),
+  listGuardianRefills: () => request('/me/guardians/refill-requests'),
+  getGuardedPatients: () => request('/me/guardians/watching'),
+  startGuardianOrderForPatient: (patientId, data = {}) => request(`/me/guardians/watching/${patientId}/refill`, { method: 'POST', body: JSON.stringify(data) }),
+  getGuardianRefillByToken: (token) => request(`/shared/guardian/refill/${token}`),
+  confirmGuardianRefillOrder: (token, data = {}) => request(`/shared/guardian/refill/${token}/confirm`, { method: 'POST', body: JSON.stringify(data) }),
+  getEmergency: () => request('/me/emergency'),
+  saveWatch: (watch) => request('/me/devices/watch', { method: 'PUT', body: JSON.stringify(watch) }),
+  forgetWatch: () => request('/me/devices/watch', { method: 'DELETE' }),
+  sendEmergencyAlert: (body) => request('/me/emergency/alerts', { method: 'POST', body: JSON.stringify(body) }),
+  getRecordsOverview: () => request('/me/records'),
+  getRecordsCalendar: (from, to) => request(`/me/records/calendar?from=${from}&to=${to}`),
+  getRecordsDay: (date) => request(`/me/records/day?date=${date}`),
   // The summary PDF as a file the app can save (with the member's own login)
   downloadRecordsPdf: async (from, to) => {
-    const res = await fetch(`${BASE_URL}/v1/me/records/range-summary.pdf?from=${from}&to=${to}`, { headers: { Authorization: `Bearer ${getAuthToken()}` } });
+    const res = await fetch(`${BASE_URL}/me/records/range-summary.pdf?from=${from}&to=${to}`, { headers: { Authorization: `Bearer ${getAuthToken()}` } });
     if (!res.ok) throw new Error('Could not make the PDF. Please try again.');
     return res.blob();
   },
-  getRecordsRangeSummary: (from, to) => request(`/v1/me/records/range-summary?from=${from}&to=${to}`),
-  getRecordsReading: (id) => request(`/v1/me/records/documents/${id}/reading`),
-  rereadRecord: (id) => request(`/v1/me/records/documents/${id}/reread`, { method: 'POST' }),
+  getRecordsRangeSummary: (from, to) => request(`/me/records/range-summary?from=${from}&to=${to}`),
+  getRecordsReading: (id) => request(`/me/records/documents/${id}/reading`),
+  rereadRecord: (id) => request(`/me/records/documents/${id}/reread`, { method: 'POST' }),
   confirmRecordMedicines: (id, items) =>
-    request(`/v1/me/records/documents/${id}/medicines/confirm`, { method: 'POST', body: JSON.stringify({ items }) }),
-  stopCareMedication: (id) => request(`/v1/me/care/medications/${id}`, { method: 'DELETE' }),
+    request(`/me/records/documents/${id}/medicines/confirm`, { method: 'POST', body: JSON.stringify({ items }) }),
+  stopCareMedication: (id) => request(`/me/care/medications/${id}`, { method: 'DELETE' }),
   sendRecordsSummary: ({ from, to, name, email }) =>
-    request('/v1/me/records/range-summary/send', { method: 'POST', body: JSON.stringify({ from, to, name, email }) }),
+    request('/me/records/range-summary/send', { method: 'POST', body: JSON.stringify({ from, to, name, email }) }),
   createRecordsSummaryLink: (from, to) =>
-    request('/v1/me/records/range-summary/link', { method: 'POST', body: JSON.stringify({ from, to }) }),
+    request('/me/records/range-summary/link', { method: 'POST', body: JSON.stringify({ from, to }) }),
   logVitalReading: (reading) =>
-    request('/v1/me/vitals/readings', {
+    request('/me/vitals/readings', {
       method: 'POST',
       body: JSON.stringify(reading),
     }),
 
   // ── Metabolic Pacing, Caloric Budgeting & Nutrition (PostgreSQL Backend) ──
   getNutritionDay: (date) =>
-    request(`/v1/me/nutrition/day${date ? `?date=${encodeURIComponent(date)}` : ''}`),
+    request(`/me/nutrition/day${date ? `?date=${encodeURIComponent(date)}` : ''}`),
   getNutritionHistory: (days = 30) =>
-    request(`/v1/me/nutrition/history?days=${days}`),
+    request(`/me/nutrition/history?days=${days}`),
   getNutritionStats: (days = 7) =>
-    request(`/v1/me/nutrition/stats?days=${days}`),
+    request(`/me/nutrition/stats?days=${days}`),
   logNutritionMeal: (payload) =>
-    request('/v1/me/nutrition/meals', {
+    request('/me/nutrition/meals', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
   updateNutritionMeal: (id, patch) =>
-    request(`/v1/me/nutrition/meals/${id}`, {
+    request(`/me/nutrition/meals/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
     }),
   deleteNutritionMeal: (id) =>
-    request(`/v1/me/nutrition/meals/${id}`, {
+    request(`/me/nutrition/meals/${id}`, {
       method: 'DELETE',
     }),
   // The server wants glasses OR millilitres, never both.
   logNutritionWater: (glasses = 1, ml = null) =>
-    request('/v1/me/nutrition/water', {
+    request('/me/nutrition/water', {
       method: 'POST',
       body: JSON.stringify(ml != null ? { ml } : { glasses }),
     }),
-  scanFoodPhoto: (imageFileOrBlob, dishHint = '') => {
+  scanFoodPhoto: async (imageFileOrBlob, dishHint = '') => {
     const formData = new FormData();
-    formData.append('image', imageFileOrBlob);
+    formData.append('image', imageFileOrBlob, imageFileOrBlob?.name || 'meal.jpg');
     if (dishHint) formData.append('dishHint', dishHint);
-    return request('/v1/me/nutrition/scan/photo', {
-      method: 'POST',
-      body: formData,
-    });
+    try {
+      return await request('/me/nutrition/scan/photo', {
+        method: 'POST',
+        body: formData,
+      });
+    } catch (err) {
+      if (err?.isNetworkError && typeof window !== 'undefined' && window.ReactNativeWebView) {
+        return nativeUploadScan('/me/nutrition/scan/photo', imageFileOrBlob, dishHint);
+      }
+      throw err;
+    }
   },
-  scanFoodLabel: (imageFileOrBlob) => {
+  scanFoodLabel: async (imageFileOrBlob) => {
     const formData = new FormData();
-    formData.append('image', imageFileOrBlob);
-    return request('/v1/me/nutrition/scan/label', {
-      method: 'POST',
-      body: formData,
-    });
+    formData.append('image', imageFileOrBlob, imageFileOrBlob?.name || 'label.jpg');
+    try {
+      return await request('/me/nutrition/scan/label', {
+        method: 'POST',
+        body: formData,
+      });
+    } catch (err) {
+      if (err?.isNetworkError && typeof window !== 'undefined' && window.ReactNativeWebView) {
+        return nativeUploadScan('/me/nutrition/scan/label', imageFileOrBlob, '');
+      }
+      throw err;
+    }
   },
   searchFoodDatabase: (q) =>
-    request(`/v1/me/nutrition/search?q=${encodeURIComponent(q)}`),
+    request(`/me/nutrition/search?q=${encodeURIComponent(q)}`),
   calculateFoodNutrition: (foods) =>
-    request('/v1/me/nutrition/calculate', {
+    request('/me/nutrition/calculate', {
       method: 'POST',
       body: JSON.stringify({ foods }),
     }),

@@ -85,7 +85,7 @@ describe('Edge cases and hostile input', () => {
       ['x'.repeat(5_000_000), 'application/json', 413],
     ];
     for (const [body, type, expected] of cases) {
-      const res = await raw('POST', '/v1/me/vitals/readings', { body, headers: { 'Content-Type': type } });
+      const res = await raw('POST', '/me/vitals/readings', { body, headers: { 'Content-Type': type } });
       const text = await verdict(res, `content-type ${type}`);
       if (expected) assert.equal(res.status, expected, text.slice(0, 120));
       assert.ok(res.status >= 400, 'must not succeed');
@@ -95,10 +95,10 @@ describe('Edge cases and hostile input', () => {
   it('absurdly deep JSON nesting is refused cleanly, and the server keeps serving', async () => {
     const depth = 200_000;
     const body = '['.repeat(depth) + ']'.repeat(depth);
-    const res = await raw('POST', '/v1/me/vitals/readings', { body, headers: { 'Content-Type': 'application/json' } });
+    const res = await raw('POST', '/me/vitals/readings', { body, headers: { 'Content-Type': 'application/json' } });
     const text = await verdict(res, 'deep nesting');
     assert.ok(res.status >= 400 && res.status < 500, `${res.status} ${text.slice(0, 100)}`);
-    assert.equal((await raw('GET', '/v1/me/today')).status, 200);
+    assert.equal((await raw('GET', '/me/today')).status, 200);
   });
 
   it('authentication edge cases', async () => {
@@ -108,11 +108,11 @@ describe('Edge cases and hostile input', () => {
       `${Buffer.from('{"alg":"none"}').toString('base64url')}.${jwtParts[1]}.`, 'Bearer', anna.token.slice(0, -2),
     ];
     for (const token of forged) {
-      const res = await raw('GET', '/v1/me/today', { token, headers: token === '' ? { Authorization: 'Bearer ' } : {} });
+      const res = await raw('GET', '/me/today', { token, headers: token === '' ? { Authorization: 'Bearer ' } : {} });
       assert.equal(res.status, 401, `token ${String(token).slice(0, 20)}`);
     }
     for (const header of ['Basic abc', `bearer ${anna.token}x`, `${anna.token}`, `Bearer  ${anna.token}`]) {
-      const res = await fetch(`${env.base}/v1/me/today`, { headers: { Authorization: header } });
+      const res = await fetch(`${env.base}/me/today`, { headers: { Authorization: header } });
       assert.ok([200, 401].includes(res.status), header.slice(0, 20));
       if (header.startsWith('Basic') || header === anna.token) assert.equal(res.status, 401);
     }
@@ -120,12 +120,12 @@ describe('Edge cases and hostile input', () => {
 
   it('a token for a deleted or suspended member stops working', async () => {
     const ghost = await env.createUser();
-    assert.equal((await env.api('GET', '/v1/me/today', ghost.token)).status, 200);
+    assert.equal((await env.api('GET', '/me/today', ghost.token)).status, 200);
     await env.pool.query("UPDATE members SET status = 'suspended' WHERE id = $1", [ghost.id]);
-    assert.ok([401, 403].includes((await env.api('GET', '/v1/me/today', ghost.token)).status), 'suspended members are refused');
+    assert.ok([401, 403].includes((await env.api('GET', '/me/today', ghost.token)).status), 'suspended members are refused');
     await env.pool.query("UPDATE members SET status = 'active' WHERE id = $1", [ghost.id]);
     await env.pool.query('DELETE FROM members WHERE id = $1', [ghost.id]);
-    assert.equal((await env.api('GET', '/v1/me/today', ghost.token)).status, 401);
+    assert.equal((await env.api('GET', '/me/today', ghost.token)).status, 401);
   });
 
   it('login and signup edge cases', async () => {
@@ -163,24 +163,24 @@ describe('Edge cases and hostile input', () => {
 
   it('input is stored and returned safely (unicode, markup, quotes)', async () => {
     const name = `Dr. O'Brien <script>alert(1)</script> é中😀`;
-    const res = await anna.post('/v1/me/care/contacts', { name, role: 'doctor' });
+    const res = await anna.post('/me/care/contacts', { name, role: 'doctor' });
     assert.equal(res.status, 201);
     assert.equal(res.body.contact.name, name, 'stored verbatim, escaped by the client');
-    const list = await anna.get('/v1/me/care/contacts');
+    const list = await anna.get('/me/care/contacts');
     assert.ok(JSON.stringify(list.body).includes('O\'Brien'));
     assert.match(list.headers.get('content-type'), /application\/json/);
     assert.equal(list.headers.get('x-content-type-options'), 'nosniff');
   });
 
   it('whitespace-only and boundary-length text is handled', async () => {
-    assert.equal((await anna.post('/v1/me/care/contacts', { name: '   ', role: 'other' })).status, 422);
-    assert.equal((await anna.post('/v1/me/care/contacts', { name: 'x'.repeat(200), role: 'other' })).status, 201);
-    assert.equal((await anna.post('/v1/me/care/contacts', { name: 'x'.repeat(201), role: 'other' })).status, 422);
-    assert.equal((await anna.post('/v1/me/records/ask', { question: ' a ' })).status, 422);
+    assert.equal((await anna.post('/me/care/contacts', { name: '   ', role: 'other' })).status, 422);
+    assert.equal((await anna.post('/me/care/contacts', { name: 'x'.repeat(200), role: 'other' })).status, 201);
+    assert.equal((await anna.post('/me/care/contacts', { name: 'x'.repeat(201), role: 'other' })).status, 422);
+    assert.equal((await anna.post('/me/records/ask', { question: ' a ' })).status, 422);
   });
 
   it('vital readings: numeric boundaries, units and dedupe', async () => {
-    const log = (b) => anna.post('/v1/me/vitals/readings', b);
+    const log = (b) => anna.post('/me/vitals/readings', b);
     assert.equal((await log({ metric: 'blood_glucose', value: 19.9 })).status, 422);
     assert.equal((await log({ metric: 'blood_glucose', value: 20 })).status, 201);
     assert.equal((await log({ metric: 'blood_glucose', value: 601 })).status, 422);
@@ -197,73 +197,73 @@ describe('Edge cases and hostile input', () => {
   });
 
   it('dates and times: impossible values are rejected, not stored', async () => {
-    const appt = (b) => anna.post('/v1/me/care/appointments', b);
+    const appt = (b) => anna.post('/me/care/appointments', b);
     assert.equal((await appt({ title: 'x', dueBy: '2026-02-30' })).status, 422);
     assert.equal((await appt({ title: 'x', dueBy: '2026-13-01' })).status, 422);
     assert.equal((await appt({ title: 'x', startsAt: 'tomorrow' })).status, 422);
     assert.equal((await appt({ title: 'x', startsAt: new Date(env.now.getTime() + 3600_000).toISOString(), dueBy: '2026-12-31' })).status, 422);
     assert.equal((await appt({ title: 'x' })).status, 422);
-    assert.equal((await anna.post('/v1/me/care/medications', { name: 'M', schedule: [{ time: '24:00' }] })).status, 422);
-    assert.equal((await anna.post('/v1/me/care/medications', { name: 'M', schedule: [{ time: '08:00' }, { time: '08:00' }] })).status, 422);
-    assert.equal((await anna.post('/v1/me/care/medications', { name: 'M', schedule: [] })).status, 422);
-    assert.equal((await anna.post('/v1/me/care/medications', { name: 'M', schedule: [{ time: '08:00' }], supply: { remaining: -1 } })).status, 422);
+    assert.equal((await anna.post('/me/care/medications', { name: 'M', schedule: [{ time: '24:00' }] })).status, 422);
+    assert.equal((await anna.post('/me/care/medications', { name: 'M', schedule: [{ time: '08:00' }, { time: '08:00' }] })).status, 422);
+    assert.equal((await anna.post('/me/care/medications', { name: 'M', schedule: [] })).status, 422);
+    assert.equal((await anna.post('/me/care/medications', { name: 'M', schedule: [{ time: '08:00' }], supply: { remaining: -1 } })).status, 422);
   });
 
   it('cannot touch another member\'s data by guessing ids (every id-taking endpoint)', async () => {
     const ben = await env.createUser();
-    const doseId = (await anna.get('/v1/me/care/plan')).body.medication?.items?.[0]?.id ?? anna.metformin.id;
+    const doseId = (await anna.get('/me/care/plan')).body.medication?.items?.[0]?.id ?? anna.metformin.id;
     const targets = [
-      ['POST', `/v1/me/care/doses/${doseId}/take`, {}], ['POST', `/v1/me/care/doses/${doseId}/skip`, {}], ['POST', `/v1/me/care/doses/${doseId}/snooze`, {}],
-      ['PATCH', `/v1/me/care/medications/${anna.metformin.id}`, { purpose: 'hacked' }], ['POST', `/v1/me/care/medications/${anna.metformin.id}/refill`, {}],
-      ['PATCH', `/v1/me/care/appointments/${anna.appt.id}`, { title: 'hacked' }], ['DELETE', `/v1/me/care/appointments/${anna.appt.id}`],
-      ['DELETE', `/v1/me/care/contacts/${anna.weber.id}`], ['GET', `/v1/me/records/reports/${anna.reportDoc.id}`],
-      ['GET', `/v1/me/records/documents/${anna.reportDoc.id}/file`], ['PATCH', `/v1/me/today/tasks/${doseId}`, { status: 'skipped' }],
-      ['POST', '/v1/me/care/refills', { medicationIds: [anna.metformin.id] }],
+      ['POST', `/me/care/doses/${doseId}/take`, {}], ['POST', `/me/care/doses/${doseId}/skip`, {}], ['POST', `/me/care/doses/${doseId}/snooze`, {}],
+      ['PATCH', `/me/care/medications/${anna.metformin.id}`, { purpose: 'hacked' }], ['POST', `/me/care/medications/${anna.metformin.id}/refill`, {}],
+      ['PATCH', `/me/care/appointments/${anna.appt.id}`, { title: 'hacked' }], ['DELETE', `/me/care/appointments/${anna.appt.id}`],
+      ['DELETE', `/me/care/contacts/${anna.weber.id}`], ['GET', `/me/records/reports/${anna.reportDoc.id}`],
+      ['GET', `/me/records/documents/${anna.reportDoc.id}/file`], ['PATCH', `/me/today/tasks/${doseId}`, { status: 'skipped' }],
+      ['POST', '/me/care/refills', { medicationIds: [anna.metformin.id] }],
     ];
     for (const [method, path, body] of targets) {
       const res = await env.api(method, path, ben.token, body);
       assert.equal(res.status, 404, `${method} ${path} -> ${res.status}`);
     }
-    const still = await anna.get('/v1/me/care/medications');
+    const still = await anna.get('/me/care/medications');
     assert.ok(!JSON.stringify(still.body).includes('hacked'));
-    assert.ok((await anna.get('/v1/me/care/appointments')).body.items.some((a) => a.id === anna.appt.id));
+    assert.ok((await anna.get('/me/care/appointments')).body.items.some((a) => a.id === anna.appt.id));
   });
 
   it('idempotency: repeating actions does not double-apply', async () => {
-    const plan = (await anna.get('/v1/me/care/plan')).body;
+    const plan = (await anna.get('/me/care/plan')).body;
     const dose = plan.medication.items.find((d) => d.status === 'pending' || d.status === 'due');
     if (!dose) return;
     const before = (await env.pool.query('SELECT (details->\'supply\'->>\'remaining\')::numeric r FROM clinical_records WHERE id = $1', [dose.medicationId ?? anna.metformin.id])).rows[0]?.r;
-    const results = await Promise.all(Array.from({ length: 6 }, () => anna.post(`/v1/me/care/doses/${dose.id}/take`, {})));
+    const results = await Promise.all(Array.from({ length: 6 }, () => anna.post(`/me/care/doses/${dose.id}/take`, {})));
     assert.ok(results.every((r) => r.status < 500), results.map((r) => r.status).join());
     const after = (await env.pool.query('SELECT (details->\'supply\'->>\'remaining\')::numeric r FROM clinical_records WHERE id = $1', [dose.medicationId ?? anna.metformin.id])).rows[0]?.r;
     if (before != null) assert.ok(Number(before) - Number(after) <= 1, `supply dropped ${before} -> ${after}`);
-    const again = await anna.post(`/v1/me/care/doses/${dose.id}/skip`, {});
+    const again = await anna.post(`/me/care/doses/${dose.id}/skip`, {});
     assert.ok(again.status < 500);
   });
 
   it('concurrent writes: no duplicate rows, no 5xx', async () => {
     const same = { metric: 'heart_rate', value: 71, recordedAt: new Date(env.now.getTime() - 60_000).toISOString() };
-    const r = await Promise.all(Array.from({ length: 10 }, () => anna.post('/v1/me/vitals/readings', same)));
+    const r = await Promise.all(Array.from({ length: 10 }, () => anna.post('/me/vitals/readings', same)));
     assert.ok(r.every((x) => x.status < 500), r.map((x) => x.status).join());
     const n = (await env.pool.query("SELECT count(*)::int n FROM timeseries WHERE member_id=$1 AND metric_type='heart_rate' AND provider='manual' AND recorded_at=$2", [anna.id, same.recordedAt])).rows[0].n;
     assert.equal(n, 1);
-    const plans = await Promise.all(Array.from({ length: 8 }, () => anna.get('/v1/me/care/plan')));
+    const plans = await Promise.all(Array.from({ length: 8 }, () => anna.get('/me/care/plan')));
     assert.ok(plans.every((x) => x.status === 200));
     const dupes = (await env.pool.query("SELECT count(*)::int n FROM (SELECT source_key FROM care_tasks WHERE member_id=$1 AND source_key IS NOT NULL GROUP BY source_key HAVING count(*) > 1) d", [anna.id])).rows[0].n;
     assert.equal(dupes, 0);
   });
 
   it('HTTP-level edge cases: unknown routes, methods, HEAD/OPTIONS, trailing slashes, huge headers', async () => {
-    for (const [method, path] of [['GET', '/nope'], ['POST', '/v1/me/unknown'], ['PUT', '/v1/me/today'], ['DELETE', '/auth/login'], ['GET', '/v1/me/%'], ['GET', '//v1//me//today']]) {
+    for (const [method, path] of [['GET', '/nope'], ['POST', '/me/unknown'], ['PUT', '/me/today'], ['DELETE', '/auth/login'], ['GET', '/me/%'], ['GET', '///me//today']]) {
       const res = await raw(method, path);
       assert.ok([200, 401, 404, 405].includes(res.status) || res.status === 400, `${method} ${path} -> ${res.status}`);
       await verdict(res, `${method} ${path}`);
     }
-    assert.equal((await raw('GET', '/v1/me/today/')).status, 200, 'trailing slash');
-    const big = await raw('GET', '/v1/me/today', { headers: { 'X-Junk': 'a'.repeat(4000) } });
+    assert.equal((await raw('GET', '/me/today/')).status, 200, 'trailing slash');
+    const big = await raw('GET', '/me/today', { headers: { 'X-Junk': 'a'.repeat(4000) } });
     assert.ok(big.status < 500);
-    const opt = await raw('OPTIONS', '/v1/me/today', { token: null });
+    const opt = await raw('OPTIONS', '/me/today', { token: null });
     assert.ok(opt.status < 500);
     const notFound = await (await raw('GET', '/definitely/not/here', { token: null })).text();
     assert.ok(!LEAK.test(notFound));
@@ -271,11 +271,11 @@ describe('Edge cases and hostile input', () => {
 
   it('error responses have one consistent shape', async () => {
     const samples = [
-      await raw('GET', '/v1/me/today', { token: null }),
-      await raw('POST', '/v1/me/vitals/readings', { body: '{}', headers: { 'Content-Type': 'application/json' } }),
-      await raw('GET', '/v1/me/records/reports/xyz'),
-      await raw('GET', `/v1/me/records/reports/${UUID}`),
-      await raw('POST', '/v1/me/care/contacts', { body: '{bad', headers: { 'Content-Type': 'application/json' } }),
+      await raw('GET', '/me/today', { token: null }),
+      await raw('POST', '/me/vitals/readings', { body: '{}', headers: { 'Content-Type': 'application/json' } }),
+      await raw('GET', '/me/records/reports/xyz'),
+      await raw('GET', `/me/records/reports/${UUID}`),
+      await raw('POST', '/me/care/contacts', { body: '{bad', headers: { 'Content-Type': 'application/json' } }),
     ];
     for (const res of samples) {
       const body = JSON.parse(await res.text());
@@ -296,7 +296,7 @@ describe('Edge cases and hostile input', () => {
     const real = env.pool.query.bind(env.pool);
     env.pool.query = () => Promise.reject(Object.assign(new Error('connect ECONNREFUSED 10.1.2.3:5432 password=hunter2'), { code: 'ECONNREFUSED' }));
     try {
-      const res = await env.api('GET', '/v1/me/records', victim.token);
+      const res = await env.api('GET', '/me/records', victim.token);
       const text = JSON.stringify(res.body);
       assert.ok(res.status >= 500, String(res.status));
       assert.ok(!/ECONNREFUSED|10\.1\.2\.3|hunter2/.test(text), text);
@@ -304,6 +304,6 @@ describe('Edge cases and hostile input', () => {
     } finally {
       env.pool.query = real;
     }
-    assert.equal((await env.api('GET', '/v1/me/today', victim.token)).status, 200);
+    assert.equal((await env.api('GET', '/me/today', victim.token)).status, 200);
   });
 });

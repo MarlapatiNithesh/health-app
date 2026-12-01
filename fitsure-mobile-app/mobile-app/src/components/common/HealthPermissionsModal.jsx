@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Footprints, Heart, Moon, Flame, TrendingUp, Weight, ShieldCheck, Check, Smartphone, X, RefreshCw, Lock } from 'lucide-react';
-import { api } from '../../services/api';
+import { api, DATA_CHANGED_EVENT } from '../../services/api';
 import { toNative } from '../../native/nativeBridge';
 import { getHealthConsentStorageKeys } from '../../utils/healthConsent';
 
@@ -30,7 +30,7 @@ const AVAILABLE_PERMISSIONS = [
     icon: Heart,
     color: 'from-cyan-500 to-sky-600',
     unit: '%',
-    defaultChecked: false,
+    defaultChecked: true,
   },
   {
     id: 'hrv',
@@ -39,7 +39,7 @@ const AVAILABLE_PERMISSIONS = [
     icon: Heart,
     color: 'from-fuchsia-500 to-violet-600',
     unit: 'ms',
-    defaultChecked: false,
+    defaultChecked: true,
   },
   {
     id: 'blood_pressure_systolic',
@@ -66,7 +66,16 @@ const AVAILABLE_PERMISSIONS = [
     icon: Heart,
     color: 'from-teal-500 to-emerald-600',
     unit: 'breaths/min',
-    defaultChecked: false,
+    defaultChecked: true,
+  },
+  {
+    id: 'temperature',
+    name: 'Body temperature',
+    desc: 'Skin or body temperature from your watch or health store',
+    icon: Heart,
+    color: 'from-amber-500 to-rose-500',
+    unit: '°C',
+    defaultChecked: true,
   },
   {
     id: 'sleep',
@@ -190,6 +199,7 @@ export function HealthPermissionsModal({
 
       setTimeout(() => {
         setIsSubmitting(false);
+        try { window.dispatchEvent(new Event(DATA_CHANGED_EVENT)); } catch {}
         if (typeof onGranted === 'function') {
           onGranted(selected);
         } else if (typeof onClose === 'function') {

@@ -18,7 +18,7 @@ export function OcrScannerModal({ isOpen, onClose, onImportSuccess }) {
   const [docType, setDocType] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [saved, setSaved] = useState(null); // { doc, row }
+  const [saved, setSaved] = useState(null); // { doc, row, processing }
 
   if (!isOpen) return null;
 
@@ -40,14 +40,35 @@ export function OcrScannerModal({ isOpen, onClose, onImportSuccess }) {
     if (!file) return;
     setBusy(true);
     try {
-      const doc = (await api.uploadDocument(file, docType || undefined))?.document;
+      const doc = (await api.uploadDocument(file, docType || undefined, { background: true }))?.document;
+      const inBg = Boolean(doc?.processingInBackground || doc?.extractionStatus === 'processing');
       let row = null;
-      if (doc?.id) { try { row = await api.getRecordsReading(doc.id); } catch { /* the saved paper is still fine without it */ } }
-      setSaved({ doc, row });
+      if (doc?.id && !inBg) {
+        try { row = await api.getRecordsReading(doc.id); } catch { /* saved paper is still fine */ }
+      }
+      setSaved({ doc, row, processing: inBg });
       changed();
       onImportSuccess?.(doc);
+
+      if (doc?.id && inBg) {
+        let attempts = 0;
+        const pollBg = async () => {
+          attempts += 1;
+          try {
+            const latestRow = await api.getRecordsReading(doc.id);
+            const status = latestRow?.extractionStatus || latestRow?.status;
+            if (latestRow && status !== 'processing' && (latestRow.reading || latestRow.summary || status === 'failed')) {
+              setSaved({ doc: { ...doc, summary: latestRow.summary || doc.summary, extractionStatus: status }, row: latestRow, processing: false });
+              changed();
+              return;
+            }
+          } catch {}
+          if (attempts < 24) setTimeout(pollBg, 2500);
+        };
+        setTimeout(pollBg, 2500);
+      }
     } catch (err) {
-      setError(err?.message || 'The report could not be read. Please try a clearer photo or a PDF.');
+      setError(err?.message || 'The report could not be saved. Please try a clearer photo or a PDF.');
     } finally {
       setBusy(false);
     }
@@ -69,27 +90,40 @@ export function OcrScannerModal({ isOpen, onClose, onImportSuccess }) {
         </div>
 
         {busy && (
-          <div className="py-10 text-center space-y-1">
-            <span className="material-symbols-outlined text-[36px] text-emerald-600 animate-pulse">document_scanner</span>
-            <p className="text-sm font-bold text-neutral-900">Reading your report…</p>
-            <p className="text-[11px] text-neutral-500">Handwriting takes longer. Please wait up to a minute.</p>
+          <div className="py-8 text-center space-y-1">
+            <span className="material-symbols-outlined text-[36px] text-emerald-600 animate-pulse">cloud_upload</span>
+            <p className="text-sm font-bold text-neutral-900">Uploading your report…</p>
+            <p className="text-[11px] text-neutral-500">Saving securely to your Records Vault.</p>
           </div>
         )}
 
         {!busy && saved && (
           <div className="py-3 space-y-3">
             <div className="rounded-2xl bg-limeSoft border border-limeBright/40 p-3.5 space-y-1">
-              <p className="text-xs font-bold text-emerald-950">{saved.doc?.isDuplicate ? 'This report was already saved.' : 'Saved to My Records'}</p>
+              <p className="text-xs font-bold text-emerald-950">
+                {saved.processing
+                  ? 'Saved · Reading in background'
+                  : saved.doc?.isDuplicate
+                    ? 'This report was already saved.'
+                    : 'Saved to My Records'}
+              </p>
               <p className="text-sm font-black text-neutral-900">{row?.title || saved.doc?.title || 'Your report'}</p>
+              {saved.processing && (
+                <p className="text-[11px] text-emerald-900 leading-snug">
+                  Handwriting & lab values are being read in our background worker. You can keep using FitSure — your Records screen updates automatically!
+                </p>
+              )}
               {row?.date && <p className="text-[11px] font-semibold text-neutral-600">Dated {row.date}</p>}
-              {!isRx && saved.doc?.summary && <p className="text-[11px] text-neutral-700 leading-snug">{saved.doc.summary}</p>}
-              {!isRx && labs.length > 0 && <p className="text-[11px] text-neutral-700">{labs.length} results found</p>}
-              {!isRx && !labs.length && !saved.doc?.summary && <p className="text-[11px] text-neutral-700">We could not find medical details in this file. Try a clearer photo.</p>}
+              {!saved.processing && !isRx && saved.doc?.summary && <p className="text-[11px] text-neutral-700 leading-snug">{saved.doc.summary}</p>}
+              {!saved.processing && !isRx && labs.length > 0 && <p className="text-[11px] text-neutral-700">{labs.length} results found</p>}
+              {!saved.processing && !isRx && !labs.length && !saved.doc?.summary && <p className="text-[11px] text-neutral-700">We could not find medical details in this file. Try a clearer photo.</p>}
             </div>
 
             {isRx && <PrescriptionCard key={row.documentId} p={prescriptionFromReading(row)} onChanged={changed} />}
 
-            <button onClick={close} className="w-full py-3 rounded-2xl bg-[#97E432] text-neutral-950 font-black text-sm cursor-pointer">Done</button>
+            <button onClick={close} className="w-full py-3 rounded-2xl bg-[#97E432] text-neutral-950 font-black text-sm cursor-pointer">
+              {saved.processing ? 'Done — Keep using FitSure' : 'Done'}
+            </button>
             <button onClick={reset} className="w-full py-2.5 rounded-2xl bg-white border border-neutral-300 text-neutral-700 font-bold text-xs cursor-pointer">Add another report</button>
           </div>
         )}

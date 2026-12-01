@@ -30,14 +30,34 @@ export class DeviceService {
   }
 
   /** The member connected a watch over Bluetooth: remember which one, so it shows in Device Sync. */
-  async saveWatch(memberId, { name, bleId, batteryPct, heartRate }) {
+  async saveWatch(memberId, { name, bleId, batteryPct, heartRate, metrics, manufacturer, capabilities, firmware }) {
+    const cleanMetrics = Array.isArray(metrics) && metrics.length > 0
+      ? [...new Set(metrics.map((m) => String(m).toLowerCase()).slice(0, 20))]
+      : (heartRate === false ? [] : ['heart_rate']);
     const watch = await this.repo.saveWatch(memberId, {
       name: String(name || 'Smartwatch').slice(0, 100),
       bleId: String(bleId || '').slice(0, 120),
       batteryPct: Number.isFinite(Number(batteryPct)) && batteryPct != null ? Math.max(0, Math.min(100, Math.round(Number(batteryPct)))) : null,
-      metrics: heartRate === false ? [] : ['heart_rate'],
+      metrics: cleanMetrics,
+      metadata: {
+        ...(manufacturer ? { manufacturer: String(manufacturer).slice(0, 100) } : {}),
+        ...(firmware ? { firmware: String(firmware).slice(0, 80) } : {}),
+        ...(capabilities && typeof capabilities === 'object' ? { capabilities } : {}),
+      },
     });
-    return { device: { id: watch.id, provider: watch.provider, model: watch.model, status: watch.status, batteryPct: watch.batteryPct, metrics: watch.metrics, lastSyncAt: watch.lastSyncAt, kind: 'wearable' } };
+    return {
+      device: {
+        id: watch.id,
+        provider: watch.provider,
+        model: watch.model,
+        status: watch.status,
+        batteryPct: watch.batteryPct,
+        metrics: watch.metrics,
+        lastSyncAt: watch.lastSyncAt,
+        metadata: watch.metadata ?? {},
+        kind: 'wearable',
+      },
+    };
   }
 
   async forgetWatch(memberId) {

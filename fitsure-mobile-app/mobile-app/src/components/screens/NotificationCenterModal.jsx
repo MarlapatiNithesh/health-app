@@ -1,18 +1,31 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Bell, X, Zap, Droplets, Compass, Pill, Moon, CheckCircle2, RefreshCw, Sparkles, ShieldAlert, Check, Info } from 'lucide-react';
+import { Bell, X, Zap, Droplets, Compass, Pill, Moon, CheckCircle2, RefreshCw, Sparkles, ShieldAlert, Check, Info, Volume2, VolumeX, Mic, Square } from 'lucide-react';
 import { api } from '../../services/api';
+import { voiceAlertService, VOICE_LANGUAGES } from '../../services/voiceAlertService';
+import { GuardianOrderPortalModal } from './GuardianOrderPortalModal';
 
-export function NotificationCenterModal({ isOpen, onClose }) {
+function cleanBrandText(text = '') {
+  return String(text || '').replace(/MediBot\s*Care/gi, 'FitSure Care').replace(/MediBot/gi, 'FitSure');
+}
+
+export function NotificationCenterModal({ isOpen, onClose, onOpenSos, onUnreadCountChange }) {
   const [activeTab, setActiveTab] = useState('all'); // 'all', 'stream1', 'stream2', 'stream3', 'stream4'
   const [notifications, setNotifications] = useState([]);
-  const [summary, setSummary] = useState(null);
+  const [dueDoses, setDueDoses] = useState([]);
   const [loading, setLoading] = useState(false);
   const [syncingLive, setSyncingLive] = useState(false);
   const [feedbackToast, setFeedbackToast] = useState(null);
 
+  // Voice Assistant Preferences & State
+  const [voiceEnabled, setVoiceEnabled] = useState(() => voiceAlertService.isVoiceEnabled());
+  const [voiceLang, setVoiceLang] = useState(() => voiceAlertService.getLanguage());
+  const [speakingId, setSpeakingId] = useState(null);
+  const [listeningVoice, setListeningVoice] = useState(false);
+  const [voiceTranscript, setVoiceTranscript] = useState('');
+
   // Special Interactive Modals
   const [vagalModalOpen, setVagalModalOpen] = useState(false);
-  const [vagalStep, setVagalStep] = useState('inhale'); // inhale (4s), hold (2s), exhale (6s)
+  const [vagalStep, setVagalStep] = useState('inhale');
   const [vagalSeconds, setVagalSeconds] = useState(4);
   const [vagalCycle, setVagalCycle] = useState(1);
   const [vagalTimerRunning, setVagalTimerRunning] = useState(false);
@@ -22,27 +35,59 @@ export function NotificationCenterModal({ isOpen, onClose }) {
   const [retestTimerActive, setRetestTimerActive] = useState(false);
 
   const [daySummaryModalOpen, setDaySummaryModalOpen] = useState(false);
+  const [guardianPortalData, setGuardianPortalData] = useState(null);
 
-  // Fetch notifications & summary
+  const showToast = (msg) => {
+    setFeedbackToast(msg);
+    setTimeout(() => setFeedbackToast(null), 3500);
+  };
+
   const loadNotifications = useCallback(async () => {
     try {
       setLoading(true);
-      const [notifsRes, sumRes] = await Promise.all([
+      const [notifsRes, careRes] = await Promise.all([
         api.getNotifications({ limit: 50 }).catch(() => ({ notifications: [] })),
-        api.getStreamsSummary().catch(() => null),
+        api.getCarePlan().catch(() => null),
       ]);
-      setNotifications(notifsRes?.notifications || []);
-      setSummary(sumRes);
+      const rawItems = (notifsRes?.notifications || []).filter(
+        (n) => n.status !== 'suppressed' && n.status !== 'failed'
+      );
+      // Collapse repeated unread escalation reminders for the same dose
+      const seenActiveDoseIds = new Set();
+      const items = [];
+      for (const n of rawItems) {
+        if (
+          n.status !== 'read' &&
+          n.status !== 'dismissed' &&
+          n.sourceRefId &&
+          (n.category === 'medication_reminder' || n.category === 'chrono_regimen')
+        ) {
+          if (seenActiveDoseIds.has(n.sourceRefId)) continue;
+          seenActiveDoseIds.add(n.sourceRefId);
+        }
+        items.push(n);
+      }
+      const pending = (careRes?.medication?.items || []).filter((d) => d.status === 'due' || d.status === 'overdue' || d.status === 'snoozed');
+      setNotifications(items);
+      setDueDoses(pending);
+      const unread = items.filter((n) => n.status !== 'read' && n.status !== 'dismissed').length;
+      const uncoveredPending = pending.filter((d) => !seenActiveDoseIds.has(d.id)).length;
+      onUnreadCountChange?.(unread + uncoveredPending);
     } catch (err) {
       console.warn('Failed to fetch notifications:', err);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [onUnreadCountChange]);
 
   useEffect(() => {
     if (isOpen) {
       loadNotifications();
+    } else {
+      voiceAlertService.stopSpeaking();
+      voiceAlertService.stopListening();
+      setListeningVoice(false);
+      setSpeakingId(null);
     }
   }, [isOpen, loadNotifications]);
 
@@ -53,20 +98,12 @@ export function NotificationCenterModal({ isOpen, onClose }) {
       interval = setInterval(() => {
         setVagalSeconds((sec) => {
           if (sec > 1) return sec - 1;
-
-          // Transition between phases
           setVagalStep((currentStep) => {
-            if (currentStep === 'inhale') {
-              return 'hold';
-            } else if (currentStep === 'hold') {
-              return 'exhale';
-            } else {
-              setVagalCycle((c) => (c < 4 ? c + 1 : 1));
-              return 'inhale';
-            }
+            if (currentStep === 'inhale') return 'hold';
+            if (currentStep === 'hold') return 'exhale';
+            setVagalCycle((c) => (c < 4 ? c + 1 : 1));
+            return 'inhale';
           });
-
-          // Reset duration based on next step
           return 1;
         });
       }, 1000);
@@ -74,29 +111,149 @@ export function NotificationCenterModal({ isOpen, onClose }) {
     return () => clearInterval(interval);
   }, [vagalModalOpen, vagalTimerRunning]);
 
-  // Fix phase duration transition
   useEffect(() => {
     if (vagalStep === 'inhale') setVagalSeconds(4);
     if (vagalStep === 'hold') setVagalSeconds(2);
     if (vagalStep === 'exhale') setVagalSeconds(6);
   }, [vagalStep]);
 
-  // Fast carbs 15-min retest timer
   useEffect(() => {
     let interval = null;
     if (retestTimerActive && retestSecondsRemaining > 0) {
-      interval = setInterval(() => {
-        setRetestSecondsRemaining((s) => s - 1);
-      }, 1000);
+      interval = setInterval(() => setRetestSecondsRemaining((s) => s - 1), 1000);
     }
     return () => clearInterval(interval);
   }, [retestTimerActive, retestSecondsRemaining]);
 
-  // Execute CTA Action
+  const handleToggleVoice = () => {
+    const next = voiceAlertService.setVoiceEnabled(!voiceEnabled);
+    setVoiceEnabled(next);
+    showToast(next ? 'AI Voice notifications enabled' : 'AI Voice notifications muted');
+  };
+
+  const handleChangeLang = (code) => {
+    const clean = voiceAlertService.setLanguage(code);
+    setVoiceLang(clean);
+    const meta = voiceAlertService.getLanguageMeta(clean);
+    showToast(`Voice language set to ${meta.label}`);
+    if (dueDoses.length > 0) {
+      const sample = voiceAlertService.formatMedicinePrompt(dueDoses[0].title, dueDoses[0].instructions || '', clean);
+      voiceAlertService.speak(sample, { languageCode: clean });
+    }
+  };
+
+  const speakSingleItem = (id, spokenText) => {
+    if (speakingId === id) {
+      voiceAlertService.stopSpeaking();
+      setSpeakingId(null);
+      return;
+    }
+    setSpeakingId(id);
+    voiceAlertService.playChime('medicine');
+    voiceAlertService.speak(spokenText, {
+      languageCode: voiceLang,
+      onEnd: () => setSpeakingId((cur) => (cur === id ? null : cur)),
+    });
+  };
+
+  const readAllAloud = () => {
+    if (speakingId === '__all__') {
+      voiceAlertService.stopSpeaking();
+      setSpeakingId(null);
+      return;
+    }
+    const parts = [];
+    for (const d of dueDoses.slice(0, 3)) {
+      const medName = d.name || d.title || 'Medicine';
+      const medNote = d.note || d.instructions || d.time || '';
+      parts.push(voiceAlertService.formatMedicinePrompt(medName, medNote, voiceLang));
+    }
+    for (const n of filteredNotifications.slice(0, 3)) {
+      parts.push(voiceAlertService.formatNotificationSpeech(n, voiceLang));
+    }
+    const tpl = voiceAlertService.getTemplate(voiceLang);
+    const fullSpeech = parts.length > 0 ? parts.join(' ') : tpl.allCaughtUp();
+    setSpeakingId('__all__');
+    voiceAlertService.playChime(dueDoses.length > 0 ? 'medicine' : 'meal');
+    voiceAlertService.speak(fullSpeech, {
+      languageCode: voiceLang,
+      onEnd: () => setSpeakingId(null),
+    });
+  };
+
+  const handleTakeDose = async (dose) => {
+    const medName = dose.name || dose.title || 'Medicine';
+    try {
+      await api.takeCareDose(dose.id);
+      const tpl = voiceAlertService.getTemplate(voiceLang);
+      showToast(`Marked ${medName} as taken`);
+      if (voiceEnabled) voiceAlertService.speak(tpl.takenConfirm(medName), { languageCode: voiceLang });
+      window.dispatchEvent(new Event('fitsure:care-updated'));
+      await loadNotifications();
+    } catch (err) {
+      showToast(err?.message || 'Could not mark dose');
+    }
+  };
+
+  const handleSnoozeDose = async (dose) => {
+    const medName = dose.name || dose.title || 'Medicine';
+    try {
+      await api.snoozeCareDose(dose.id, 15);
+      const tpl = voiceAlertService.getTemplate(voiceLang);
+      showToast(`Snoozed ${medName} for 15 min`);
+      if (voiceEnabled) voiceAlertService.speak(tpl.snoozeConfirm(), { languageCode: voiceLang });
+      window.dispatchEvent(new Event('fitsure:care-updated'));
+      await loadNotifications();
+    } catch (err) {
+      showToast(err?.message || 'Could not snooze dose');
+    }
+  };
+
+  const startAssistantMic = () => {
+    if (listeningVoice) {
+      voiceAlertService.stopListening();
+      setListeningVoice(false);
+      return;
+    }
+    if (!voiceAlertService.isSpeechRecognitionSupported()) {
+      showToast('Microphone command is not available here — reading reminders aloud instead.');
+      readAllAloud();
+      return;
+    }
+    setVoiceTranscript('');
+    setListeningVoice(true);
+    voiceAlertService.startListening({
+      languageCode: voiceLang,
+      timeoutSeconds: 8,
+      onTranscript: (text) => setVoiceTranscript(text),
+      onCommand: async (cmd) => {
+        setListeningVoice(false);
+        if (cmd === 'TAKE' && dueDoses[0]) {
+          await handleTakeDose(dueDoses[0]);
+        } else if (cmd === 'SNOOZE' && dueDoses[0]) {
+          await handleSnoozeDose(dueDoses[0]);
+        } else if (cmd === 'SOS') {
+          const tpl = voiceAlertService.getTemplate(voiceLang);
+          voiceAlertService.speak(tpl.sosConfirm(), { languageCode: voiceLang });
+          onClose?.();
+          onOpenSos?.();
+        } else if (cmd === 'READ') {
+          readAllAloud();
+        } else {
+          readAllAloud();
+        }
+      },
+      onTimeout: () => setListeningVoice(false),
+      onError: () => {
+        setListeningVoice(false);
+        showToast('Could not hear microphone clearly. Tap Speak on any reminder.');
+      },
+    });
+  };
+
   const handleAction = async (notif, actionLabel) => {
     const label = actionLabel || notif.actionLabel;
     try {
-      // Trigger special modal workflows
       if (label === 'START 2-MIN RESET') {
         setVagalModalOpen(true);
         setVagalTimerRunning(true);
@@ -109,555 +266,529 @@ export function NotificationCenterModal({ isOpen, onClose }) {
         setRetestTimerActive(true);
       } else if (label === 'VIEW DAY SUMMARY') {
         setDaySummaryModalOpen(true);
+      } else if (notif.metadata?.type === 'guardian_refill' || label === 'Order Refill') {
+        const res = notif.metadata?.refillToken
+          ? await api.getGuardianRefillByToken(notif.metadata.refillToken)
+          : await api.startGuardianOrderForPatient(notif.metadata?.patientId || notif.sourceRefId, { urgency: 'critical' });
+        await api.recordNotificationEngagement(notif.id, 'read').catch(() => {});
+        setGuardianPortalData({ token: res.token, initialData: res });
+        return;
       }
 
-      // Call API
-      const res = await api.executeNotificationAction(notif.id, label);
-      setFeedbackToast(res?.feedbackToast || `Action "${label}" logged`);
-      setTimeout(() => setFeedbackToast(null), 3500);
+      // If this notification corresponds to a medication reminder, try logging any matching due dose too
+      const medName = String(notif.metadata?.medication || '').toLowerCase();
+      if (medName && /TAKEN/i.test(label)) {
+        const matchingDose = dueDoses.find((d) => String(d.name || d.title || '').toLowerCase().includes(medName));
+        if (matchingDose) {
+          await api.takeCareDose(matchingDose.id).catch(() => {});
+          window.dispatchEvent(new Event('fitsure:care-updated'));
+        }
+      }
 
-      // Refresh notifications to show updated status
+      const res = await api.executeNotificationAction(notif.id, label);
+      showToast(cleanBrandText(res?.feedbackToast || `Action "${label}" logged`));
       await loadNotifications();
     } catch (err) {
       console.error('Action failed:', err);
-      setFeedbackToast(`Action completed: ${label}`);
-      setTimeout(() => setFeedbackToast(null), 3000);
+      showToast(`Action logged: ${label}`);
     }
   };
 
-  // Sync live member telemetry & prescriptions
   const handleSyncLive = async () => {
     try {
       setSyncingLive(true);
-      const res = await api.syncLiveNotifications();
-      if (res?.notifications) {
-        setNotifications(res.notifications);
-      } else {
-        await loadNotifications();
-      }
-      setFeedbackToast('Synced live sensor telemetry and prescription regimens!');
-      setTimeout(() => setFeedbackToast(null), 3000);
-    } catch (err) {
-      console.warn('Sync live failed:', err);
+      await api.syncLiveNotifications().catch(() => null);
+      await loadNotifications();
+      showToast('Notifications refreshed with your latest vitals & medicines.');
+    } catch {
       await loadNotifications();
     } finally {
       setSyncingLive(false);
     }
   };
 
-  // Mark Read
   const handleMarkRead = async (id) => {
     try {
       await api.recordNotificationEngagement(id, 'read');
-      setNotifications((prev) =>
-        prev.map((n) => (n.id === id ? { ...n, status: 'read' } : n))
-      );
+      setNotifications((prev) => {
+        const next = prev.map((n) => (n.id === id ? { ...n, status: 'read' } : n));
+        onUnreadCountChange?.(next.filter((n) => n.status !== 'read' && n.status !== 'dismissed').length + dueDoses.length);
+        return next;
+      });
     } catch (err) {
       console.warn('Mark read failed:', err);
     }
   };
 
-  // Dismiss
   const handleDismiss = async (id) => {
     try {
       await api.recordNotificationEngagement(id, 'dismissed');
-      setNotifications((prev) => prev.filter((n) => n.id !== id));
+      setNotifications((prev) => {
+        const next = prev.filter((n) => n.id !== id);
+        onUnreadCountChange?.(next.filter((n) => n.status !== 'read' && n.status !== 'dismissed').length + dueDoses.length);
+        return next;
+      });
     } catch (err) {
       console.warn('Dismiss failed:', err);
     }
   };
 
+  const handleMarkAllRead = async () => {
+    try {
+      await api.markAllNotificationsRead();
+      setNotifications((prev) => prev.map((n) => (
+        n.status !== 'dismissed' ? { ...n, status: 'read' } : n
+      )));
+      onUnreadCountChange?.(dueDoses.length);
+      window.dispatchEvent(new Event('fitsure:notifications-changed'));
+      showToast('All notifications marked as read.');
+    } catch (err) {
+      console.warn('Mark all read failed:', err);
+    }
+  };
+
   if (!isOpen) return null;
 
-  // Filter notifications by stream
   const filteredNotifications = notifications.filter((n) => {
     if (activeTab === 'all') return true;
     if (activeTab === 'stream1') {
-      return (
-        n.priority === 'critical' ||
-        n.category === 'emergency_protocol' ||
-        n.category === 'safety_alert' ||
-        n.metadata?.stream === 'stream1_emergency' ||
-        n.metadata?.tier === 1
-      );
+      return n.priority === 'critical' || n.category === 'emergency_protocol' || n.category === 'safety_alert' || n.metadata?.stream === 'stream1_emergency' || n.metadata?.tier === 1;
     }
     if (activeTab === 'stream2') {
-      return (
-        n.category === 'circadian_goal' ||
-        n.category === 'goal_achievement' ||
-        n.category === 'hydration_reminder' ||
-        n.metadata?.stream === 'stream2_circadian' ||
-        n.metadata?.tier === 2
-      );
+      return n.category === 'circadian_goal' || n.category === 'goal_achievement' || n.category === 'hydration_reminder' || n.metadata?.stream === 'stream2_circadian' || n.metadata?.tier === 2;
     }
     if (activeTab === 'stream3') {
-      return (
-        n.category === 'chrono_regimen' ||
-        n.category === 'medication_reminder' ||
-        n.metadata?.stream === 'stream3_chrono_regimen' ||
-        n.metadata?.tier === 3
-      );
+      return n.category === 'chrono_regimen' || n.category === 'medication_reminder' || n.metadata?.stream === 'stream3_chrono_regimen' || n.metadata?.tier === 3;
     }
     if (activeTab === 'stream4') {
-      return (
-        n.category === 'sleep_guard' ||
-        n.metadata?.stream === 'stream4_sleep_guard' ||
-        n.metadata?.stepDebtSuppressed ||
-        n.metadata?.tier === 4
-      );
+      return n.category === 'sleep_guard' || n.metadata?.stream === 'stream4_sleep_guard' || n.metadata?.stepDebtSuppressed || n.metadata?.tier === 4;
     }
     return true;
   });
 
-  const unreadCount = notifications.filter(
-    (n) => n.status !== 'read' && n.status !== 'dismissed'
-  ).length;
+  const activeNotifDoseIds = new Set(
+    notifications
+      .filter((n) => n.status !== 'read' && n.status !== 'dismissed' && n.sourceRefId && (n.category === 'medication_reminder' || n.category === 'chrono_regimen'))
+      .map((n) => n.sourceRefId)
+  );
+  const unreadCount = notifications.filter((n) => n.status !== 'read' && n.status !== 'dismissed').length
+    + dueDoses.filter((d) => !activeNotifDoseIds.has(d.id)).length;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-4 bg-black/80 backdrop-blur-xl animate-fade-in">
-      <div className="w-full max-w-[460px] h-full sm:h-[90vh] bg-[#070b14] border border-white/10 sm:rounded-3xl flex flex-col overflow-hidden shadow-2xl relative">
-        {/* Glow Effects */}
-        <div className="absolute top-0 left-1/4 w-48 h-48 bg-cyan-500/10 rounded-full blur-3xl pointer-events-none" />
-        <div className="absolute bottom-0 right-1/4 w-48 h-48 bg-purple-500/10 rounded-full blur-3xl pointer-events-none" />
-
-        {/* Feedback Toast */}
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/60 backdrop-blur-xs animate-fade-in select-none">
+      <div className="w-full max-w-[460px] h-[94vh] sm:h-[90vh] bg-[#F8FAF8] border border-neutral-200 rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden shadow-2xl relative text-neutral-900">
         {feedbackToast && (
-          <div className="absolute top-4 left-4 right-4 z-50 bg-gradient-to-r from-cyan-500 to-teal-500 text-slate-950 px-4 py-2.5 rounded-2xl font-black text-xs shadow-xl flex items-center gap-2 animate-bounce">
-            <Sparkles size={16} />
+          <div className="absolute top-3 left-4 right-4 z-50 bg-neutral-900 text-white px-4 py-2.5 rounded-2xl font-bold text-xs shadow-xl flex items-center gap-2">
+            <Sparkles size={15} className="text-[#97E432] shrink-0" />
             <span className="flex-1 truncate">{feedbackToast}</span>
           </div>
         )}
 
-        {/* 1. Executive Header Strip */}
-        <div className="px-5 pt-5 pb-3 border-b border-white/[0.08] bg-slate-950/70 backdrop-blur-md flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-2xl bg-gradient-to-tr from-cyan-500 to-blue-600 flex items-center justify-center text-white shadow-lg shadow-cyan-500/25">
+        {/* Header matching FitSure Light Theme */}
+        <div className="px-4 pt-4 pb-3 border-b border-neutral-100 bg-white flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-2xl bg-[#97E432] flex items-center justify-center text-neutral-950 shadow-xs shrink-0">
               <Bell size={18} />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-sm font-black text-white tracking-tight">
-                  Health Notifications
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <h2 className="text-sm font-black text-neutral-900 tracking-tight truncate">
+                  FitSure Notifications
                 </h2>
                 {unreadCount > 0 && (
-                  <span className="px-2 py-0.5 text-[10px] font-black bg-cyan-500 text-slate-950 rounded-full shadow-sm shadow-cyan-500/40">
-                    {unreadCount} NEW
+                  <span className="px-2 py-0.5 text-[10px] font-black bg-[#97E432] text-neutral-950 rounded-full shrink-0">
+                    {unreadCount} active
                   </span>
                 )}
               </div>
-              <p className="text-[10px] text-slate-400 font-medium">
-                Dual-Tier Dispatch • 0s Emergency & Circadian Paced
+              <p className="text-[10px] text-neutral-500 font-medium truncate">
+                Medicine reminders, urgent alerts & AI voice assistant
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 shrink-0">
+            {unreadCount > 0 && (
+              <button
+                type="button"
+                onClick={handleMarkAllRead}
+                className="px-2 py-1.5 rounded-xl text-[11px] font-bold bg-lime-50 hover:bg-lime-100 text-neutral-800 border border-lime-200 cursor-pointer"
+                title="Mark all read"
+              >
+                Clear
+              </button>
+            )}
             <button
               onClick={handleSyncLive}
               disabled={syncingLive}
-              className="p-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 cursor-pointer"
-              title="Sync live telemetry and prescriptions"
+              className="px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition flex items-center gap-1 bg-neutral-100 hover:bg-neutral-200 text-neutral-800 cursor-pointer"
+              title="Refresh notifications"
             >
-              <RefreshCw size={13} className={syncingLive ? 'animate-spin text-cyan-400' : 'text-cyan-400'} />
-              <span className="text-[11px] font-semibold">{syncingLive ? 'Syncing…' : 'Sync Live'}</span>
+              <RefreshCw size={12} className={syncingLive ? 'animate-spin' : ''} />
+              <span>{syncingLive ? 'Syncing' : 'Refresh'}</span>
             </button>
             <button
               onClick={onClose}
-              className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white transition cursor-pointer"
+              aria-label="Close notifications"
+              className="w-8 h-8 rounded-full bg-neutral-100 hover:bg-neutral-200 text-neutral-700 flex items-center justify-center cursor-pointer"
             >
-              <X size={18} />
+              <X size={16} />
             </button>
           </div>
         </div>
 
-        {/* 3. Stream Filter Navigation Tabs */}
-        <div className="px-3 py-2 bg-slate-950/40 border-b border-white/[0.06] flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0">
-          <button
-            onClick={() => setActiveTab('all')}
-            className={`px-3 py-1.5 rounded-xl text-[11px] font-bold tracking-tight whitespace-nowrap transition cursor-pointer ${
-              activeTab === 'all'
-                ? 'bg-cyan-500 text-slate-950 shadow-md shadow-cyan-500/30'
-                : 'bg-white/5 text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            All Streams ({notifications.length})
-          </button>
+        {/* AI Voice Assistant Bar */}
+        <div className="px-4 py-2.5 bg-white border-b border-neutral-100 space-y-2 shrink-0">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <button
+                type="button"
+                onClick={handleToggleVoice}
+                className={`px-2.5 py-1 rounded-xl text-[11px] font-bold flex items-center gap-1 border cursor-pointer transition ${
+                  voiceEnabled
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                    : 'bg-neutral-100 text-neutral-500 border-neutral-200'
+                }`}
+              >
+                {voiceEnabled ? <Volume2 size={13} /> : <VolumeX size={13} />}
+                <span>{voiceEnabled ? 'AI Voice ON' : 'Voice Muted'}</span>
+              </button>
 
-          <button
-            onClick={() => setActiveTab('stream1')}
-            className={`px-3 py-1.5 rounded-xl text-[11px] font-bold tracking-tight whitespace-nowrap transition flex items-center gap-1 cursor-pointer ${
-              activeTab === 'stream1'
-                ? 'bg-rose-500 text-white shadow-md shadow-rose-500/30'
-                : 'bg-rose-500/10 text-rose-300 hover:bg-rose-500/20'
-            }`}
-          >
-            <ShieldAlert size={12} />
-            <span>🚨 Stream 1: 0s Emergency</span>
-          </button>
+              <select
+                aria-label="Voice language"
+                value={voiceLang}
+                onChange={(e) => handleChangeLang(e.target.value)}
+                className="px-2 py-1 rounded-xl bg-neutral-50 border border-neutral-200 text-[11px] font-bold text-neutral-800 cursor-pointer"
+              >
+                {VOICE_LANGUAGES.map((l) => (
+                  <option key={l.code} value={l.code}>
+                    {l.nativeLabel}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-          <button
-            onClick={() => setActiveTab('stream2')}
-            className={`px-3 py-1.5 rounded-xl text-[11px] font-bold tracking-tight whitespace-nowrap transition flex items-center gap-1 cursor-pointer ${
-              activeTab === 'stream2'
-                ? 'bg-cyan-500 text-slate-950 shadow-md shadow-cyan-500/30'
-                : 'bg-cyan-500/10 text-cyan-300 hover:bg-cyan-500/20'
-            }`}
-          >
-            <Compass size={12} />
-            <span>🎯 Stream 2: Circadian</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('stream3')}
-            className={`px-3 py-1.5 rounded-xl text-[11px] font-bold tracking-tight whitespace-nowrap transition flex items-center gap-1 cursor-pointer ${
-              activeTab === 'stream3'
-                ? 'bg-purple-500 text-white shadow-md shadow-purple-500/30'
-                : 'bg-purple-500/10 text-purple-300 hover:bg-purple-500/20'
-            }`}
-          >
-            <Pill size={12} />
-            <span>💊 Stream 3: MediBot</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('stream4')}
-            className={`px-3 py-1.5 rounded-xl text-[11px] font-bold tracking-tight whitespace-nowrap transition flex items-center gap-1 cursor-pointer ${
-              activeTab === 'stream4'
-                ? 'bg-indigo-500 text-white shadow-md shadow-indigo-500/30'
-                : 'bg-indigo-500/10 text-indigo-300 hover:bg-indigo-500/20'
-            }`}
-          >
-            <Moon size={12} />
-            <span>🛌 Stream 4: Sleep Guard</span>
-          </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={readAllAloud}
+                className="px-2.5 py-1 rounded-xl bg-[#97E432] text-neutral-950 font-bold text-[11px] flex items-center gap-1 cursor-pointer shadow-xs"
+              >
+                {speakingId === '__all__' ? <Square size={11} /> : <Volume2 size={12} />}
+                <span>{speakingId === '__all__' ? 'Stop' : 'Read Aloud'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={startAssistantMic}
+                className={`px-2.5 py-1 rounded-xl font-bold text-[11px] flex items-center gap-1 cursor-pointer transition ${
+                  listeningVoice
+                    ? 'bg-red-600 text-white animate-pulse'
+                    : 'bg-neutral-900 text-white'
+                }`}
+              >
+                <Mic size={12} />
+                <span>{listeningVoice ? 'Listening…' : 'Ask'}</span>
+              </button>
+            </div>
+          </div>
+          {(listeningVoice || voiceTranscript) && (
+            <p className="text-[10px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1 font-semibold">
+              {listeningVoice ? 'Say "Taken", "Snooze", "Read", or "Help / SOS"…' : `Heard: "${voiceTranscript}"`}
+            </p>
+          )}
         </div>
 
-        {/* 4. Scrollable Stream Cards Feed */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-3.5 no-scrollbar">
-          {loading && notifications.length === 0 ? (
-            <div className="py-12 flex flex-col items-center justify-center text-slate-400 gap-2">
-              <div className="w-8 h-8 border-2 border-cyan-400 border-t-transparent rounded-full animate-spin"></div>
-              <p className="text-xs font-semibold">Synchronizing health notification streams...</p>
-            </div>
-          ) : filteredNotifications.length === 0 ? (
-            <div className="py-16 flex flex-col items-center justify-center text-center px-4">
-              <div className="w-14 h-14 rounded-2xl bg-white/5 border border-white/10 flex items-center justify-center text-slate-500 mb-3">
-                <Bell size={24} />
+        {/* Category Filter Tabs */}
+        <div className="px-3 py-2 bg-white/80 border-b border-neutral-100 flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0">
+          {[
+            { id: 'all', label: `All (${notifications.length + dueDoses.length})` },
+            { id: 'stream3', label: 'Medicines' },
+            { id: 'stream1', label: 'Urgent' },
+            { id: 'stream2', label: 'Daily Goals' },
+            { id: 'stream4', label: 'Sleep' },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              onClick={() => setActiveTab(tab.id)}
+              className={`px-3 py-1.5 rounded-full text-[11px] font-bold whitespace-nowrap transition cursor-pointer ${
+                activeTab === tab.id
+                  ? 'bg-neutral-900 text-white shadow-xs'
+                  : 'bg-neutral-100 text-neutral-600 hover:bg-neutral-200'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Notifications Feed */}
+        <div className="flex-1 overflow-y-auto p-3.5 space-y-3 no-scrollbar">
+          {/* Live Due Care Plan Doses (so user always sees and hears real due medicines) */}
+          {(activeTab === 'all' || activeTab === 'stream3') && dueDoses.map((dose) => {
+            const doseName = dose.name || dose.title || 'Medicine';
+            const doseNote = dose.note || dose.instructions || '';
+            const spoken = voiceAlertService.formatMedicinePrompt(doseName, doseNote, voiceLang);
+            const isSpeakingThis = speakingId === `dose_${dose.id}`;
+            return (
+              <div key={`dose_${dose.id}`} className="bg-white rounded-2xl border border-emerald-200 p-3.5 shadow-soft space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-extrabold uppercase tracking-wide px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
+                    Medicine Due
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => speakSingleItem(`dose_${dose.id}`, spoken)}
+                    className="px-2 py-0.5 rounded-full bg-neutral-100 text-neutral-700 text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                  >
+                    <Volume2 size={11} />
+                    <span>{isSpeakingThis ? 'Stop' : 'Speak'}</span>
+                  </button>
+                </div>
+                <div>
+                  <h3 className="text-xs font-black text-neutral-900">{doseName} is due</h3>
+                  <p className="text-[11px] text-neutral-600 mt-0.5">
+                    {doseNote || `Scheduled ${dose.time || dose.timeLabel || 'now'} · FitSure voice ready`}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => handleTakeDose(dose)}
+                    className="flex-1 py-2 rounded-xl bg-[#97E432] text-neutral-950 font-extrabold text-xs cursor-pointer"
+                  >
+                    Take
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSnoozeDose(dose)}
+                    className="px-3.5 py-2 rounded-xl bg-neutral-100 text-neutral-700 font-bold text-xs cursor-pointer"
+                  >
+                    Snooze 15m
+                  </button>
+                </div>
               </div>
-              <h4 className="text-sm font-bold text-slate-200">All Caught Up!</h4>
-              <p className="text-xs text-slate-400 mt-1 max-w-xs">
-                Your notifications are 100% telemetry-driven. Live step pacing, vitals, and genuine prescription reminders appear automatically as your health records update.
+            );
+          })}
+
+          {loading && notifications.length === 0 && dueDoses.length === 0 ? (
+            <div className="py-12 flex flex-col items-center justify-center text-neutral-500 gap-2">
+              <div className="w-7 h-7 border-2 border-[#97E432] border-t-neutral-900 rounded-full animate-spin" />
+              <p className="text-xs font-semibold">Loading your alerts…</p>
+            </div>
+          ) : filteredNotifications.length === 0 && (activeTab !== 'all' && activeTab !== 'stream3' || dueDoses.length === 0) ? (
+            <div className="py-14 flex flex-col items-center justify-center text-center px-4">
+              <div className="w-12 h-12 rounded-2xl bg-white border border-neutral-200 flex items-center justify-center text-neutral-400 mb-3 shadow-xs">
+                <Bell size={22} />
+              </div>
+              <h4 className="text-sm font-bold text-neutral-900">All caught up</h4>
+              <p className="text-xs text-neutral-500 mt-1 max-w-xs">
+                Medicine reminders, hydration nudges, and vital alerts appear here automatically as your records update.
               </p>
             </div>
           ) : (
             filteredNotifications.map((notif) => {
-              const isCritical =
-                notif.priority === 'critical' ||
-                notif.category === 'emergency_protocol' ||
-                notif.category === 'safety_alert';
-              const isChrono =
-                notif.category === 'chrono_regimen' ||
-                notif.category === 'medication_reminder' ||
-                notif.metadata?.stream === 'stream3_chrono_regimen';
-              const isSleepGuard =
-                notif.category === 'sleep_guard' ||
-                notif.metadata?.stream === 'stream4_sleep_guard';
-              const isCircadian =
-                notif.category === 'circadian_goal' ||
-                notif.category === 'goal_achievement' ||
-                notif.metadata?.stream === 'stream2_circadian';
-
+              const isCritical = notif.priority === 'critical' || notif.category === 'emergency_protocol' || notif.category === 'safety_alert';
+              const isChrono = notif.category === 'chrono_regimen' || notif.category === 'medication_reminder' || notif.metadata?.stream === 'stream3_chrono_regimen';
+              const isSleepGuard = notif.category === 'sleep_guard' || notif.metadata?.stream === 'stream4_sleep_guard';
               const isRead = notif.status === 'read';
 
-              // Stream metadata labels
-              let streamBadge = 'General';
-              let badgeColor = 'bg-slate-800 text-slate-300 border-white/10';
-
-              if (isCritical) {
-                streamBadge = 'Tier 1 • Immediate 0s Emergency Bypass';
-                badgeColor = 'bg-rose-500/20 text-rose-300 border-rose-500/40 shadow-rose-500/10 shadow-sm';
-              } else if (isSleepGuard) {
-                streamBadge = 'Tier 4 • Bedtime Sleep & Nocturia Guard';
-                badgeColor = 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40';
-              } else if (isChrono) {
-                streamBadge = 'Tier 3 • MediBot Prescription Chrono-Regimen';
-                badgeColor = 'bg-purple-500/20 text-purple-300 border-purple-500/40';
-              } else if (isCircadian) {
-                streamBadge = 'Tier 2 • Circadian Wake-to-Sleep Pacing';
-                badgeColor = 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40';
-              }
+              const badgeText = isCritical ? 'Urgent Alert' : isSleepGuard ? 'Sleep & Rest' : isChrono ? 'Medicine Reminder' : 'Daily Health';
+              const badgeCls = isCritical
+                ? 'bg-red-50 text-red-700 border-red-200'
+                : isSleepGuard
+                ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                : isChrono
+                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                : 'bg-sky-50 text-sky-800 border-sky-200';
+              const cardBorder = isCritical ? 'border-red-200 bg-red-50/40' : 'border-neutral-100 bg-white';
+              const spokenText = voiceAlertService.formatNotificationSpeech(notif, voiceLang);
+              const isSpeakingThis = speakingId === notif.id;
 
               return (
                 <div
                   key={notif.id}
-                  className={`relative p-4 rounded-2xl border transition-all duration-200 ${
-                    isCritical
-                      ? 'bg-rose-950/20 border-rose-500/40 shadow-lg shadow-rose-950/40'
-                      : isChrono
-                      ? 'bg-purple-950/15 border-purple-500/30'
-                      : isSleepGuard
-                      ? 'bg-indigo-950/15 border-indigo-500/30'
-                      : 'bg-slate-900/60 border-white/10 hover:border-white/20'
-                  } ${isRead ? 'opacity-70' : 'opacity-100'}`}
+                  className={`p-3.5 rounded-2xl border shadow-soft transition ${cardBorder} ${isRead ? 'opacity-70' : ''}`}
                 >
-                  {/* Top Meta Line */}
-                  <div className="flex items-center justify-between gap-2 mb-2">
-                    <span className={`text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-full border ${badgeColor}`}>
-                      {streamBadge}
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <span className={`text-[10px] font-extrabold uppercase tracking-wide px-2 py-0.5 rounded-full border ${badgeCls}`}>
+                      {badgeText}
                     </span>
-                    <span className="text-[10px] text-slate-400 font-mono">
-                      {notif.createdAt || notif.created_at
-                        ? new Date(notif.createdAt || notif.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-                        : 'Just now'}
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => speakSingleItem(notif.id, spokenText)}
+                        className="px-2 py-0.5 rounded-full bg-neutral-100 hover:bg-neutral-200 text-neutral-700 text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                        title="Speak this alert"
+                      >
+                        <Volume2 size={11} />
+                        <span>{isSpeakingThis ? 'Stop' : 'Speak'}</span>
+                      </button>
+                      <span className="text-[10px] text-neutral-400 font-medium">
+                        {notif.createdAt || notif.created_at
+                          ? new Date(notif.createdAt || notif.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                          : 'Just now'}
+                      </span>
+                    </div>
                   </div>
 
-                  {/* Title */}
-                  <h3 className="text-xs font-black text-white tracking-tight flex items-center gap-1.5">
-                    {notif.title}
-                  </h3>
+                  <h3 className="text-xs font-black text-neutral-900">{cleanBrandText(notif.title)}</h3>
+                  <p className="text-[11px] text-neutral-600 mt-0.5 leading-relaxed">{cleanBrandText(notif.body)}</p>
 
-                  {/* Body */}
-                  <p className="text-xs text-slate-300 mt-1 leading-relaxed">
-                    {notif.body}
-                  </p>
-
-                  {/* Clinical Protocol Callout Box (when present) */}
                   {notif.metadata?.protocol && (
-                    <div className="mt-2.5 p-2 rounded-xl bg-slate-950/80 border border-white/10 text-[11px] text-slate-300 flex items-start gap-1.5">
-                      <Info size={14} className="text-cyan-400 shrink-0 mt-0.5" />
-                      <div>
-                        <span className="font-bold text-cyan-300">Exact Clinical Protocol: </span>
-                        <span>{notif.metadata.protocol}</span>
-                        {notif.metadata.breathingCadence && (
-                          <div className="text-[10px] text-slate-400 font-mono mt-0.5">
-                            Cadence: {notif.metadata.breathingCadence} • {notif.metadata.fluidRecommendation}
-                          </div>
-                        )}
-                      </div>
+                    <div className="mt-2 p-2.5 rounded-xl bg-neutral-50 border border-neutral-200 text-[11px] text-neutral-700 flex items-start gap-1.5">
+                      <Info size={13} className="text-emerald-700 shrink-0 mt-0.5" />
+                      <span>{notif.metadata.protocol}</span>
                     </div>
                   )}
 
-                  {/* Medication Instructions Callout */}
                   {notif.metadata?.instructions && (
-                    <div className="mt-2.5 p-2 rounded-xl bg-purple-950/40 border border-purple-500/20 text-[11px] text-purple-200 flex items-start gap-1.5">
-                      <Pill size={13} className="text-purple-400 shrink-0 mt-0.5" />
+                    <div className="mt-2 p-2 rounded-xl bg-emerald-50/70 border border-emerald-200 text-[11px] text-emerald-900 flex items-start gap-1.5">
+                      <Pill size={13} className="text-emerald-700 shrink-0 mt-0.5" />
                       <span>{notif.metadata.instructions}</span>
                     </div>
                   )}
 
-                  {/* Action CTA Button */}
-                  {(notif.actionLabel || notif.action_label) && (
-                    <div className="mt-3 pt-2.5 border-t border-white/[0.08] flex items-center justify-between gap-2">
+                  <div className="mt-2.5 pt-2 border-t border-neutral-100 flex items-center justify-between gap-2">
+                    {(notif.actionLabel || notif.action_label) ? (
                       <button
                         onClick={() => handleAction(notif, notif.actionLabel || notif.action_label)}
-                        className={`flex-1 py-2 px-3 rounded-xl font-black text-xs transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer shadow-md ${
+                        className={`flex-1 py-2 px-3 rounded-xl font-extrabold text-xs transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer ${
                           isCritical
-                            ? 'bg-gradient-to-r from-rose-500 to-amber-500 hover:opacity-95 text-slate-950 shadow-rose-500/20'
-                            : isChrono
-                            ? 'bg-gradient-to-r from-purple-500 to-indigo-500 hover:opacity-95 text-white shadow-purple-500/20'
-                            : isSleepGuard
-                            ? 'bg-gradient-to-r from-indigo-500 to-blue-600 hover:opacity-95 text-white shadow-indigo-500/20'
-                            : 'bg-gradient-to-r from-cyan-500 via-teal-400 to-emerald-400 hover:opacity-95 text-slate-950 shadow-cyan-500/20'
+                            ? 'bg-red-600 text-white'
+                            : 'bg-[#97E432] text-neutral-950'
                         }`}
                       >
-                        {isCritical ? <Zap size={14} /> : isChrono ? <Pill size={14} /> : <CheckCircle2 size={14} />}
+                        {isCritical ? <Zap size={13} /> : isChrono ? <Pill size={13} /> : <CheckCircle2 size={13} />}
                         <span>{notif.actionLabel || notif.action_label}</span>
                       </button>
+                    ) : (
+                      <span className="text-[10px] text-neutral-400">FitSure health update</span>
+                    )}
 
-                      <div className="flex items-center gap-1">
-                        {!isRead && (
-                          <button
-                            onClick={() => handleMarkRead(notif.id)}
-                            className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-400 hover:text-cyan-300 transition cursor-pointer"
-                            title="Mark as Read"
-                          >
-                            <Check size={14} />
-                          </button>
-                        )}
+                    <div className="flex items-center gap-1 shrink-0">
+                      {!isRead && (
                         <button
-                          onClick={() => handleDismiss(notif.id)}
-                          className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-500 hover:text-rose-400 transition cursor-pointer"
-                          title="Dismiss"
+                          onClick={() => handleMarkRead(notif.id)}
+                          className="p-2 rounded-xl bg-neutral-100 hover:bg-neutral-200 text-neutral-600 transition cursor-pointer"
+                          title="Mark as Read"
                         >
-                          <X size={14} />
+                          <Check size={14} />
                         </button>
-                      </div>
+                      )}
+                      <button
+                        onClick={() => handleDismiss(notif.id)}
+                        className="p-2 rounded-xl bg-neutral-100 hover:bg-red-50 text-neutral-500 hover:text-red-600 transition cursor-pointer"
+                        title="Dismiss"
+                      >
+                        <X size={14} />
+                      </button>
                     </div>
-                  )}
+                  </div>
                 </div>
               );
             })
           )}
         </div>
 
-        {/* 5. Summary Footer Strip */}
-        <div className="p-3 bg-slate-950/80 border-t border-white/[0.08] text-[10px] text-slate-400 flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
-            <span className="font-semibold text-slate-300">4 Active Chrono Streams</span>
+        {/* Clean Footer */}
+        <div className="px-4 py-2.5 bg-white border-t border-neutral-100 text-[10px] text-neutral-500 flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-1.5">
+            <span className="w-2 h-2 rounded-full bg-[#97E432]" />
+            <span className="font-semibold text-neutral-700">FitSure Health Alerts</span>
           </div>
-          <span className="text-slate-500">Autonomous Telemetry Paced</span>
+          <span>{voiceEnabled ? `Voice: ${voiceAlertService.getLanguageMeta(voiceLang).nativeLabel}` : 'Voice muted'}</span>
         </div>
       </div>
 
-      {/* ── MODAL 1: 2-MINUTE VAGAL PARASYMPATHETIC RESET ── */}
+      {/* Light-themed Clinical Sub-Modals */}
       {vagalModalOpen && (
-        <div className="fixed inset-0 z-60 bg-black/85 backdrop-blur-2xl flex items-center justify-center p-4 animate-fade-in">
-          <div className="max-w-xs w-full bg-[#0a0f1d] border border-cyan-500/40 rounded-3xl p-6 text-center text-white relative shadow-2xl shadow-cyan-500/20">
-            <button
-              onClick={() => setVagalModalOpen(false)}
-              className="absolute top-4 right-4 text-slate-400 hover:text-white"
-            >
-              ✕
-            </button>
-
-            <span className="text-[10px] font-black uppercase tracking-wider text-cyan-300 bg-cyan-500/20 px-3 py-1 rounded-full border border-cyan-500/30">
-              Clinical Vagal Reset Protocol
+        <div className="fixed inset-0 z-60 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in">
+          <div className="max-w-xs w-full bg-white border border-neutral-200 rounded-3xl p-6 text-center text-neutral-900 relative shadow-2xl">
+            <button onClick={() => setVagalModalOpen(false)} className="absolute top-4 right-4 text-neutral-400 hover:text-neutral-900 cursor-pointer">✕</button>
+            <span className="text-[10px] font-black uppercase tracking-wider text-emerald-800 bg-emerald-50 px-3 py-1 rounded-full border border-emerald-200">
+              Breathing Reset
             </span>
-
-            <h3 className="text-base font-black text-white mt-3">
-              Diaphragmatic Pacer (4-2-6)
-            </h3>
-            <p className="text-xs text-slate-400 mt-1">
-              Cycle {vagalCycle} of 4 • Sit upright, uncross legs, relax shoulders.
-            </p>
-
-            {/* Breathing Animation Circle */}
+            <h3 className="text-base font-black text-neutral-900 mt-3">4-2-6 Calm Breathing</h3>
+            <p className="text-xs text-neutral-500 mt-1">Cycle {vagalCycle} of 4 · Sit upright and relax.</p>
             <div className="my-6 flex items-center justify-center">
-              <div
-                className={`w-36 h-36 rounded-full flex flex-col items-center justify-center border-4 transition-all duration-1000 ${
-                  vagalStep === 'inhale'
-                    ? 'border-cyan-400 bg-cyan-500/20 scale-110 shadow-lg shadow-cyan-500/40'
-                    : vagalStep === 'hold'
-                    ? 'border-amber-400 bg-amber-500/20 scale-105'
-                    : 'border-emerald-400 bg-emerald-500/20 scale-95 shadow-inner'
-                }`}
-              >
-                <span className="text-xs font-black uppercase tracking-wider text-slate-200">
+              <div className={`w-36 h-36 rounded-full flex flex-col items-center justify-center border-4 transition-all duration-1000 ${
+                vagalStep === 'inhale' ? 'border-[#97E432] bg-lime-50 scale-105' : vagalStep === 'hold' ? 'border-amber-400 bg-amber-50' : 'border-emerald-500 bg-emerald-50 scale-95'
+              }`}>
+                <span className="text-xs font-black uppercase text-neutral-700">
                   {vagalStep === 'inhale' ? 'Inhale (4s)' : vagalStep === 'hold' ? 'Hold (2s)' : 'Exhale (6s)'}
                 </span>
-                <span className="text-3xl font-black text-white mt-1">
-                  {vagalSeconds}s
-                </span>
+                <span className="text-3xl font-black text-neutral-900 mt-1">{vagalSeconds}s</span>
               </div>
             </div>
-
-            {/* Cool Water Sip Reminder */}
-            <div className="p-3 bg-cyan-950/40 border border-cyan-500/20 rounded-2xl text-xs text-cyan-200 flex items-center gap-2 text-left mb-4">
-              <Droplets size={16} className="text-cyan-400 shrink-0" />
-              <span>Sip 200ml cool water slowly to stimulate parasympathetic tone.</span>
+            <div className="p-3 bg-sky-50 border border-sky-200 rounded-2xl text-xs text-sky-900 flex items-center gap-2 text-left mb-4">
+              <Droplets size={16} className="text-sky-600 shrink-0" />
+              <span>Sip cool water slowly while breathing calmly.</span>
             </div>
-
             <button
-              onClick={() => {
-                setVagalModalOpen(false);
-                setFeedbackToast('2-Minute Vagal Reset Complete! Heart rate recovered.');
-                setTimeout(() => setFeedbackToast(null), 3500);
-              }}
-              className="w-full py-2.5 bg-gradient-to-r from-cyan-500 via-teal-400 to-emerald-400 text-slate-950 font-black rounded-xl text-xs shadow-lg transition active:scale-95"
+              onClick={() => { setVagalModalOpen(false); showToast('2-Minute calm breathing complete!'); }}
+              className="w-full py-2.5 bg-[#97E432] text-neutral-950 font-black rounded-xl text-xs cursor-pointer"
             >
-              Complete Reset & Log Telemetry
+              Done
             </button>
           </div>
         </div>
       )}
 
-      {/* ── MODAL 2: CLINICAL RULE OF 15 & RETEST COUNTDOWN ── */}
       {carbsModalOpen && (
-        <div className="fixed inset-0 z-60 bg-black/85 backdrop-blur-2xl flex items-center justify-center p-4 animate-fade-in">
-          <div className="max-w-xs w-full bg-[#0a0f1d] border border-rose-500/40 rounded-3xl p-6 text-center text-white relative shadow-2xl shadow-rose-500/20">
-            <button
-              onClick={() => setCarbsModalOpen(false)}
-              className="absolute top-4 right-4 text-slate-400 hover:text-white"
-            >
-              ✕
-            </button>
-
-            <span className="text-[10px] font-black uppercase tracking-wider text-rose-300 bg-rose-500/20 px-3 py-1 rounded-full border border-rose-500/30">
-              Rule of 15 Activated
+        <div className="fixed inset-0 z-60 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in">
+          <div className="max-w-xs w-full bg-white border border-red-200 rounded-3xl p-6 text-center text-neutral-900 relative shadow-2xl">
+            <button onClick={() => setCarbsModalOpen(false)} className="absolute top-4 right-4 text-neutral-400 hover:text-neutral-900 cursor-pointer">✕</button>
+            <span className="text-[10px] font-black uppercase tracking-wider text-red-700 bg-red-50 px-3 py-1 rounded-full border border-red-200">
+              Low Sugar Help
             </span>
-
-            <h3 className="text-base font-black text-white mt-3">
-              Fast Carbohydrates Logged
-            </h3>
-            <p className="text-xs text-slate-300 mt-1">
-              15–20g fast carbs ingested (half cup juice / 1 tbsp honey / glucose tablets).
-            </p>
-
-            {/* 15-Minute Countdown */}
-            <div className="my-6 p-4 rounded-2xl bg-rose-950/40 border border-rose-500/30 text-center">
-              <span className="text-[10px] font-bold text-rose-300 uppercase tracking-wider block">
-                Automatic Re-Test Alarm In
+            <h3 className="text-base font-black text-neutral-900 mt-3">Take 15g Fast Sugar</h3>
+            <p className="text-xs text-neutral-600 mt-1">Half cup juice, 1 tbsp honey, or 3 glucose tablets.</p>
+            <div className="my-5 p-4 rounded-2xl bg-red-50 border border-red-200 text-center">
+              <span className="text-[10px] font-bold text-red-700 uppercase block">Re-check blood sugar in</span>
+              <span className="text-3xl font-black text-red-700 font-mono mt-1 block">
+                {Math.floor(retestSecondsRemaining / 60)}:{String(retestSecondsRemaining % 60).padStart(2, '0')}
               </span>
-              <span className="text-3xl font-black text-white tracking-widest font-mono mt-1 block">
-                {Math.floor(retestSecondsRemaining / 60)}:
-                {String(retestSecondsRemaining % 60).padStart(2, '0')}
-              </span>
-              <p className="text-[10px] text-slate-400 mt-1">
-                Sit comfortably. Blood glucose will stabilize in 15 minutes.
-              </p>
             </div>
-
             <button
-              onClick={() => {
-                setCarbsModalOpen(false);
-                setFeedbackToast('15-Minute Re-Test timer running in background');
-                setTimeout(() => setFeedbackToast(null), 3000);
-              }}
-              className="w-full py-2.5 bg-gradient-to-r from-rose-500 to-amber-500 text-slate-950 font-black rounded-xl text-xs shadow-lg transition active:scale-95"
+              onClick={() => { setCarbsModalOpen(false); showToast('15-minute re-check timer running.'); }}
+              className="w-full py-2.5 bg-red-600 text-white font-black rounded-xl text-xs cursor-pointer"
             >
-              Acknowledge & Monitor Glucose
+              OK
             </button>
           </div>
         </div>
       )}
 
-      {/* ── MODAL 3: BEDTIME REST & RECHARGE SUMMARY ── */}
       {daySummaryModalOpen && (
-        <div className="fixed inset-0 z-60 bg-black/85 backdrop-blur-2xl flex items-center justify-center p-4 animate-fade-in">
-          <div className="max-w-xs w-full bg-[#0a0f1d] border border-indigo-500/40 rounded-3xl p-6 text-center text-white relative shadow-2xl shadow-indigo-500/20">
+        <div className="fixed inset-0 z-60 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in">
+          <div className="max-w-xs w-full bg-white border border-neutral-200 rounded-3xl p-6 text-center text-neutral-900 relative shadow-2xl">
+            <button onClick={() => setDaySummaryModalOpen(false)} className="absolute top-4 right-4 text-neutral-400 hover:text-neutral-900 cursor-pointer">✕</button>
+            <div className="w-12 h-12 rounded-2xl bg-indigo-50 text-indigo-700 flex items-center justify-center mx-auto mb-3 border border-indigo-200">
+              <Moon size={22} />
+            </div>
+            <h3 className="text-base font-black text-neutral-900">Rest & Recharge</h3>
+            <p className="text-xs text-neutral-600 mt-1">Step nudges pause after 9:30 PM so you sleep peacefully.</p>
             <button
               onClick={() => setDaySummaryModalOpen(false)}
-              className="absolute top-4 right-4 text-slate-400 hover:text-white"
+              className="w-full mt-4 py-2.5 bg-[#97E432] text-neutral-950 font-black rounded-xl text-xs cursor-pointer"
             >
-              ✕
-            </button>
-
-            <div className="w-12 h-12 rounded-2xl bg-indigo-500/20 text-indigo-300 flex items-center justify-center mx-auto mb-3 border border-indigo-500/30">
-              <Moon size={24} />
-            </div>
-
-            <h3 className="text-base font-black text-white">
-              Rest & Recharge Runway
-            </h3>
-            <p className="text-xs text-slate-400 mt-1">
-              Step debts silenced past 21:30 to protect deep REM and stage-3 restorative sleep.
-            </p>
-
-            <div className="my-5 p-3.5 bg-slate-900/80 rounded-2xl border border-white/10 text-left space-y-2 text-xs">
-              <div className="flex items-center justify-between">
-                <span className="text-slate-400">Walking Streak:</span>
-                <span className="font-bold text-emerald-400">Protected ✅</span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-slate-400">Nocturia Fluid Guard:</span>
-                <span className="font-bold text-indigo-300">150ml Taper Active</span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-slate-400">Morning Runway:</span>
-                <span className="font-bold text-cyan-300">07:15 AM Kickstart</span>
-              </div>
-            </div>
-
-            <button
-              onClick={() => setDaySummaryModalOpen(false)}
-              className="w-full py-2.5 bg-gradient-to-r from-indigo-500 to-blue-600 text-white font-black rounded-xl text-xs shadow-lg transition active:scale-95"
-            >
-              Goodnight & Sleep Tight 🛌
+              Close
             </button>
           </div>
         </div>
+      )}
+
+      {guardianPortalData && (
+        <GuardianOrderPortalModal
+          token={guardianPortalData.token}
+          initialData={guardianPortalData.initialData}
+          onClose={() => setGuardianPortalData(null)}
+          onOrderConfirmed={({ channel, eta }) => {
+            showToast(`✓ Refill ordered via ${String(channel || '').toUpperCase()} · ETA ${eta}`);
+            setGuardianPortalData(null);
+            loadNotifications();
+          }}
+        />
       )}
     </div>
   );

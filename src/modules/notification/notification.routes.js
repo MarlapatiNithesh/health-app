@@ -17,6 +17,7 @@ export function createNotificationRouter(notificationController, jwtSecret, memb
 
   router.get ('/',                      auth, wrap(notificationController.listNotifications));
   router.get ('/stats',                 auth, wrap(notificationController.getStats));
+  router.post('/mark-all-read',         auth, wrap(notificationController.markAllRead));
   router.post('/:id/engage',            auth, wrap(notificationController.recordEngagement));
   router.post('/:id/action',            auth, wrap(notificationController.executeAction));
 

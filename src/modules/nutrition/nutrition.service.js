@@ -4,6 +4,9 @@ import {
   dayGlycemicIndex, glycemicLabel, mealTypeForTime, parseNutritionLabel, mealHighlights, percentOf, sumMeals,
 } from '../../domain/nutrition.js';
 import { assessImageQuality } from '../../domain/image-quality.js';
+import { reconstructMeal3DDepth } from '../../domain/image-depth-3d.js';
+import { analyzeMealPhotoInWorker } from '../../workers/worker.js';
+import { logger } from '../../logger.js';
 import { atWeight, estimateMeal, sumNutrition } from './meal-estimator.js';
 import { addDays, friendlyDayLabel, localDate, localTime, weekdayShort } from '../../util/time.js';
 
@@ -104,13 +107,17 @@ export class NutritionService {
       ...body, loggedAt, forDate, mealType: body.mealType ?? mealTypeForTime(hour, minute),
     });
     const day = await this.getDay(memberId, forDate);
-    return { meal, day: { energy: day.energy, mealCount: day.mealCount }, warnings: await this.#allergyWarnings(memberId, body) };
+    return {
+      meal,
+      day: { energy: day.energy, mealCount: day.mealCount },
+      warnings: await this.#allergyWarnings(memberId, body, '', { allergies: day.allergies }),
+    };
   }
 
-  async #allergyWarnings(memberId, body, extraText = '') {
-    const profile = await this.repo.getProfile(memberId);
+  async #allergyWarnings(memberId, body, extraText = '', profile = null) {
+    const loaded = profile ?? await this.repo.getProfile(memberId);
     const haystack = `${body.title ?? ''} ${(body.items ?? []).map((i) => i.name).join(' ')} ${extraText}`.toLowerCase();
-    return (profile?.allergies ?? []).filter((allergen) => haystack.includes(allergen.toLowerCase()))
+    return (loaded?.allergies ?? []).filter((allergen) => haystack.includes(allergen.toLowerCase()))
       .map((allergen) => ({ kind: 'allergy', allergen, message: `Contains or mentions ${allergen}, which you excluded` }));
   }
 
@@ -161,10 +168,21 @@ export class NutritionService {
 
   /**
    * Meal photo: first judges the picture itself (light, focus, size) and refuses a bad one with advice;
-   * then asks the vision model what is on the plate. The numbers are an estimate and are labelled as one.
+   * then builds a 2.5D/3D topographic depth-relief map and sends both RGB + 3D relief to Gemini Vision.
    */
   async scanPhoto(memberId, buffer, mimeType = 'image/jpeg', hint = '') {
-    const quality = await assessImageQuality(buffer);
+    let quality;
+    let depthResult;
+    try {
+      const processed = await analyzeMealPhotoInWorker(buffer);
+      quality = processed.quality;
+      depthResult = processed.depthResult;
+    } catch (err) {
+      logger.warn('[nutrition] worker photo analysis fallback to inline', { err: err?.message });
+      quality = await assessImageQuality(buffer);
+      depthResult = quality?.ok ? await reconstructMeal3DDepth(buffer) : null;
+    }
+
     if (!quality.ok) {
       return {
         status: 'poor_quality', quality,
@@ -172,8 +190,21 @@ export class NutritionService {
         source: 'food_photo',
       };
     }
-    const result = await this.#vision({ buffer, mimeType, description: hint });
-    return this.#photoResponse(memberId, result, quality, 'photo');
+    const result = await this.#vision({
+      buffer: depthResult?.normalizedBuffer || buffer,
+      mimeType: depthResult?.normalizedBuffer ? 'image/jpeg' : mimeType,
+      description: hint,
+      depthMap: depthResult
+        ? { buffer: depthResult.depthBuffer, mimeType: depthResult.depthMimeType, geometry3d: depthResult.geometry3d }
+        : null,
+    });
+    return this.#photoResponse(
+      memberId,
+      result,
+      quality,
+      'photo',
+      depthResult?.geometry3d ? { ...depthResult.geometry3d, method: 'monocular_topographic_relief' } : null,
+    );
   }
 
   /** No photo: estimate from the user's own description. Always labelled lower confidence. */
@@ -191,7 +222,7 @@ export class NutritionService {
     return this.foodVision.analyze(input);
   }
 
-  async #photoResponse(memberId, result, quality, basis) {
+  async #photoResponse(memberId, result, quality, basis, depth3d = null) {
     if (!result.isFood || result.items.length === 0) {
       return {
         status: 'not_food', quality, source: 'food_photo',
@@ -200,11 +231,11 @@ export class NutritionService {
     }
     const meal = await estimateMeal(result.items, this.foodDatabase);
     const nutrition = { ...meal.nutrition, glycemicIndex: result.glycemicIndex == null ? null : Math.round(result.glycemicIndex) };
+    const profile = await this.repo.getProfile(memberId);
     const warnings = await this.#allergyWarnings(
-      memberId, { title: result.dishName, items: result.items }, result.allergens.join(' '),
+      memberId, { title: result.dishName, items: result.items }, result.allergens.join(' '), profile,
     );
     const lowConfidence = result.confidence < 0.5 || meal.reliability.level === 'low';
-    const profile = await this.repo.getProfile(memberId);
     const dishName = result.dishName || meal.items.map((i) => i.name).join(', ').slice(0, 60);
     const reliabilityText = { high: 'We are fairly confident about this meal.', medium: 'Please check the portions below.', low: 'This is a rough guess. Please check everything.' };
     return {
@@ -220,6 +251,7 @@ export class NutritionService {
         ? 'This is a rough guess. Check each food and its weight before logging.'
         : 'Check the foods and weights below, correct anything that is off, then log the meal.',
       quality,
+      depth3d,
       dish: { name: dishName, notes: result.notes },
       items: meal.items.map((i) => ({ ...i, portionText: i.household ? `${i.household} · ${i.grams} g` : `${i.grams} g` })),
       composition: meal.composition,

@@ -55,7 +55,14 @@ export function VitalsScreen({ openLogVitals, onOpenScreen }) {
   const glucoseStatus = data?.glucose?.summary?.latest ?? null;
   const watch = vitals?.watch ?? {};
   const insight = vitals?.insight ?? null;
-  const heartBpm = today?.heartRate?.bpm ?? watch.restingHeartRate?.value ?? null;
+  const heartBpm = ble.heartRate?.bpm ?? today?.heartRate?.bpm ?? watch.restingHeartRate?.value ?? null;
+  const liveSpo2 = ble.spo2?.percent ?? watch.spo2?.value ?? null;
+  const liveHrv = ble.heartRate?.hrvMs ?? watch.hrv?.value ?? null;
+  const liveTemp = ble.vitals?.temperature?.value ?? watch.temperature?.value ?? null;
+  const liveBpLabel = ble.vitals?.bloodPressure
+    ? `${ble.vitals.bloodPressure.systolic} / ${ble.vitals.bloodPressure.diastolic}`
+    : (loggedBp ? loggedBp.value.replace('/', ' / ') : '– / –');
+  const liveGlucoseVal = ble.vitals?.blood_glucose?.value ?? loggedGlucose?.value ?? '–';
   const steps = watch.steps?.value ?? today?.recentActivity?.steps ?? 0;
   const stepsGoal = watch.steps?.goal ?? today?.weeklyProgress?.stepsGoal ?? 8000;
 
@@ -71,8 +78,13 @@ export function VitalsScreen({ openLogVitals, onOpenScreen }) {
     };
     apply();
     window.addEventListener('fitsure:vitals-focus', apply); // the tab stays open, so Home tells it
-    return () => window.removeEventListener('fitsure:vitals-focus', apply);
-  }, []);
+    const onDevicesChanged = () => reload?.();
+    window.addEventListener('fitsure:devices-changed', onDevicesChanged);
+    return () => {
+      window.removeEventListener('fitsure:vitals-focus', apply);
+      window.removeEventListener('fitsure:devices-changed', onDevicesChanged);
+    };
+  }, [reload]);
 
   const handleAcceptInsight = async () => {
     try {
@@ -101,7 +113,13 @@ export function VitalsScreen({ openLogVitals, onOpenScreen }) {
       <div className="flex justify-between items-center">
         <div>
           <h2 className="text-base font-black text-neutral-900 leading-tight">Vitals & Telemetry</h2>
-          <p className="text-[11px] text-neutral-500">{vitals?.syncedLabel ?? (loading ? 'Loading…' : 'No watch connected')}</p>
+          <p className="text-[11px] text-neutral-500">
+            {ble.watch && ['connected', 'connected_no_heart_rate'].includes(ble.state)
+              ? `Live BLE connected: ${ble.watch.name}`
+              : ble.watch && ble.state === 'out_of_range'
+                ? `${ble.watch.name} out of Bluetooth range · showing last synced data`
+                : (vitals?.syncedLabel ?? (loading ? 'Loading…' : 'No watch connected'))}
+          </p>
         </div>
         <button
           onClick={() => openLogVitals('glucose')}
@@ -189,17 +207,23 @@ export function VitalsScreen({ openLogVitals, onOpenScreen }) {
               <div className="grid grid-cols-2 gap-2.5">
                 <Tile id="steps" label="Steps" icon="directions_walk" tone="text-orange-500" value={steps.toLocaleString()} unit="steps" note={`${Math.min(100, Math.round((steps / stepsGoal) * 100))}% of goal`} />
                 <Tile id="calories" label="Calories burned" icon="local_fire_department" tone="text-amber-500" value={data?.calToday != null ? Math.round(data.calToday).toLocaleString() : '–'} unit="kcal" note={data?.calToday != null ? 'From your phone today' : 'No data yet'} />
-                <Tile id="heart_rate" label="Heart rate" icon="favorite" tone="text-red-500" value={watch.restingHeartRate ? watch.restingHeartRate.value : (heartBpm ?? '–')} unit="bpm" note={watch.restingHeartRate?.note || (heartBpm ? 'Latest reading' : 'No data yet')} />
-                <Tile id="blood_glucose" label={loggedGlucose?.label || 'Blood glucose'} icon="bloodtype" tone="text-violet-500" value={loggedGlucose ? loggedGlucose.value : '–'} unit="mg/dL" note={loggedGlucose ? (glucoseStatus?.statusLabel || loggedGlucose.when) : 'Tap to see history'} noteTone={LEVEL_STYLE[glucoseStatus?.status] ? '' : 'text-neutral-400'} />
-                <Tile id="spo2" label="Blood oxygen" icon="air" tone="text-sky-500" value={watch.spo2 ? `${watch.spo2.value}%` : '–'} unit="SpO2" note={watch.spo2?.note || 'No data yet'} noteTone={watch.spo2?.status === 'out_of_range' ? 'text-amber-600' : 'text-emerald-600'} />
+                <Tile id="heart_rate" label="Heart rate" icon="favorite" tone="text-red-500" value={ble.heartRate ? ble.heartRate.bpm : (watch.restingHeartRate ? watch.restingHeartRate.value : (heartBpm ?? '–'))} unit="bpm" note={ble.heartRate ? 'Live from BLE watch' : (watch.restingHeartRate?.note || (heartBpm ? 'Latest reading' : 'No data yet'))} noteTone={ble.heartRate ? 'text-emerald-600' : 'text-neutral-400'} />
+                <Tile id="blood_glucose" label={loggedGlucose?.label || 'Blood glucose'} icon="bloodtype" tone="text-violet-500" value={liveGlucoseVal} unit="mg/dL" note={ble.vitals?.blood_glucose ? 'Live from BLE sensor' : (loggedGlucose ? (glucoseStatus?.statusLabel || loggedGlucose.when) : 'Tap to see history')} noteTone={ble.vitals?.blood_glucose ? 'text-emerald-600' : (LEVEL_STYLE[glucoseStatus?.status] ? '' : 'text-neutral-400')} />
+                <Tile id="spo2" label="Blood oxygen" icon="air" tone="text-sky-500" value={liveSpo2 != null ? `${liveSpo2}%` : '–'} unit="SpO2" note={ble.spo2 ? 'Live from BLE watch' : (watch.spo2?.note || 'No data yet')} noteTone={watch.spo2?.status === 'out_of_range' ? 'text-amber-600' : 'text-emerald-600'} />
                 <Tile id="sleep" label="Sleep" icon="bedtime" tone="text-indigo-500" value={watch.sleep ? watch.sleep.label : '–'} unit="" note={watch.sleep?.deltaLabel || 'No sleep data yet'} noteTone="text-emerald-600" />
                 <Tile id="distance" label="Distance" icon="route" tone="text-teal-500" value={data?.distToday != null ? (data.distToday / 1000).toFixed(1) : '–'} unit="km" note={data?.distToday != null ? 'From your phone today' : 'No data yet'} />
                 <Tile id="hydration" label="Water" icon="water_drop" tone="text-sky-500" value={glasses} unit={`/ ${targetGlasses} glasses`} note={`${Math.min(100, Math.round((glasses / targetGlasses) * 100))}% of goal`} />
-                <Tile id="bp" label="Blood pressure" icon="monitor_heart" tone="text-rose-500" value={loggedBp ? loggedBp.value.replace('/', ' / ') : '– / –'} unit="mmHg" note={loggedBp ? (bpStatus?.statusLabel || loggedBp.when) : 'Tap to log'} onClick={() => openLogVitals('bp')} />
+                <Tile id="bp" label="Blood pressure" icon="monitor_heart" tone="text-rose-500" value={liveBpLabel} unit="mmHg" note={ble.vitals?.bloodPressure ? 'Live from BLE cuff' : (loggedBp ? (bpStatus?.statusLabel || loggedBp.when) : 'Tap to log')} onClick={() => openLogVitals('bp')} />
+                {(liveHrv != null || ble.watch) && (
+                  <Tile id="hrv" label="HRV" icon="ecg_heart" tone="text-fuchsia-500" value={liveHrv ?? '–'} unit="ms" note={ble.heartRate?.hrvMs != null ? 'Live RMSSD over BLE' : (liveHrv != null ? 'Latest RMSSD/SDNN' : 'Waiting for RR intervals')} onClick={() => setSubTab('devices')} />
+                )}
+                {(liveTemp != null || ble.watch) && (
+                  <Tile id="temperature" label="Body temp" icon="device_thermostat" tone="text-amber-500" value={liveTemp ?? '–'} unit="°C" note={ble.vitals?.temperature ? 'Live from BLE thermometer' : (liveTemp != null ? 'Latest reading' : 'Not broadcast by watch')} onClick={() => setSubTab('devices')} />
+                )}
               </div>
             );
           })()}
-          {!watch.restingHeartRate && !watch.spo2 && !watch.sleep && heartBpm == null && (
+          {!watch.restingHeartRate && !watch.spo2 && !watch.sleep && heartBpm == null && liveSpo2 == null && (
             <div className="rounded-2xl bg-white border border-neutral-100 shadow-soft p-3.5 space-y-1.5">
               <p className="text-xs font-bold text-neutral-900">Why are heart rate, oxygen and sleep empty?</p>
               <p className="text-[11px] text-neutral-600 leading-snug">FitSure only shows what your phone or watch really measured. Your watch keeps these in its own app. Open that app, find Health Connect in its settings and turn sharing on for heart rate, blood oxygen and sleep. They then appear here by themselves.</p>
@@ -214,7 +238,7 @@ export function VitalsScreen({ openLogVitals, onOpenScreen }) {
         <WatchSync
           ble={ble}
           serverWatch={deviceItems.find((d) => d.provider === 'ble_watch') ?? null}
-          latest={{ hr: watch.restingHeartRate, spo2: watch.spo2, sleep: watch.sleep, steps: watch.steps }}
+          latest={{ hr: watch.restingHeartRate, spo2: watch.spo2, hrv: watch.hrv, temperature: watch.temperature, sleep: watch.sleep, steps: watch.steps }}
           otherDevices={deviceItems.filter((d) => d.provider !== 'ble_watch')}
         />
       )}

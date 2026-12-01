@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { api } from '../../services/api';
 import { useLiveData } from '../../hooks/useLiveData';
@@ -32,6 +32,11 @@ export function MoreScreen({ openPdfModal, openLogoutModal }) {
   const [allergy, setAllergy] = useState(null); // text while adding
   const [adding, setAdding] = useState(false);
   const [g, setG] = useState({ name: '', relationship: '', email: '', phone: '' });
+  const avatarSrc = typeof member?.avatarUrl === 'string'
+    ? member.avatarUrl.replace(/^\/v1(?=\/shared\/)/, '')
+    : '';
+  const [avatarBroken, setAvatarBroken] = useState(false);
+  useEffect(() => { setAvatarBroken(false); }, [avatarSrc]);
 
   const hub = data?.hub;
   const id = hub?.identity;
@@ -120,8 +125,8 @@ export function MoreScreen({ openPdfModal, openLogoutModal }) {
       <div className={`${card} space-y-3`}>
         <div className="flex items-center gap-3">
           <button type="button" onClick={() => setPhotoMenu((v) => !v)} className="relative shrink-0 cursor-pointer" aria-label="Change photo">
-            {member?.avatarUrl ? (
-              <img alt="Profile" src={member.avatarUrl} className="w-16 h-16 rounded-full object-cover border-2 border-[#97E432]" />
+            {avatarSrc && !avatarBroken ? (
+              <img alt="Profile" src={avatarSrc} onError={() => setAvatarBroken(true)} className="w-16 h-16 rounded-full object-cover border-2 border-[#97E432]" />
             ) : (
               <span className="w-16 h-16 rounded-full bg-[#97E432] text-neutral-950 font-black text-lg flex items-center justify-center">{initials(name)}</span>
             )}

@@ -15,11 +15,11 @@ export async function seedAnna(env, { appointments = true, vitals = true } = {})
   await pool.query("UPDATE members SET dob = '1964-01-01', blood_group = 'O+' WHERE id = $1", [id]);
   const post = (path, body) => api('POST', path, token, body);
 
-  const weber = (await post('/v1/me/care/contacts', { name: 'Dr. K. Weber', role: 'doctor', specialty: 'Endocrinology', email: 'weber@clinic.test' })).body.contact;
-  const daniel = (await post('/v1/me/care/contacts', { name: 'Daniel', role: 'caregiver', email: 'daniel@family.test' })).body.contact;
-  const noEmail = (await post('/v1/me/care/contacts', { name: 'Nurse Joy', role: 'other' })).body.contact;
+  const weber = (await post('/me/care/contacts', { name: 'Dr. K. Weber', role: 'doctor', specialty: 'Endocrinology', email: 'weber@clinic.test' })).body.contact;
+  const daniel = (await post('/me/care/contacts', { name: 'Daniel', role: 'caregiver', email: 'daniel@family.test' })).body.contact;
+  const noEmail = (await post('/me/care/contacts', { name: 'Nurse Joy', role: 'other' })).body.contact;
 
-  const med = async (body) => (await post('/v1/me/care/medications', body)).body.medication;
+  const med = async (body) => (await post('/me/care/medications', body)).body.medication;
   const metformin = await med({
     name: 'Metformin', dose: '500 mg', frequency: 'twice daily', startedAt: '2019-06-01T00:00:00Z',
     schedule: [{ time: '08:00', note: 'With breakfast' }, { time: '20:00', note: 'With dinner' }], supply: { remaining: 60 },
@@ -35,8 +35,8 @@ export async function seedAnna(env, { appointments = true, vitals = true } = {})
   // the medications were "added to the app" 12 days ago, so 12 tracked days of doses exist
   await pool.query("UPDATE clinical_records SET created_at = created_at - interval '12 days' WHERE patient_id = $1 AND record_type = 'medication'", [id]);
 
-  await post('/v1/patients/me/conditions', { name: 'Type 2 diabetes', onsetDate: '2019-06-01', details: { treatment: 'tablets', course: 'long_term' } });
-  await post('/v1/patients/me/conditions', { name: 'Hypertension', onsetDate: '2021-03-01', details: { treatment: 'tablets', course: 'long_term' } });
+  await post('/medibot/patients/me/conditions', { name: 'Type 2 diabetes', onsetDate: '2019-06-01', details: { treatment: 'tablets', course: 'long_term' } });
+  await post('/medibot/patients/me/conditions', { name: 'Hypertension', onsetDate: '2021-03-01', details: { treatment: 'tablets', course: 'long_term' } });
 
   const reportDoc = (await pool.query(
     `INSERT INTO health_documents (patient_id, doc_type, original_filename, storage_key, mime_type, size_bytes, sha256, title, document_date)
@@ -71,9 +71,9 @@ export async function seedAnna(env, { appointments = true, vitals = true } = {})
   let appt = null;
   let unbooked = null;
   if (appointments) {
-    appt = (await post('/v1/me/care/appointments', { contactId: weber.id, startsAt: (await env.instant(2, '10:30')).toISOString() })).body.appointment;
+    appt = (await post('/me/care/appointments', { contactId: weber.id, startsAt: (await env.instant(2, '10:30')).toISOString() })).body.appointment;
     const year = new Date(env.now).getUTCFullYear();
-    unbooked = (await post('/v1/me/care/appointments', { title: 'Yearly eye screening', dueBy: `${year}-12-31` })).body.appointment;
+    unbooked = (await post('/me/care/appointments', { title: 'Yearly eye screening', dueBy: `${year}-12-31` })).body.appointment;
   }
 
   return { ...user, weber, daniel, noEmail, metformin, amlodipine, atorvastatin, reportDoc, appt, unbooked, post, get: (p) => api('GET', p, token) };

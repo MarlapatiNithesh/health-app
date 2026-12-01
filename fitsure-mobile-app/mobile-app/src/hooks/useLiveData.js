@@ -39,10 +39,17 @@ export function useLiveData(loader, deps = []) {
     reload();
     const onChange = () => reload();
     const onVisible = () => { if (document.visibilityState === 'visible') reload(); };
-    // the phone has just saved fresh health readings to the server: draw them
-    const onHealthSaved = (e) => { if (e?.detail?.databaseSync?.status === 'saved') reload(); };
+    // Reload as soon as native health telemetry syncs or a BLE watch saves a reading to the database
+    const onHealthSaved = (e) => {
+      if (e?.detail?.databaseSync?.status === 'saved' || e?.detail?.status === 'ok') reload();
+    };
+    const onBleSaved = (e) => {
+      const evt = e?.detail?.event;
+      if (evt === 'saved' || evt === 'connectedDevice') reload();
+    };
     window.addEventListener(DATA_CHANGED_EVENT, onChange);
     window.addEventListener('nativeHealthTelemetry', onHealthSaved);
+    window.addEventListener('nativeBle', onBleSaved);
     document.addEventListener('visibilitychange', onVisible);
     // and a refresh every 15 minutes while the screen is open, so nothing stays old
     const timer = setInterval(() => { if (document.visibilityState === 'visible') reload(); }, REFRESH_MS);
@@ -50,6 +57,7 @@ export function useLiveData(loader, deps = []) {
       alive.current = false;
       window.removeEventListener(DATA_CHANGED_EVENT, onChange);
       window.removeEventListener('nativeHealthTelemetry', onHealthSaved);
+      window.removeEventListener('nativeBle', onBleSaved);
       document.removeEventListener('visibilitychange', onVisible);
       clearInterval(timer);
     };

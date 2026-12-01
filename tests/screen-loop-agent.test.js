@@ -33,7 +33,7 @@ describe('Looping Agent: Full Screen-by-Screen E2E Verification & Sub-10ms Concu
   describe('Loop Iteration 1: Primary Screen-by-Screen Production Pipeline', () => {
     it('Screen 1 & 2: Landing, Launch, & Member Authentication', async () => {
       // Screen 1: Health probe
-      const health = await env.api('GET', '/v1/health');
+      const health = await env.api('GET', '/health');
       assert.equal(health.status, 200);
 
       // Screen 2: Dedicated / Caresync Signup
@@ -65,7 +65,7 @@ describe('Looping Agent: Full Screen-by-Screen E2E Verification & Sub-10ms Concu
 
     it('Screen 3: Baseline Setup & Sensor Onboarding', async () => {
       // Step 2 Baseline configuration
-      const baselineRes = await put('/v1/me/setup/baseline', {
+      const baselineRes = await put('/me/setup/baseline', {
         bpTarget: 'normal',
         glucoseBenchmark: 'normal',
         dietaryFrameworks: ['mediterranean', 'low_glycemic'],
@@ -77,11 +77,11 @@ describe('Looping Agent: Full Screen-by-Screen E2E Verification & Sub-10ms Concu
       assert.equal(baselineRes.status, 200);
 
       // Verify onboarding step
-      const onboarding = (await get('/v1/me/setup/onboarding')).body;
+      const onboarding = (await get('/me/setup/onboarding')).body;
       assert.ok(onboarding.onboarding);
 
       // Complete setup
-      const completed = await post('/v1/me/setup/onboarding/complete', {});
+      const completed = await post('/me/setup/onboarding/complete', {});
       assert.equal(completed.status, 200);
     });
 
@@ -99,23 +99,23 @@ describe('Looping Agent: Full Screen-by-Screen E2E Verification & Sub-10ms Concu
       );
 
       // Verify Today screen reflects live steps from wearable
-      const today = (await get('/v1/me/today')).body;
+      const today = (await get('/me/today')).body;
       assert.equal(today.recentActivity.steps, 9240);
 
       // Verify Wearable links endpoint
-      const links = await get('/v1/me/wearables/links');
+      const links = await get('/me/wearables/links');
       assert.equal(links.status, 200);
     });
 
     it('Screen 6: Device Diagnostics & Wearable Telemetry Health', async () => {
-      const anomalies = await get('/v1/wearables/anomalies/active');
+      const anomalies = await get('/wearables/anomalies/active');
       assert.equal(anomalies.status, 200);
       assert.ok(Array.isArray(anomalies.body.anomalies || anomalies.body.data || anomalies.body.items || []));
     });
 
     it('Screen 7: Food OCR Scanner & Nutrition Day Intake', async () => {
       // Ingest breakfast via food photo scanner payload
-      const mealRes = await post('/v1/me/nutrition/meals', {
+      const mealRes = await post('/me/nutrition/meals', {
         title: 'Avocado Toast with Poached Eggs',
         mealType: 'breakfast',
         calories: 420,
@@ -133,7 +133,7 @@ describe('Looping Agent: Full Screen-by-Screen E2E Verification & Sub-10ms Concu
       assert.equal(mealRes.status, 201);
 
       // Verify meal shows in live nutrition day without duplicates
-      const day = (await get('/v1/me/nutrition/day')).body;
+      const day = (await get('/me/nutrition/day')).body;
       assert.equal(day.energy.consumedKcal, 420);
       const breakfastSection = day.sections.find((s) => s.mealType === 'breakfast');
       assert.ok(breakfastSection && breakfastSection.meals.length === 1);
@@ -142,13 +142,13 @@ describe('Looping Agent: Full Screen-by-Screen E2E Verification & Sub-10ms Concu
 
     it('Screen 8 & 9: Calorie Counter, Hydration Pacing, & Metabolism Dashboard', async () => {
       // Log hydration
-      const waterRes = await post('/v1/me/nutrition/water', {
+      const waterRes = await post('/me/nutrition/water', {
         glasses: 3,
         recordedAt: new Date(env.now.getTime()).toISOString(),
       });
       assert.equal(waterRes.status, 201);
 
-      const day = await get('/v1/me/nutrition');
+      const day = await get('/me/nutrition');
       assert.equal(day.status, 200);
       assert.equal(day.body.water.glasses, 3);
       assert.ok(day.body.energy.consumedKcal >= 420);
@@ -156,14 +156,14 @@ describe('Looping Agent: Full Screen-by-Screen E2E Verification & Sub-10ms Concu
 
     it('Screen 10 & 11: Care Management, Medication Dosing, & Supply Drawdown', async () => {
       // Setup Care Team
-      doctorContact = (await post('/v1/me/care/contacts', {
+      doctorContact = (await post('/me/care/contacts', {
         name: 'Dr. Gregory House, MD',
         role: 'doctor',
         email: 'house@princeton.test',
         phone: '+15554443322',
       })).body.contact;
 
-      caregiverContact = (await post('/v1/me/care/contacts', {
+      caregiverContact = (await post('/me/care/contacts', {
         name: 'James Wilson',
         role: 'caregiver',
         email: 'wilson@oncology.test',
@@ -171,14 +171,14 @@ describe('Looping Agent: Full Screen-by-Screen E2E Verification & Sub-10ms Concu
       })).body.contact;
 
       // Add active condition
-      await post('/v1/patients/me/conditions', {
+      await post('/medibot/patients/me/conditions', {
         name: 'Hypertension',
         onsetDate: '2024-02-14',
         details: { severity: 'mild' },
       });
 
       // Add medication with schedule
-      const medRes = await post('/v1/me/care/medications', {
+      const medRes = await post('/me/care/medications', {
         name: 'Lisinopril',
         dose: '10 mg',
         startedAt: new Date(env.now.getTime() - 7200_000).toISOString(),
@@ -189,26 +189,26 @@ describe('Looping Agent: Full Screen-by-Screen E2E Verification & Sub-10ms Concu
       activeMedicationId = medRes.body.medication.id;
 
       // Check Care Plan doses
-      const plan = (await get('/v1/me/care/plan')).body;
+      const plan = (await get('/me/care/plan')).body;
       assert.ok(plan.medication.total >= 2);
       const doseToTake = plan.medication.items.find((d) => d.status === 'due' || d.status === 'pending');
       assert.ok(doseToTake);
       activeDoseId = doseToTake.id;
 
       // Take dose & verify supply decrements
-      const takeRes = await post(`/v1/me/care/doses/${activeDoseId}/take`, {});
+      const takeRes = await post(`/me/care/doses/${activeDoseId}/take`, {});
       assert.equal(takeRes.status, 200);
 
       // Idempotency: repeating take does not decrement supply again
-      const repeatTake = await post(`/v1/me/care/doses/${activeDoseId}/take`, {});
+      const repeatTake = await post(`/me/care/doses/${activeDoseId}/take`, {});
       assert.equal(repeatTake.status, 200);
 
       // Verify medication supply
-      const meds = (await get('/v1/me/care/medications')).body;
+      const meds = (await get('/me/care/medications')).body;
       const lisinopril = meds.medications.find((m) => m.id === activeMedicationId);
       assert.equal(lisinopril.supply.remaining, 59);
 
-      const planAgain = await get('/v1/me/care/plan');
+      const planAgain = await get('/me/care/plan');
       assert.equal(planAgain.status, 200);
     });
 
@@ -216,7 +216,7 @@ describe('Looping Agent: Full Screen-by-Screen E2E Verification & Sub-10ms Concu
       const nowIso = new Date(env.now.getTime()).toISOString();
 
       // Log Blood Pressure
-      const bpRes = await post('/v1/me/vitals/readings', {
+      const bpRes = await post('/me/vitals/readings', {
         metric: 'blood_pressure',
         systolic: 122,
         diastolic: 78,
@@ -225,7 +225,7 @@ describe('Looping Agent: Full Screen-by-Screen E2E Verification & Sub-10ms Concu
       assert.equal(bpRes.status, 201);
 
       // Prevent duplicate readings: same timestamp must return duplicate=true
-      const dupRes = await post('/v1/me/vitals/readings', {
+      const dupRes = await post('/me/vitals/readings', {
         metric: 'blood_pressure',
         systolic: 122,
         diastolic: 78,
@@ -234,18 +234,18 @@ describe('Looping Agent: Full Screen-by-Screen E2E Verification & Sub-10ms Concu
       assert.equal(dupRes.body.duplicate, true);
 
       // Verify Vitals Dashboard
-      const vitals = (await get('/v1/me/vitals')).body;
+      const vitals = (await get('/me/vitals')).body;
       const bp = vitals.logged.find((l) => l.metric === 'blood_pressure');
       assert.equal(bp.value, '122/78');
       assert.equal(vitals.watch.steps.value, 9240);
       assert.equal(vitals.watch.restingHeartRate.value, 68);
 
       // Alarms configuration
-      const alarms = await get('/v1/me/alarms');
+      const alarms = await get('/me/alarms');
       assert.equal(alarms.status, 200);
 
       // Guardian triggers
-      const guardian = await get('/v1/me/guardian');
+      const guardian = await get('/me/guardians');
       assert.equal(guardian.status, 200);
     });
 
@@ -274,7 +274,7 @@ describe('Looping Agent: Full Screen-by-Screen E2E Verification & Sub-10ms Concu
     it('Screen 15: Emergency SOS Crisis Dispatch & Medical ID Sync', async () => {
       env.sent.length = 0;
 
-      const sos = await post('/v1/me/emergency/alerts', {
+      const sos = await post('/me/emergency/alerts', {
         kind: 'sos',
         symptom: 'dizziness',
         notes: 'Sudden lightheadedness after medication intake.',
@@ -289,7 +289,7 @@ describe('Looping Agent: Full Screen-by-Screen E2E Verification & Sub-10ms Concu
       assert.ok(emails.some((m) => m.to === 'house@princeton.test'));
 
       // Verify Medical ID
-      const emergency = (await get('/v1/me/emergency')).body;
+      const emergency = (await get('/me/emergency')).body;
       assert.equal(emergency.medicalId.patient.bloodGroup, 'B+');
       assert.ok(emergency.medicalId.patient.summary.includes('Elena'));
       assert.ok(emergency.medicalId.medications.some((m) => m.includes('Lisinopril')));
@@ -298,21 +298,21 @@ describe('Looping Agent: Full Screen-by-Screen E2E Verification & Sub-10ms Concu
 
     it('Screen 16 & 17: Physician Dossier PDF, Health Analytics & Clinical Security (2FA)', async () => {
       // Dossier export
-      const dossierPdf = await env.api('GET', '/v1/me/dossier/export.pdf', token);
+      const dossierPdf = await env.api('GET', '/me/dossier/export.pdf', token);
       assert.equal(dossierPdf.status, 200);
 
       // Analytics export
-      const analyticsPdf = await env.api('GET', '/v1/me/analytics/export.pdf?days=30', token);
+      const analyticsPdf = await env.api('GET', '/me/analytics/export.pdf?days=30', token);
       assert.equal(analyticsPdf.status, 200);
     });
 
     it('Screen 18: Records & Vault', async () => {
       // Records & Documents Vault
-      const conditions = await get('/v1/patients/me/conditions');
+      const conditions = await get('/medibot/patients/me/conditions');
       assert.equal(conditions.status, 200);
       assert.ok(conditions.body.conditions.some((c) => c.name === 'Hypertension'));
 
-      const documents = await get('/v1/documents');
+      const documents = await get('/medibot/documents');
       assert.equal(documents.status, 200);
     });
   });
@@ -343,7 +343,7 @@ describe('Looping Agent: Full Screen-by-Screen E2E Verification & Sub-10ms Concu
       );
 
       // User 2 baseline
-      await put('/v1/me/setup/baseline', {
+      await put('/me/setup/baseline', {
         bpTarget: 'normal',
         glucoseBenchmark: 'normal',
         dietaryFrameworks: ['dash'],
@@ -354,7 +354,7 @@ describe('Looping Agent: Full Screen-by-Screen E2E Verification & Sub-10ms Concu
       const nowIso = new Date(env.now.getTime()).toISOString();
       const todayStr = nowIso.split('T')[0];
 
-      await post('/v1/me/nutrition/meals', {
+      await post('/me/nutrition/meals', {
         title: 'Steel Cut Oats with Blueberries',
         calories: 310,
         proteinG: 12,
@@ -369,17 +369,17 @@ describe('Looping Agent: Full Screen-by-Screen E2E Verification & Sub-10ms Concu
       );
 
       // Verify User 2 has strictly their own data
-      const user2Day = (await get('/v1/me/nutrition/day', token2)).body;
+      const user2Day = (await get('/me/nutrition/day', token2)).body;
       assert.equal(user2Day.energy.consumedKcal, 310);
 
-      const user2Today = (await get('/v1/me/today', token2)).body;
+      const user2Today = (await get('/me/today', token2)).body;
       assert.equal(user2Today.recentActivity.steps, 5600);
 
       // Verify User 1 data remains untouched and pristine
-      const user1Day = (await get('/v1/me/nutrition/day', token)).body;
+      const user1Day = (await get('/me/nutrition/day', token)).body;
       assert.equal(user1Day.energy.consumedKcal, 420);
 
-      const user1Today = (await get('/v1/me/today', token)).body;
+      const user1Today = (await get('/me/today', token)).body;
       assert.equal(user1Today.recentActivity.steps, 9240);
     });
   });
@@ -390,8 +390,8 @@ describe('Looping Agent: Full Screen-by-Screen E2E Verification & Sub-10ms Concu
   describe('High-Concurrency Performance: 1,000 Burst Requests in Sub-10ms', () => {
     it('Sustains 1,000 requests burst with sub-10ms latency on cached and live endpoints', async () => {
       // Warm up cache
-      await get('/v1/me/today', token);
-      await get('/v1/me/care/plan', token);
+      await get('/me/today', token);
+      await get('/me/care/plan', token);
 
       const totalRequests = 1000;
       const start = performance.now();
@@ -399,9 +399,9 @@ describe('Looping Agent: Full Screen-by-Screen E2E Verification & Sub-10ms Concu
       // Launch 1,000 requests in parallel batches of 50
       const batchSize = 50;
       const endpoints = [
-        '/v1/me/today',
-        '/v1/me/care/plan',
-        '/v1/health',
+        '/me/today',
+        '/me/care/plan',
+        '/health',
       ];
 
       for (let i = 0; i < totalRequests; i += batchSize) {
@@ -430,7 +430,7 @@ describe('Looping Agent: Full Screen-by-Screen E2E Verification & Sub-10ms Concu
       const burstSize = 20;
       const bpBurst = await Promise.all(
         Array.from({ length: burstSize }, () =>
-          post('/v1/me/vitals/readings', {
+          post('/me/vitals/readings', {
             metric: 'blood_pressure',
             systolic: 120,
             diastolic: 80,

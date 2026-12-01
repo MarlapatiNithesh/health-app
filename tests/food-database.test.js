@@ -109,7 +109,7 @@ describe('meal estimator', () => {
   });
 });
 
-describe('POST /v1/me/nutrition/calculate and GET /search', () => {
+describe('POST /me/nutrition/calculate and GET /search', () => {
   let env; let user; let searchResult;
   before(async () => {
     const foodDatabase = {
@@ -118,12 +118,12 @@ describe('POST /v1/me/nutrition/calculate and GET /search', () => {
     };
     env = await createTestEnv({ appOptions: { foodDatabase } });
     user = await env.createUser();
-    await env.api('PUT', '/v1/me/setup/baseline', user.token, { bpTarget: 'normal', glucoseBenchmark: 'normal', allergies: ['rice'] });
+    await env.api('PUT', '/me/setup/baseline', user.token, { bpTarget: 'normal', glucoseBenchmark: 'normal', allergies: ['rice'] });
   });
   after(async () => { await env.close(); });
 
   it('recomputes corrected foods exactly from the database and reports unknown ones', async () => {
-    const { status, body } = await env.api('POST', '/v1/me/nutrition/calculate', user.token, { foods: [{ name: 'white rice, cooked', grams: 300 }, { name: 'mystery stew', grams: 100 }] });
+    const { status, body } = await env.api('POST', '/me/nutrition/calculate', user.token, { foods: [{ name: 'white rice, cooked', grams: 300 }, { name: 'mystery stew', grams: 100 }] });
     assert.equal(status, 200);
     assert.equal(body.items[0].matched, true);
     assert.equal(body.items[0].nutrition.calories, 390);
@@ -135,19 +135,19 @@ describe('POST /v1/me/nutrition/calculate and GET /search', () => {
 
   it('validates the request and needs a login', async () => {
     for (const foods of [[], [{ name: '', grams: 5 }], [{ name: 'rice', grams: 0 }], [{ name: 'rice', grams: 99999 }], [{ name: 'rice', grams: 5, extra: 1 }]]) {
-      assert.equal((await env.api('POST', '/v1/me/nutrition/calculate', user.token, { foods })).status, 422, JSON.stringify(foods));
+      assert.equal((await env.api('POST', '/me/nutrition/calculate', user.token, { foods })).status, 422, JSON.stringify(foods));
     }
-    assert.equal((await env.api('POST', '/v1/me/nutrition/calculate', null, { foods: [{ name: 'rice', grams: 5 }] })).status, 401);
+    assert.equal((await env.api('POST', '/me/nutrition/calculate', null, { foods: [{ name: 'rice', grams: 5 }] })).status, 401);
   });
 
   it('search returns database entries per 100 g, and a clear error when the database is down', async () => {
     searchResult = [{ fdcId: 9, name: 'Rice, white, cooked', dataType: 'SR Legacy', brand: null, per100g: { calories: 130, proteinG: 2.4, carbsG: 28.6, fatG: 0.2, fiberG: 0.3, sugarG: 0, sodiumMg: 1 } }];
-    const ok = await env.api('GET', '/v1/me/nutrition/search?q=rice', user.token);
+    const ok = await env.api('GET', '/me/nutrition/search?q=rice', user.token);
     assert.equal(ok.body.items[0].source, 'usda');
     assert.equal(ok.body.items[0].calories, 130);
     assert.equal(ok.body.items[0].servingGrams, 100);
     searchResult = null;
-    const down = await env.api('GET', '/v1/me/nutrition/search?q=rice', user.token);
+    const down = await env.api('GET', '/me/nutrition/search?q=rice', user.token);
     assert.equal(down.status, 503);
     assert.equal(down.body.error.code, 'database_unavailable');
   });

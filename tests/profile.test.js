@@ -32,16 +32,16 @@ describe('Profile, dossier, analytics, settings, devices and medicine scan', () 
   );
 
   it('requires authentication on every new route', async () => {
-    for (const path of ['/v1/me/identity', '/v1/me/history', '/v1/me/dossier', '/v1/me/analytics', '/v1/me/app-settings', '/v1/me/export/fhir', '/v1/me/devices']) {
+    for (const path of ['/me/identity', '/me/history', '/me/dossier', '/me/analytics', '/me/app-settings', '/me/export/fhir', '/me/devices']) {
       assert.equal((await env.api('GET', path)).status, 401, path);
     }
-    assert.equal((await env.api('POST', '/v1/me/medicine-scan')).status, 401);
+    assert.equal((await env.api('POST', '/me/medicine-scan')).status, 401);
   });
 
   describe('identity and history', () => {
     it('the hub shows real identity data and no invented telemetry for a new member', async () => {
       const fresh = await env.createUser({ name: 'Ravi Kumar' });
-      const { body } = await env.api('GET', '/v1/me/identity', fresh.token);
+      const { body } = await env.api('GET', '/me/identity', fresh.token);
       assert.equal(body.identity.name, 'Ravi Kumar');
       assert.match(body.identity.memberCode, /^FIT-[0-9A-F]{8}$/);
       assert.equal(body.identity.bmi, null);
@@ -52,44 +52,44 @@ describe('Profile, dossier, analytics, settings, devices and medicine scan', () 
     });
 
     it('saves identity details; null clears a field; social merges', async () => {
-      const a = await patch('/v1/me/identity', { organDonor: true, residence: 'Manhattan, NY', insuranceProvider: 'Aetna', insurancePlan: 'Choice POS II', insuranceGroup: '93240', copayAmount: 20, social: { tobacco: 'never', alcoholUnitsPerWeek: 2 } });
+      const a = await patch('/me/identity', { organDonor: true, residence: 'Manhattan, NY', insuranceProvider: 'Aetna', insurancePlan: 'Choice POS II', insuranceGroup: '93240', copayAmount: 20, social: { tobacco: 'never', alcoholUnitsPerWeek: 2 } });
       assert.equal(a.status, 200);
-      await patch('/v1/me/identity', { social: { occupation: 'Tech Lead' } });
-      const hub = (await anna.get('/v1/me/identity')).body;
+      await patch('/me/identity', { social: { occupation: 'Tech Lead' } });
+      const hub = (await anna.get('/me/identity')).body;
       assert.equal(hub.cards.insurance.provider, 'Aetna');
       assert.equal(hub.cards.insurance.copay, 20);
       assert.equal(hub.medicalId.organDonor, true);
       assert.equal(hub.cards.careTeam.doctors[0].name, 'Dr. K. Weber');
-      const merged = (await patch('/v1/me/identity', { residence: null })).body.identity;
+      const merged = (await patch('/me/identity', { residence: null })).body.identity;
       assert.equal(merged.residence, null);
       assert.deepEqual(merged.social, { tobacco: 'never', alcoholUnitsPerWeek: 2, occupation: 'Tech Lead' });
     });
 
     it('rejects bad identity input', async () => {
       for (const body of [{}, { copayAmount: -5 }, { social: { tobacco: 'sometimes' } }, { unknown: 1 }, { organDonor: 'yes' }]) {
-        assert.equal((await patch('/v1/me/identity', body)).status, 422, JSON.stringify(body));
+        assert.equal((await patch('/me/identity', body)).status, 422, JSON.stringify(body));
       }
     });
 
     it('history: add, filter, delete; family needs a relative; no future dates; owner only', async () => {
-      assert.equal((await anna.post('/v1/me/history', { kind: 'family', title: 'CAD' })).status, 422);
-      assert.equal((await anna.post('/v1/me/history', { kind: 'surgical', title: 'Appendectomy', occurredOn: '2099-01-01' })).status, 422);
-      assert.equal((await anna.post('/v1/me/history', { kind: 'surgical', title: 'Appendectomy', occurredOn: '2016-05-02' })).status, 201);
-      await anna.post('/v1/me/history', { kind: 'family', title: 'Type 2 Diabetes', relation: 'Mother' });
-      const shot = (await anna.post('/v1/me/history', { kind: 'immunization', title: 'Influenza', occurredYear: 2024 })).body.entry;
-      assert.equal((await anna.get('/v1/me/history?kind=family')).body.items.length, 1);
-      assert.equal((await anna.get('/v1/me/history')).body.items.length, 3);
-      assert.equal((await anna.get('/v1/me/history?kind=bogus')).status, 422);
+      assert.equal((await anna.post('/me/history', { kind: 'family', title: 'CAD' })).status, 422);
+      assert.equal((await anna.post('/me/history', { kind: 'surgical', title: 'Appendectomy', occurredOn: '2099-01-01' })).status, 422);
+      assert.equal((await anna.post('/me/history', { kind: 'surgical', title: 'Appendectomy', occurredOn: '2016-05-02' })).status, 201);
+      await anna.post('/me/history', { kind: 'family', title: 'Type 2 Diabetes', relation: 'Mother' });
+      const shot = (await anna.post('/me/history', { kind: 'immunization', title: 'Influenza', occurredYear: 2024 })).body.entry;
+      assert.equal((await anna.get('/me/history?kind=family')).body.items.length, 1);
+      assert.equal((await anna.get('/me/history')).body.items.length, 3);
+      assert.equal((await anna.get('/me/history?kind=bogus')).status, 422);
       const other = await env.createUser();
-      assert.equal((await env.api('DELETE', `/v1/me/history/${shot.id}`, other.token)).status, 404);
-      assert.equal((await env.api('DELETE', `/v1/me/history/${shot.id}`, anna.token)).status, 200);
-      assert.equal((await env.api('DELETE', `/v1/me/history/${shot.id}`, anna.token)).status, 404);
+      assert.equal((await env.api('DELETE', `/me/history/${shot.id}`, other.token)).status, 404);
+      assert.equal((await env.api('DELETE', `/me/history/${shot.id}`, anna.token)).status, 200);
+      assert.equal((await env.api('DELETE', `/me/history/${shot.id}`, anna.token)).status, 404);
     });
   });
 
   describe('dossier', () => {
     it('combines record, history and rule-based findings', async () => {
-      const { body } = await anna.get('/v1/me/dossier');
+      const { body } = await anna.get('/me/dossier');
       const d = body.dossier;
       assert.equal(d.patient.name, 'Anna Mercer');
       assert.equal(d.patient.primaryDoctor.name, 'Dr. K. Weber');
@@ -108,17 +108,17 @@ describe('Profile, dossier, analytics, settings, devices and medicine scan', () 
         { metric: 'blood_pressure_systolic', value: 150, unit: 'mmHg', at: at(30) }, { metric: 'blood_pressure_diastolic', value: 92, unit: 'mmHg', at: at(30) },
         { metric: 'blood_pressure_systolic', value: 140, unit: 'mmHg', at: at(60) }, { metric: 'blood_pressure_diastolic', value: 88, unit: 'mmHg', at: at(60) },
       ]);
-      const d = (await anna.get('/v1/me/dossier')).body.dossier;
+      const d = (await anna.get('/me/dossier')).body.dossier;
       assert.equal(d.vitals30Day.bloodPressure.readings, 3); // two added here plus the seeded reading
       assert.ok(d.vitals30Day.bloodPressure.systolic >= 135 && d.vitals30Day.bloodPressure.systolic <= 145);
       assert.match(d.synthesis.findings.find((f) => f.title === 'Blood pressure').text, /above the 130\/80 target/);
     });
 
     it('concise leaves out history; a new member gets no invented findings', async () => {
-      assert.equal((await anna.get('/v1/me/dossier?detail=concise')).body.dossier.history, undefined);
-      assert.equal((await anna.get('/v1/me/dossier?detail=other')).status, 422);
+      assert.equal((await anna.get('/me/dossier?detail=concise')).body.dossier.history, undefined);
+      assert.equal((await anna.get('/me/dossier?detail=other')).status, 422);
       const fresh = await env.createUser();
-      const d = (await env.api('GET', '/v1/me/dossier', fresh.token)).body.dossier;
+      const d = (await env.api('GET', '/me/dossier', fresh.token)).body.dossier;
       assert.deepEqual(d.synthesis.findings, []);
       assert.deepEqual(d.history.surgical, []);
     });
@@ -135,7 +135,7 @@ describe('Profile, dossier, analytics, settings, devices and medicine scan', () 
       plan.forEach((value, i) => rows.push({ metric: 'blood_glucose', value, unit: 'mg/dL', at: new Date(base - (i + 1) * 2 * 3_600_000) }));
       await insertSeries(rich.id, rows);
     });
-    const get = (q = '') => env.api('GET', `/v1/me/analytics${q}`, rich.token);
+    const get = (q = '') => env.api('GET', `/me/analytics${q}`, rich.token);
 
     it('time in range, distribution, mean, GMI and CV follow the stored readings', async () => {
       const { glucose } = (await get('?days=14')).body.analytics;
@@ -158,7 +158,7 @@ describe('Profile, dossier, analytics, settings, devices and medicine scan', () 
 
     it('a member with no data gets an empty, valid dossier', async () => {
       const fresh = await env.createUser();
-      const { analytics } = (await env.api('GET', '/v1/me/analytics', fresh.token)).body;
+      const { analytics } = (await env.api('GET', '/me/analytics', fresh.token)).body;
       assert.equal(analytics.glucose.readings, 0);
       assert.equal(analytics.glucose.timeInRange.percent, null);
       assert.equal(analytics.glucose.meanMgDl, null);
@@ -172,20 +172,20 @@ describe('Profile, dossier, analytics, settings, devices and medicine scan', () 
         { metric: 'blood_glucose', value: 90, unit: 'mg/dL', at: new Date(at.getTime() - 7 * 60_000) },
         { metric: 'blood_glucose', value: 140, unit: 'mg/dL', at: new Date(at.getTime() + 67 * 60_000) },
       ]);
-      const res = await env.api('POST', '/v1/me/nutrition/meals', rich.token, { title: 'Lunch', calories: 500, loggedAt: at.toISOString(), mealType: 'lunch' });
+      const res = await env.api('POST', '/me/nutrition/meals', rich.token, { title: 'Lunch', calories: 500, loggedAt: at.toISOString(), mealType: 'lunch' });
       assert.equal(res.status, 201);
       const lunch = (await get('?days=14')).body.analytics.postprandial.byMeal.find((m) => m.mealType === 'lunch');
       assert.equal(lunch.averageRiseMgDl, 50);
     });
 
     it('is isolated per member', async () => {
-      assert.ok((await anna.get('/v1/me/analytics')).body.analytics.glucose.readings < 100, 'the other member readings are not visible');
+      assert.ok((await anna.get('/me/analytics')).body.analytics.glucose.readings < 100, 'the other member readings are not visible');
     });
   });
 
   describe('app settings and export', () => {
     it('reports defaults; passkeys are honestly unavailable', async () => {
-      const { settings } = (await anna.get('/v1/me/app-settings')).body;
+      const { settings } = (await anna.get('/me/app-settings')).body;
       assert.equal(settings.security.twoFactor.available, false);
       assert.equal(settings.security.passkey.available, false);
       assert.equal(settings.security.twoFactor.enabled, false);
@@ -194,16 +194,16 @@ describe('Profile, dossier, analytics, settings, devices and medicine scan', () 
     });
 
     it('saves preferences and merges nested ones', async () => {
-      await put('/v1/me/app-settings', { biometricLock: false, morningBriefing: { enabled: true } });
-      const { settings } = (await put('/v1/me/app-settings', { morningBriefing: { time: '06:45' } })).body;
+      await put('/me/app-settings', { biometricLock: false, morningBriefing: { enabled: true } });
+      const { settings } = (await put('/me/app-settings', { morningBriefing: { time: '06:45' } })).body;
       assert.equal(settings.preferences.biometricLock, false);
       assert.deepEqual(settings.preferences.morningBriefing, { enabled: true, time: '06:45' });
       assert.equal(settings.preferences.glucoseAlerts, 'push_haptic');
-      for (const body of [{}, { glucoseAlerts: 'loud' }, { morningBriefing: { time: '7am' } }, { x: 1 }]) assert.equal((await put('/v1/me/app-settings', body)).status, 422, JSON.stringify(body));
+      for (const body of [{}, { glucoseAlerts: 'loud' }, { morningBriefing: { time: '7am' } }, { x: 1 }]) assert.equal((await put('/me/app-settings', body)).status, 422, JSON.stringify(body));
     });
 
     it('exports a FHIR R4 bundle of the member’s own data as a download', async () => {
-      const res = await fetch(`${env.base}/v1/me/export/fhir`, { headers: { Authorization: `Bearer ${anna.token}` } });
+      const res = await fetch(`${env.base}/me/export/fhir`, { headers: { Authorization: `Bearer ${anna.token}` } });
       assert.equal(res.status, 200);
       assert.match(res.headers.get('content-type'), /application\/fhir\+json/);
       assert.match(res.headers.get('content-disposition'), /attachment/);
@@ -213,7 +213,7 @@ describe('Profile, dossier, analytics, settings, devices and medicine scan', () 
       for (const type of ['Patient', 'Condition', 'MedicationStatement', 'Observation']) assert.ok(types.has(type), type);
       assert.equal(bundle.entry.find((e) => e.resource.resourceType === 'Patient').resource.id, anna.id);
       const other = await env.createUser({ name: 'Someone Else' });
-      const theirs = await (await fetch(`${env.base}/v1/me/export/fhir`, { headers: { Authorization: `Bearer ${other.token}` } })).json();
+      const theirs = await (await fetch(`${env.base}/me/export/fhir`, { headers: { Authorization: `Bearer ${other.token}` } })).json();
       assert.equal(theirs.entry.length, 1);
       assert.ok(!JSON.stringify(theirs).includes('Metformin'));
     });
@@ -231,7 +231,7 @@ describe('Profile, dossier, analytics, settings, devices and medicine scan', () 
     });
 
     it('lists paired devices with battery, kind and sync time', async () => {
-      const { items, summary } = (await anna.get('/v1/me/devices')).body;
+      const { items, summary } = (await anna.get('/me/devices')).body;
       assert.ok(summary.connected >= 2);
       assert.equal(items.find((d) => d.id === cgm).kind, 'glucose_monitor');
       assert.equal(items.find((d) => d.id === cgm).batteryPct, 84);
@@ -239,23 +239,23 @@ describe('Profile, dossier, analytics, settings, devices and medicine scan', () 
     });
 
     it('a fingerstick stores the offset from the sensor and logs the meter reading', async () => {
-      const res = await anna.post(`/v1/me/devices/${cgm}/calibrate`, { meterValue: 106 });
+      const res = await anna.post(`/me/devices/${cgm}/calibrate`, { meterValue: 106 });
       assert.equal(res.status, 200);
       assert.equal(res.body.calibration.offsetMgDl, 2);
-      assert.equal((await anna.get('/v1/me/devices')).body.items.find((d) => d.id === cgm).calibration.offsetMgDl, 2);
+      assert.equal((await anna.get('/me/devices')).body.items.find((d) => d.id === cgm).calibration.offsetMgDl, 2);
       const logged = await env.pool.query("SELECT count(*)::int n FROM timeseries WHERE member_id = $1 AND provider = 'manual' AND metric_type = 'blood_glucose' AND value = 106", [anna.id]);
       assert.equal(logged.rows[0].n, 1);
     });
 
     it('refuses wrong devices, strangers, silly values and a stale sensor', async () => {
-      assert.equal((await anna.post(`/v1/me/devices/${watch}/calibrate`, { meterValue: 100 })).status, 422);
-      assert.equal((await anna.post(`/v1/me/devices/${UNKNOWN}/calibrate`, { meterValue: 100 })).status, 404);
+      assert.equal((await anna.post(`/me/devices/${watch}/calibrate`, { meterValue: 100 })).status, 422);
+      assert.equal((await anna.post(`/me/devices/${UNKNOWN}/calibrate`, { meterValue: 100 })).status, 404);
       const other = await env.createUser();
-      assert.equal((await env.api('POST', `/v1/me/devices/${cgm}/calibrate`, other.token, { meterValue: 100 })).status, 404);
-      assert.equal((await anna.post(`/v1/me/devices/${cgm}/calibrate`, { meterValue: 5 })).status, 422);
-      assert.equal((await anna.post(`/v1/me/devices/${cgm}/calibrate`, {})).status, 422);
+      assert.equal((await env.api('POST', `/me/devices/${cgm}/calibrate`, other.token, { meterValue: 100 })).status, 404);
+      assert.equal((await anna.post(`/me/devices/${cgm}/calibrate`, { meterValue: 5 })).status, 422);
+      assert.equal((await anna.post(`/me/devices/${cgm}/calibrate`, {})).status, 422);
       env.setNow(new Date(env.now.getTime() + 2 * 3_600_000));
-      assert.equal((await anna.post(`/v1/me/devices/${cgm}/calibrate`, { meterValue: 100 })).status, 409);
+      assert.equal((await anna.post(`/me/devices/${cgm}/calibrate`, { meterValue: 100 })).status, 409);
       env.setNow(new Date(env.now.getTime() - 2 * 3_600_000));
     });
   });
@@ -274,7 +274,7 @@ describe('Profile, dossier, analytics, settings, devices and medicine scan', () 
     });
 
     it('flags a medicine the member already takes and says no interaction check was done', async () => {
-      const { status, body } = await upload(anna.token, '/v1/me/medicine-scan', photo(MED_LABEL));
+      const { status, body } = await upload(anna.token, '/me/medicine-scan', photo(MED_LABEL));
       assert.equal(status, 200);
       assert.equal(body.status, 'needs_review');
       assert.equal(body.checks[0].kind, 'duplicate');
@@ -285,28 +285,74 @@ describe('Profile, dossier, analytics, settings, devices and medicine scan', () 
     it('flags an allergy match and an expired label', async () => {
       const fresh = await env.createUser();
       await env.pool.query(`INSERT INTO clinical_records (patient_id, record_type, name, status, start_at, source) VALUES ($1,'allergy','Penicillin','active',now(),'manual')`, [fresh.id]);
-      const { body } = await upload(fresh.token, '/v1/me/medicine-scan', photo('Penicillin V\n250 mg Tablet\nTake 1 tablet daily\nExp: 01/2020'));
+      const { body } = await upload(fresh.token, '/me/medicine-scan', photo('Penicillin V\n250 mg Tablet\nTake 1 tablet daily\nExp: 01/2020'));
       assert.deepEqual(body.checks.map((c) => c.kind).sort(), ['allergy', 'expired']);
     });
 
     it('rejects a missing file, a non-image and an unreadable photo', async () => {
-      const none = await fetch(`${env.base}/v1/me/medicine-scan`, { method: 'POST', headers: { Authorization: `Bearer ${anna.token}` }, body: new FormData() });
+      const none = await fetch(`${env.base}/me/medicine-scan`, { method: 'POST', headers: { Authorization: `Bearer ${anna.token}` }, body: new FormData() });
       assert.equal(none.status, 400);
-      assert.equal((await upload(anna.token, '/v1/me/medicine-scan', Buffer.from('plain text'))).status, 415);
-      assert.equal((await upload(anna.token, '/v1/me/medicine-scan', PNG_HEAD)).status, 422);
+      assert.equal((await upload(anna.token, '/me/medicine-scan', Buffer.from('plain text'))).status, 415);
+      assert.equal((await upload(anna.token, '/me/medicine-scan', PNG_HEAD)).status, 422);
     });
   });
 
   describe('Today carries the meal log, weekly adherence and heart rate', () => {
     it('shows each from stored data', async () => {
       await insertSeries(anna.id, [{ provider: 'apple_watch', metric: 'heart_rate', value: 71, unit: 'bpm', at: new Date(env.now.getTime() - 120_000) }]);
-      await anna.post('/v1/me/nutrition/meals', { title: 'Oats', calories: 300, loggedAt: new Date(env.now.getTime() - 5 * 3_600_000).toISOString() });
-      const today = (await anna.get('/v1/me/today')).body;
+      await anna.post('/me/nutrition/meals', { title: 'Oats', calories: 300, loggedAt: new Date(env.now.getTime() - 5 * 3_600_000).toISOString() });
+      const today = (await anna.get('/me/today')).body;
       assert.equal(today.heartRate.bpm, 71);
       assert.equal(today.nutrition.energy.consumedKcal, 300);
       assert.equal(today.nutrition.meals.find((m) => m.mealType === 'breakfast').logged, 1);
       assert.equal(today.weeklyProgress.windowDays, 7);
       assert.ok('adherencePercent' in today.weeklyProgress);
+    });
+  });
+
+  describe('avatar upload & storage + notification read clearing', () => {
+    it('uploads profile avatar to storage, serves it immediately without race, and normalizes legacy /v1 paths', async () => {
+      const samplePng = photo('avatar-bytes-ok');
+      const res = await upload(anna.token, '/me/avatar', samplePng);
+      assert.equal(res.status, 200);
+      assert.match(res.body.avatarUrl, /^\/shared\/avatar\/[0-9a-f-]{36}\/[a-f0-9]{64}\.png$/);
+
+      // Immediate download must succeed with identical bytes (no setImmediate storage race)
+      const fetched = await fetch(`${env.base}${res.body.avatarUrl}`);
+      assert.equal(fetched.status, 200);
+      assert.equal(fetched.headers.get('content-type'), 'image/png');
+      const dlBuf = Buffer.from(await fetched.arrayBuffer());
+      assert.deepEqual(dlBuf, samplePng);
+
+      // Profile read returns avatarUrl and normalizes any legacy /v1/shared/avatar prefix
+      const prof = (await anna.get('/me/profile')).body;
+      assert.equal(prof.avatarUrl, res.body.avatarUrl);
+
+      await env.pool.query(
+        `UPDATE members SET avatar_url = $1 WHERE id = $2`,
+        [`/v1${res.body.avatarUrl}`, anna.id],
+      );
+      const profNorm = (await anna.get('/me/profile')).body;
+      assert.equal(profNorm.avatarUrl, res.body.avatarUrl);
+    });
+
+    it('marks unread notifications read cleanly via /notifications/mark-all-read and excludes suppressed items', async () => {
+      await env.pool.query(
+        `INSERT INTO notifications (member_id, category, priority, status, title, body, idempotency_key)
+         VALUES ($1, 'medication_reminder', 'high', 'sent', 'Time for Med A', 'Take now', 'test-n1'),
+                ($1, 'medication_reminder', 'high', 'suppressed', 'Time for Med B', 'Suppressed', 'test-n2')`,
+        [anna.id],
+      );
+      const before = (await anna.get('/notifications')).body.notifications;
+      assert.equal(before.some((n) => n.title === 'Time for Med B'), false, 'suppressed notifications omitted by default');
+      assert.equal(before.some((n) => n.title === 'Time for Med A' && n.status === 'sent'), true);
+
+      const markRes = await anna.post('/notifications/mark-all-read', {});
+      assert.equal(markRes.status, 200);
+      assert.ok(markRes.body.updatedCount >= 1);
+
+      const after = (await anna.get('/notifications')).body.notifications;
+      assert.equal(after.filter((n) => n.status !== 'read' && n.status !== 'dismissed').length, 0);
     });
   });
 });

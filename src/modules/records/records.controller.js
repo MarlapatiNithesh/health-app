@@ -60,7 +60,7 @@ export class RecordsController {
     const expires = Date.now() + 24 * 3_600_000;
     const payload = Buffer.from(JSON.stringify({ m: req.memberId, f: from, t: to, e: expires })).toString('base64url');
     const sig = crypto.createHmac('sha256', this.signingSecret).update(payload).digest('base64url');
-    return { url: `${req.protocol}://${req.get('host')}/v1/shared/summary/${payload}.${sig}`, expiresAt: new Date(expires).toISOString() };
+    return { url: `${req.protocol}://${req.get('host')}/shared/summary/${payload}.${sig}`, expiresAt: new Date(expires).toISOString() };
   }
 
   createSummaryLink = async (req, res) => {
@@ -183,5 +183,33 @@ export class RecordsController {
   resolveShared = async (req, res) => {
     res.set('Cache-Control', 'no-store');
     res.json({ status: 'ok', ...(await this.shares.resolve(req.params.token)) });
+  };
+
+  // Public signed summary PDF link created by createSummaryLink / sendSummaryToDoctor.
+  openSummaryLink = async (req, res) => {
+    const raw = String(req.params.token || '');
+    const dot = raw.indexOf('.');
+    if (dot <= 0 || dot === raw.length - 1) {
+      throw new ApplicationError('Invalid summary link', 400, 'invalid_token');
+    }
+    const payload = raw.slice(0, dot);
+    const sig = raw.slice(dot + 1);
+    const expected = crypto.createHmac('sha256', this.signingSecret).update(payload).digest('base64url');
+    const a = Buffer.from(sig);
+    const b = Buffer.from(expected);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      throw new ApplicationError('Invalid or tampered summary link', 404, 'invalid_token');
+    }
+    let claims;
+    try {
+      claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    } catch {
+      throw new ApplicationError('Invalid summary link', 400, 'invalid_token');
+    }
+    if (!claims?.m || !claims?.f || !claims?.t || !claims?.e || Date.now() > claims.e) {
+      throw new ApplicationError('This summary link has expired', 410, 'link_expired');
+    }
+    const summary = await this.records.getRangeSummary(claims.m, { from: claims.f, to: claims.t });
+    this.#sendPdf(res, await renderRecordsSummaryPdf({ summary }), `fitsure-records-${summary.from}-to-${summary.to}.pdf`);
   };
 }

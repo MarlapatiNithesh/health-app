@@ -46,14 +46,14 @@ describe('API documentation (OpenAPI)', () => {
 
   it('every route in the route files is documented', async () => {
     const files = {
-      'auth/auth.routes.js': ['/auth'], 'dashboard/dashboard.routes.js': ['/v1/me'], 'medication/medication.routes.js': ['/v1/me/care'],
-      'records/records.routes.js': ['/v1/me/records'], 'vitals/vitals.routes.js': ['/v1/me/vitals'], 'emergency/emergency.routes.js': ['/v1/me/emergency'],
+      'auth/auth.routes.js': ['/auth'], 'dashboard/dashboard.routes.js': ['/me'], 'medication/medication.routes.js': ['/me/care'],
+      'records/records.routes.js': ['/me/records'], 'vitals/vitals.routes.js': ['/me/vitals'], 'emergency/emergency.routes.js': ['/me/emergency'],
     };
     const undocumented = [];
     for (const [file, [prefix]] of Object.entries(files)) {
       const source = await readFile(new URL(`../src/modules/${file}`, import.meta.url), 'utf8');
       for (const [, method, route] of source.matchAll(/router\.(get|post|put|patch|delete)\(\s*'([^']*)'/g)) {
-        let full = (file === 'records/records.routes.js' && route === '/:token' ? '/v1/shared' : prefix) + (route === '/' || route === '/:token' ? '' : route);
+        let full = (file === 'records/records.routes.js' && route === '/:token' ? '/shared' : prefix) + (route === '/' || route === '/:token' ? '' : route);
         if (route === '/:token') full += '/:token';
         const key = full.replace(/:(\w+)/g, '{$1}').replace(/\/oauth\/(google|facebook)\/callback$/, '/oauth/{provider}/callback');
         const documented = openapi.paths[key]?.[method]

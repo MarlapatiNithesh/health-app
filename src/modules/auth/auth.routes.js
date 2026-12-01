@@ -14,7 +14,7 @@ export function createAuthRouter(authController, { jwtSecret = null, memberRepo 
   const oauthLimit   = rateLimit({ keyPrefix: 'oauth',   windowMs: 60_000,  max: 20 });
 
   // ── Email / password ──────────────────────────────────────────
-  router.post(['/signup', '/register'], signupLimit, asyncHandler(authController.signup));
+  router.post('/signup',           signupLimit, asyncHandler(authController.signup));
   router.post('/login',           loginLimit,  asyncHandler(authController.login));
   router.post('/verify-email',    asyncHandler(authController.verifyEmail));
   router.post('/resend-verification', forgotLimit, asyncHandler(authController.resendVerification));
@@ -35,7 +35,6 @@ export function createAuthRouter(authController, { jwtSecret = null, memberRepo 
   router.get('/oauth/:provider/url', oauthLimit, asyncHandler(authController.oauthUrl));
   // SDK-token flow (mobile apps post the provider id/access token)
   router.post('/oauth/google',   oauthLimit, asyncHandler(authController.googleLogin));
-  router.post(['/google', '/auth/google'], oauthLimit, asyncHandler(authController.googleLogin));
   router.post('/oauth/facebook', oauthLimit, asyncHandler(authController.facebookLogin));
   // Authorization-code flow (web redirect posts the ?code=...)
   router.post('/oauth/google/callback',   oauthLimit, asyncHandler(authController.googleCodeLogin));

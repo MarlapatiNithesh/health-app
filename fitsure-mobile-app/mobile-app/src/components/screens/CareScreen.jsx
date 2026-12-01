@@ -50,11 +50,16 @@ export function CareScreen({ openAddMedModal }) {
   const [guardianPortalData, setGuardianPortalData] = useState(null); // { token, initialData }
 
   const { data, loading, error, reload } = useLiveData(async () => {
-    const [plan, meds] = await Promise.all([api.getCarePlan(), api.listCareMedications().catch(() => null)]);
-    return { plan, medicines: meds?.items ?? [] };
+    const [plan, meds, watching] = await Promise.all([
+      api.getCarePlan(),
+      api.listCareMedications().catch(() => null),
+      api.getGuardedPatients().catch(() => null),
+    ]);
+    return { plan, medicines: meds?.items ?? [], watching: watching?.patients ?? [] };
   });
   const plan = data?.plan ?? null;
   const medicines = data?.medicines ?? [];
+  const watching = data?.watching ?? [];
   const doses = plan?.medication?.items ?? [];
   const taken = plan?.medication?.taken ?? 0;
   const total = plan?.medication?.total ?? 0;
@@ -199,6 +204,66 @@ export function CareScreen({ openAddMedModal }) {
           </button>
         </div>
       </div>
+
+      {/* People You Guard: synced alerts & refills for anyone who added you as Guardian */}
+      {watching.length > 0 && (
+        <section className="space-y-2">
+          {watching.map((p) => {
+            const hasLow = (p.lowMedicines?.length ?? 0) > 0;
+            const hasMissed = (p.overdueDoses?.length ?? 0) > 0;
+            return (
+              <div key={p.patientId} className={`rounded-2xl p-3.5 shadow-soft border ${hasLow || hasMissed || p.openRefill ? 'bg-amber-50/90 border-amber-200' : 'bg-white border-neutral-100'}`}>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <div className="min-w-0">
+                    <h4 className="text-xs font-black text-neutral-900 truncate">🛡️ Caring for {p.patientName}</h4>
+                    <p className="text-[10px] text-neutral-500 capitalize">Guardian ({p.relationship || 'family'})</p>
+                  </div>
+                  <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full shrink-0 ${hasLow ? 'bg-red-100 text-red-700' : hasMissed ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'}`}>
+                    {hasLow ? `${p.lowMedicines.length} refill${p.lowMedicines.length === 1 ? '' : 's'} needed` : hasMissed ? 'Dose overdue' : 'All clear'}
+                  </span>
+                </div>
+                {hasLow && (
+                  <div className="space-y-1 mb-2">
+                    {p.lowMedicines.map((m) => (
+                      <div key={m.id} className="flex items-center justify-between text-[11px] bg-white rounded-lg px-2.5 py-1.5 border border-amber-100">
+                        <span className="font-bold text-neutral-900 truncate">{m.name}{m.dosage ? ` ${m.dosage}` : ''}</span>
+                        <span className="font-semibold text-red-600 shrink-0">{m.remaining != null ? `${m.remaining} ${m.unit} left` : 'Low'}{m.daysLeft != null ? ` · ~${m.daysLeft}d` : ''}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {hasMissed && (
+                  <p className="text-[11px] font-semibold text-amber-900 bg-white rounded-lg px-2.5 py-1.5 border border-amber-100 mb-2">
+                    ⏰ {p.overdueDoses[0].detail}
+                  </p>
+                )}
+                {(hasLow || p.openRefill) && (
+                  <button
+                    type="button"
+                    disabled={busyId === `watch:${p.patientId}`}
+                    onClick={async () => {
+                      try {
+                        setBusyId(`watch:${p.patientId}`);
+                        const res = p.openRefill?.token
+                          ? await api.getGuardianRefillByToken(p.openRefill.token)
+                          : await api.startGuardianOrderForPatient(p.patientId, { urgency: 'critical' });
+                        setGuardianPortalData({ token: res.token, initialData: res });
+                      } catch (err) {
+                        showToast(err?.message || 'Could not open refill portal');
+                      } finally {
+                        setBusyId(null);
+                      }
+                    }}
+                    className="w-full py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs cursor-pointer"
+                  >
+                    {busyId === `watch:${p.patientId}` ? 'Loading…' : `Order Refill for ${p.patientName}`}
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </section>
+      )}
 
       {/* Next dose: the one thing to act on */}
       {nextDose && (

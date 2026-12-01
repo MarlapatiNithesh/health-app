@@ -5,12 +5,25 @@ import { getHealthConsentStorageKeys, getHealthMemberId } from '../utils/healthC
 
 const AuthContext = createContext(null);
 
+const normalizeMemberAsset = (m) => {
+  if (!m || typeof m !== 'object') return m;
+  const raw = m.avatarUrl ?? m.profile?.avatarUrl;
+  if (typeof raw !== 'string') return m;
+  const clean = raw.replace(/^\/v1(?=\/shared\/)/, '');
+  if (clean === raw && !m.profile?.avatarUrl) return m;
+  return {
+    ...m,
+    avatarUrl: clean,
+    ...(m.profile ? { profile: { ...m.profile, avatarUrl: clean } } : {}),
+  };
+};
+
 export function AuthProvider({ children }) {
   const [token, setToken] = useState(() => localStorage.getItem('wellness_token') || '');
   const [member, setMember] = useState(() => {
     try {
       const saved = localStorage.getItem('wellness_member');
-      return saved ? JSON.parse(saved) : null;
+      return saved ? normalizeMemberAsset(JSON.parse(saved)) : null;
     } catch {
       return null;
     }
@@ -236,7 +249,18 @@ export function AuthProvider({ children }) {
 
   const requestHealthPermissions = () => {
     if (typeof window !== 'undefined' && window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
-      window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'REQUEST_HEALTH_PERMISSIONS' }));
+      const mId = getHealthMemberId(member);
+      let saved = [];
+      try {
+        const raw = localStorage.getItem(getHealthConsentStorageKeys(mId).selected);
+        if (raw && raw !== '[object Object]') saved = JSON.parse(raw);
+      } catch {}
+      window.ReactNativeWebView.postMessage(JSON.stringify({
+        type: 'REQUEST_HEALTH_PERMISSIONS',
+        memberId: String(mId),
+        authToken: token,
+        permissions: Array.isArray(saved) && saved.length > 0 ? saved : undefined,
+      }));
     }
   };
 
@@ -276,10 +300,19 @@ export function AuthProvider({ children }) {
   useEffect(() => {
     if (token) {
       api.getProfile()
-        .then((data) => {
+        .then((raw) => {
+          const data = normalizeMemberAsset(raw);
           if (data) {
-            setMember(prev => ({ ...(prev || {}), ...data }));
-            localStorage.setItem('wellness_member', JSON.stringify(data));
+            setMember(prev => {
+              const merged = normalizeMemberAsset({ ...(prev || {}), ...data });
+              localStorage.setItem('wellness_member', JSON.stringify(merged));
+              toNative('SAVE_AUTH_SESSION', {
+                token,
+                refreshToken: (() => { try { return localStorage.getItem('wellness_refresh') || null; } catch { return null; } })(),
+                member: merged,
+              });
+              return merged;
+            });
           }
         })
         .catch((err) => {
@@ -351,7 +384,7 @@ export function AuthProvider({ children }) {
         const parts = fullName.split(/\s+/).filter(Boolean);
         const firstName = memberData?.firstName || updates?.firstName || parts[0] || prev?.firstName || '';
         const lastName = memberData?.lastName || updates?.lastName || parts.slice(1).join(' ') || prev?.lastName || '';
-        const next = {
+        const next = normalizeMemberAsset({
           ...prev,
           ...memberData,
           fullName,
@@ -361,8 +394,13 @@ export function AuthProvider({ children }) {
           biologicalSex: memberData?.gender || updates?.gender || prev?.gender,
           heightCm: memberData?.heightCm ?? updates?.heightCm ?? prev?.heightCm,
           weightKg: memberData?.weightKg ?? updates?.weightKg ?? prev?.weightKg,
-        };
+        });
         localStorage.setItem('wellness_member', JSON.stringify(next));
+        toNative('SAVE_AUTH_SESSION', {
+          token: localStorage.getItem('wellness_token') || token || '',
+          refreshToken: (() => { try { return localStorage.getItem('wellness_refresh') || null; } catch { return null; } })(),
+          member: next,
+        });
         return next;
       });
       return memberData;
@@ -446,7 +484,18 @@ export function AuthProvider({ children }) {
         logout,
         updateMemberProfile,
         patchMember: (patch) => setMember((prev) => { const next = { ...(prev || {}), ...patch }; try { localStorage.setItem('wellness_member', JSON.stringify(next)); } catch { /* not saved locally */ } return next; }),
-        setMemberAvatar: (avatarUrl) => setMember((prev) => { const next = { ...(prev || {}), avatarUrl }; try { localStorage.setItem('wellness_member', JSON.stringify(next)); } catch { /* not saved locally */ } return next; }),
+        setMemberAvatar: (avatarUrl) => setMember((prev) => {
+          const next = normalizeMemberAsset({ ...(prev || {}), avatarUrl });
+          try {
+            localStorage.setItem('wellness_member', JSON.stringify(next));
+            toNative('SAVE_AUTH_SESSION', {
+              token: localStorage.getItem('wellness_token') || token || '',
+              refreshToken: (() => { try { return localStorage.getItem('wellness_refresh') || null; } catch { return null; } })(),
+              member: next,
+            });
+          } catch { /* not saved locally */ }
+          return next;
+        }),
         livaPoints,
         setLivaPoints,
         habits,

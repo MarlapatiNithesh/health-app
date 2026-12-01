@@ -8,7 +8,19 @@ export default defineConfig({
     port: 5173,
     host: '0.0.0.0',
     proxy: {
-      '/v1': {
+      '/auth': {
+        target: 'http://127.0.0.1:4000',
+        changeOrigin: true,
+      },
+      '/me': {
+        target: 'http://127.0.0.1:4000',
+        changeOrigin: true,
+      },
+      '/shared': {
+        target: 'http://127.0.0.1:4000',
+        changeOrigin: true,
+      },
+      '/webhooks': {
         target: 'http://127.0.0.1:4000',
         changeOrigin: true,
       },

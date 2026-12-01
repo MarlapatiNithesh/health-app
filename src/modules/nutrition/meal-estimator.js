@@ -7,6 +7,40 @@ const PLAUSIBLE_RATIO = { min: 0.5, max: 2 };
 
 const FRACTIONS = { '\u00bc': 0.25, '\u00bd': 0.5, '\u00be': 0.75 };
 
+// Typical cooked bulk density (g / cm³) per foodType used to cross-check 3D volume estimates.
+export const BULK_DENSITY_G_PER_CM3 = Object.freeze({
+  protein: 1.02,
+  grain_starch: 0.78,
+  vegetable: 0.52,
+  fruit: 0.75,
+  dairy: 0.98,
+  fat_oil: 0.88,
+  sweet_dessert: 0.85,
+  beverage: 1.0,
+  mixed_dish: 0.92,
+  other: 0.85,
+});
+
+function calibratePortionGrams(item) {
+  const rawGrams = Math.round(item.grams);
+  if (item.volumeCm3 == null || item.volumeCm3 <= 0) {
+    return { grams: rawGrams, volumetricGrams: null, densityGPerCm3: null };
+  }
+  const foodType = item.foodType ?? 'other';
+  const expectedDensity = BULK_DENSITY_G_PER_CM3[foodType] ?? BULK_DENSITY_G_PER_CM3.other;
+  const volumetricGrams = Math.max(5, Math.round(item.volumeCm3 * expectedDensity));
+  // Guard only extreme volume-to-mass contradictions while preserving valid lightweight items (leafy greens, puffs).
+  const minBound = Math.max(5, Math.round(volumetricGrams * 0.35));
+  const maxBound = Math.min(3000, Math.round(volumetricGrams * 2.4));
+  const clampedGrams = rawGrams < minBound
+    ? Math.round((rawGrams + volumetricGrams) / 2)
+    : rawGrams > maxBound
+      ? Math.round((rawGrams + volumetricGrams) / 2)
+      : rawGrams;
+  const densityGPerCm3 = Math.round((clampedGrams / item.volumeCm3) * 100) / 100;
+  return { grams: clampedGrams, volumetricGrams, densityGPerCm3 };
+}
+
 /**
  * What one serving of a food weighs, from the household measure the model gave ("2 pieces", "1.5 cups", "3/4 cup")
  * and the estimated weight. "2 pieces" at 220 g is 110 g per piece. If no amount can be read, one serving is the whole portion.
@@ -41,9 +75,18 @@ export function sumNutrition(parts) {
 
 function trustworthy(match, estimate) {
   if (!match) return false;
-  if (!estimate?.calories || !match.per100g.calories) return true; // nothing to compare against
+  if (!estimate?.calories || estimate.calories < 15 || !match.per100g.calories) return true; // trust USDA when AI estimate is blank or near-zero
   const ratio = match.per100g.calories / estimate.calories;
   return ratio >= PLAUSIBLE_RATIO.min && ratio <= PLAUSIBLE_RATIO.max;
+}
+
+function normalizeFallbackPer100g(per100g, foodType) {
+  if (!per100g) return per100g;
+  const macroKcal = Math.round(4 * (per100g.proteinG ?? 0) + 4 * (per100g.carbsG ?? 0) + 9 * (per100g.fatG ?? 0));
+  if (foodType !== 'beverage' && per100g.calories < 15 && macroKcal >= 20) {
+    return { ...per100g, calories: macroKcal };
+  }
+  return per100g;
 }
 
 /**
@@ -56,21 +99,27 @@ export async function estimateMeal(items, database) {
   const resolved = await Promise.all(items.map(async (item) => {
     const match = database ? await database.lookup(item.databaseQuery).catch(() => null) : null;
     const useDatabase = trustworthy(match, item.per100g);
-    const per100g = useDatabase ? match.per100g : item.per100g;
+    const per100g = useDatabase ? match.per100g : normalizeFallbackPer100g(item.per100g, item.foodType);
+    const portion = calibratePortionGrams(item);
     return {
       name: item.name,
       foodType: item.foodType ?? 'other',
       household: item.household || null,
-      ...servingFrom(item.household, item.grams),
+      ...servingFrom(item.household, portion.grams),
       cooking: item.cooking || null,
-      grams: Math.round(item.grams),
+      grams: portion.grams,
       gramsRange: [Math.round(item.gramsLow), Math.round(item.gramsHigh)],
+      ...(item.volumeCm3 != null ? { volumeCm3: Math.round(item.volumeCm3) } : {}),
+      ...(portion.volumetricGrams != null ? { volumetricGrams: portion.volumetricGrams } : {}),
+      ...(portion.densityGPerCm3 != null ? { densityGPerCm3: portion.densityGPerCm3 } : {}),
+      ...(item.estimatedDepthCm != null ? { estimatedDepthCm: Math.round(item.estimatedDepthCm * 10) / 10 } : {}),
+      ...(item.scaleReference ? { scaleReference: item.scaleReference } : {}),
       confidence: Math.round(item.confidence * 100) / 100,
       source: useDatabase
         ? { type: 'usda', fdcId: match.fdcId, description: match.description, dataType: match.dataType }
         : { type: 'ai_estimate', note: match ? 'The closest database entry did not look like the same food' : 'No close match in the food database' },
       per100g,
-      nutrition: atWeight(per100g, item.grams),
+      nutrition: atWeight(per100g, portion.grams),
       low: atWeight(per100g, item.gramsLow),
       high: atWeight(per100g, item.gramsHigh),
     };

@@ -552,13 +552,23 @@ export class WearableRepository {
     return result.rows;
   }
 
-  async touchLastData(memberId, provider, client = this.pool) {
+  async touchLastData(memberId, provider, client = this.pool, metrics = null) {
     if (!memberId || !provider) return;
+    const metricList = Array.isArray(metrics) && metrics.length > 0
+      ? metrics.map((m) => String(m).toLowerCase())
+      : null;
     await client.query(
       `UPDATE wearable_links
-       SET last_data_at = now(), updated_at = now()
+       SET last_data_at = now(),
+           last_sync_at = now(),
+           updated_at = now(),
+           metrics_provided = CASE
+             WHEN $3::text[] IS NOT NULL AND cardinality($3::text[]) > 0 THEN
+               ARRAY(SELECT DISTINCT x FROM unnest(COALESCE(metrics_provided, '{}'::text[]) || $3::text[]) AS x)
+             ELSE metrics_provided
+           END
        WHERE member_id = $1 AND provider = $2 AND status != 'disconnected'`,
-      [memberId, provider.toLowerCase()],
+      [memberId, provider.toLowerCase(), metricList],
     );
   }
 

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { api, localDateKey } from '../../services/api';
 import { useLiveData } from '../../hooks/useLiveData';
 import { tidyLabel, to12h } from '../../utils/clock';
@@ -32,6 +32,23 @@ export function HomeScreen({
   const [countEdit, setCountEdit] = useState(null); // { id, text } while typing a tablet count in My Medicines
   const [voiceAlertItem, setVoiceAlertItem] = useState(null);
   const [guardianPortalData, setGuardianPortalData] = useState(null);
+  const [bleLive, setBleLive] = useState({ bpm: null, spo2: null, ts: 0 });
+
+  useEffect(() => {
+    if (!isNative) return undefined;
+    const onBle = (e) => {
+      const { event, data } = e.detail || {};
+      if (event === 'heartRate' && data?.bpm) {
+        setBleLive((prev) => ({ ...prev, bpm: data.bpm, ts: data.ts || Date.now() }));
+      } else if (event === 'spo2' && data?.percent != null) {
+        setBleLive((prev) => ({ ...prev, spo2: data.percent, ts: data.ts || Date.now() }));
+      } else if (event === 'state' && data?.state === 'disconnected') {
+        setBleLive({ bpm: null, spo2: null, ts: 0 });
+      }
+    };
+    window.addEventListener('nativeBle', onBle);
+    return () => window.removeEventListener('nativeBle', onBle);
+  }, []);
 
   const showToast = (msg) => {
     setMealToast(msg);
@@ -40,16 +57,31 @@ export function HomeScreen({
 
   // Today's dashboard and the care plan come straight from the server and reload after every change.
   const { data: live, error: loadError, reload: fetchDashboardData } = useLiveData(async () => {
-    const [dashboard, carePlan, meds, stats, history, summary] = await Promise.all([
+    const [dashboard, carePlan, meds, stats, history, summary, watching] = await Promise.all([
       api.getTodayDashboard(),
       api.getCarePlan().catch(() => null),
       api.listCareMedications().catch(() => null),
       api.getNutritionStats(7).catch(() => null),
       api.getCareHistory(7).catch(() => null),
       api.getDailySummary().catch(() => null),
+      api.getGuardedPatients().catch(() => null),
     ]);
-    return { dashboard, carePlan, medicines: meds?.items ?? [], stats, history, summary: summary?.data ?? null };
+    return {
+      dashboard,
+      carePlan,
+      medicines: meds?.items ?? [],
+      stats,
+      history,
+      summary: summary?.data ?? null,
+      watching: watching?.patients ?? [],
+    };
   });
+
+  useEffect(() => {
+    const onCareUpdated = () => fetchDashboardData?.();
+    window.addEventListener('fitsure:care-updated', onCareUpdated);
+    return () => window.removeEventListener('fitsure:care-updated', onCareUpdated);
+  }, [fetchDashboardData]);
   const dashboard = live?.dashboard ?? null;
 
   // Meals, protein and doses for the day picked in the calendar
@@ -68,6 +100,7 @@ export function HomeScreen({
       setActionLoadingId(doseId);
       await api.takeCareDose(doseId);
       showToast(`✓ ${name || 'Medication'} marked as taken!`);
+      window.dispatchEvent(new Event('fitsure:care-updated'));
       await fetchDashboardData();
     } catch (err) {
       showToast(err?.message || 'Could not update dose');
@@ -82,6 +115,7 @@ export function HomeScreen({
       setActionLoadingId(doseId);
       await api.snoozeCareDose(doseId, 15);
       showToast(`⏰ ${name || 'Dose'} snoozed for 15 minutes.`);
+      window.dispatchEvent(new Event('fitsure:care-updated'));
       await fetchDashboardData();
     } catch (err) {
       showToast(err?.message || 'Could not snooze dose');
@@ -217,11 +251,15 @@ export function HomeScreen({
   const essentialsTotal = dashboard?.essentials?.total ?? (essentialsItems.length || 0);
   const percentDone = essentialsTotal > 0 ? Math.round((essentialsDone / essentialsTotal) * 100) : 0;
 
-  // Real telemetry metrics
+  // Real telemetry metrics (DB + live native Health Connect / BLE bridge overlay for today)
   const telemetry = dashboard?.recentActivity || {};
-  const stepsCount = telemetry.steps || 0;
-  const caloriesBurned = telemetry.calories || 0;
-  const heartRateBpm = dashboard?.heartRate?.bpm || null;
+  const nativeTodaySteps = Number(nativeTelemetry?.today?.steps ?? nativeTelemetry?.health?.steps?.today ?? 0) || 0;
+  const nativeTodayCal = Number(nativeTelemetry?.today?.activeCalories ?? nativeTelemetry?.health?.calories?.activeToday ?? 0) || 0;
+  const nativeTodayDist = Number(nativeTelemetry?.today?.distanceM ?? nativeTelemetry?.health?.distance?.todayMeters ?? 0) || 0;
+  const nativeTodayHr = nativeTelemetry?.health?.heartRate?.latest ?? nativeTelemetry?.today?.heartRate?.latest ?? null;
+  const stepsCount = Math.max(telemetry.steps || 0, nativeTodaySteps);
+  const caloriesBurned = Math.max(telemetry.calories || 0, nativeTodayCal);
+  const heartRateBpm = bleLive.bpm || dashboard?.heartRate?.bpm || nativeTodayHr || null;
   const stepsGoal = dashboard?.weeklyProgress?.stepsGoal || 8000;
 
   // Everything that needs attention in one list: due doses and readings first, then medicines running low or finished
@@ -252,7 +290,7 @@ export function HomeScreen({
   const shownSteps = isToday ? Math.max(stepsCount, summaryDay?.steps ?? 0) : (summaryDay?.steps ?? pickedDay?.steps ?? 0);
   const shownCalories = isToday ? Math.max(caloriesBurned, Math.round(summaryDay?.calories ?? 0)) : Math.round(summaryDay?.calories ?? pickedDay?.calories ?? 0);
   const shownWater = dayView?.nutrition?.water?.glasses ?? (isToday ? waterGlasses : (pickedDay?.waterGlasses ?? 0));
-  const shownMeters = isToday ? Math.max(telemetry.distanceMeters ?? 0, summaryDay?.distance ?? 0) : (summaryDay?.distance ?? pickedDay?.distanceMeters ?? 0);
+  const shownMeters = isToday ? Math.max(telemetry.distanceMeters ?? 0, nativeTodayDist, summaryDay?.distance ?? 0) : (summaryDay?.distance ?? pickedDay?.distanceMeters ?? 0);
   const shownKm = (shownMeters / 1000).toFixed(1);
   const shownHeartRate = isToday ? heartRateBpm : (summaryDay?.heartRate ? Math.round(summaryDay.heartRate) : null);
   const lastStepsDay = [...summaryDays].filter((d) => d.steps > 0 && d.date < selectedDate).sort((x, y) => y.date.localeCompare(x.date))[0] ?? null;
@@ -343,7 +381,91 @@ export function HomeScreen({
             </button>
           </div>
         </section>
-      ) : refillAlerts.length > 0 ? (
+      ) : null}
+
+      {/* Guardian Care Watch: synced alerts when someone who added you as their guardian needs a refill or missed a dose */}
+      {(live?.watching ?? []).length > 0 && (
+        <section className="space-y-2">
+          {(live?.watching ?? []).map((p) => {
+            const hasLow = (p.lowMedicines?.length ?? 0) > 0;
+            const hasMissed = (p.overdueDoses?.length ?? 0) > 0;
+            const needsAction = hasLow || hasMissed || Boolean(p.openRefill);
+            return (
+              <div
+                key={p.patientId}
+                className={`rounded-2xl p-3.5 shadow-soft border ${needsAction ? 'bg-amber-50/90 border-amber-200' : 'bg-white border-neutral-100'}`}
+              >
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-base">🛡️</span>
+                    <div className="min-w-0">
+                      <h5 className="text-xs font-black text-neutral-900 truncate">
+                        Caring for {p.patientName}
+                      </h5>
+                      <p className="text-[10px] text-neutral-500 capitalize">
+                        Guardian ({p.relationship || 'family'})
+                      </p>
+                    </div>
+                  </div>
+                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold shrink-0 ${needsAction ? 'bg-red-100 text-red-700' : 'bg-emerald-100 text-emerald-700'}`}>
+                    {hasLow ? `${p.lowMedicines.length} Low Stock` : hasMissed ? 'Dose Overdue' : p.latestOrdered ? 'Refill Ordered ✓' : 'All Clear'}
+                  </span>
+                </div>
+
+                {hasLow && (
+                  <div className="space-y-1 mb-2">
+                    {p.lowMedicines.slice(0, 3).map((m) => (
+                      <div key={m.id} className="flex items-center justify-between text-[11px] bg-white/90 rounded-lg px-2.5 py-1.5 border border-amber-100">
+                        <span className="font-bold text-neutral-900 truncate">{m.name}{m.dosage ? ` ${m.dosage}` : ''}</span>
+                        <span className="font-bold text-red-600 shrink-0">
+                          {m.remaining != null ? `${m.remaining} left` : 'Low'}{m.daysLeft != null ? ` · ~${m.daysLeft}d` : ''}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {hasMissed && (
+                  <p className="text-[11px] font-semibold text-amber-900 bg-white/80 rounded-lg px-2.5 py-1.5 border border-amber-100 mb-2">
+                    ⏰ {p.overdueDoses[0].detail}
+                  </p>
+                )}
+
+                {!hasLow && !hasMissed && p.latestOrdered && (
+                  <p className="text-[10px] font-semibold text-emerald-800 mb-1.5">
+                    ✓ Refill ordered via {String(p.latestOrdered.orderedChannel || '').replaceAll('_', ' ')} (ETA: {p.latestOrdered.deliveryEta || '1-2 Days'})
+                  </p>
+                )}
+
+                {(hasLow || p.openRefill) && (
+                  <button
+                    type="button"
+                    disabled={actionLoadingId === `guard-order:${p.patientId}`}
+                    onClick={async () => {
+                      try {
+                        setActionLoadingId(`guard-order:${p.patientId}`);
+                        const res = p.openRefill?.token
+                          ? await api.getGuardianRefillByToken(p.openRefill.token)
+                          : await api.startGuardianOrderForPatient(p.patientId, { urgency: 'critical' });
+                        setGuardianPortalData({ token: res.token, initialData: res });
+                      } catch (err) {
+                        showToast(err?.message || 'Could not open guardian refill portal');
+                      } finally {
+                        setActionLoadingId(null);
+                      }
+                    }}
+                    className="w-full py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs shadow-xs active:scale-95 transition cursor-pointer"
+                  >
+                    {actionLoadingId === `guard-order:${p.patientId}` ? 'Opening refill…' : 'Order Refill for ' + p.patientName}
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </section>
+      )}
+
+      {allMedicationsCount === 0 && refillAlerts.length === 0 ? null : refillAlerts.length > 0 ? (
         <section className="bg-red-50/95 border-2 border-red-200 rounded-2xl p-3.5 shadow-soft">
           <div
             role="button"
@@ -947,7 +1069,7 @@ export function HomeScreen({
           </div>
           <span className="text-[9px] text-emerald-600 font-medium block mt-1">
             {shownHeartRate
-              ? (isToday ? `Recorded ${dashboard?.heartRate?.at ? new Date(dashboard.heartRate.at).toLocaleString('en-US', { weekday: 'short', hour: 'numeric', minute: '2-digit' }) : 'earlier'}` : 'Average that day')
+              ? (bleLive.bpm ? 'Live over BLE' : (isToday ? `Recorded ${dashboard?.heartRate?.at ? new Date(dashboard.heartRate.at).toLocaleString('en-US', { weekday: 'short', hour: 'numeric', minute: '2-digit' }) : 'earlier'}` : 'Average that day'))
               : 'No heart rate recorded'}
           </span>
         </div>

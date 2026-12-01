@@ -16,7 +16,7 @@ export function createHealthRouter(controller, jwtSecret) {
   router.put('/phone-health/connection', asyncHandler((request, response) =>
     controller.updatePhoneHealthConnection(request, response)));
 
-  router.post(['/phone-health/sync', '/sync'], asyncHandler((request, response) =>
+  router.post('/phone-health/sync', asyncHandler((request, response) =>
     controller.syncPhoneHealth(request, response)));
 
   router.post('/health/manual', asyncHandler((request, response) =>

@@ -142,6 +142,7 @@ export async function createTestEnv({
 
   const close = async () => {
     await new Promise((resolve) => server.close(resolve));
+    await app.locals?.drainBackground?.();
     await pool.end();
     if (owner !== pool) await owner.end();
     if (reuse || process.env.BENCH_KEEP === '1') console.log(`KEPT_DB ${dbName}`);

@@ -11,12 +11,12 @@ describe('Vitals & telemetry screen', () => {
   let env; let anna;
   before(async () => { env = await createTestEnv({ clock: '09:41' }); anna = await seedAnna(env, { appointments: false }); });
   after(async () => { await env.close(); });
-  const dash = async () => (await anna.get('/v1/me/vitals')).body;
+  const dash = async () => (await anna.get('/me/vitals')).body;
 
   it('requires authentication and consent', async () => {
-    assert.equal((await env.api('GET', '/v1/me/vitals')).status, 401);
+    assert.equal((await env.api('GET', '/me/vitals')).status, 401);
     const noConsent = await env.createUser({ consent: false });
-    assert.equal((await env.api('GET', '/v1/me/vitals', noConsent.token)).body.error.code, 'consent_required');
+    assert.equal((await env.api('GET', '/me/vitals', noConsent.token)).body.error.code, 'consent_required');
   });
 
   it('header: "Watch synced today, 09:32"', async () => {
@@ -45,7 +45,7 @@ describe('Vitals & telemetry screen', () => {
       `INSERT INTO timeseries (member_id, provider, metric_type, aggregation, recorded_at, local_date, value, unit) VALUES
        ($1,'garmin','resting_heart_rate','instant',$2,$3,112,'bpm'), ($1,'garmin','spo2','instant',$2,$3,91,'%')`,
       [other.id, env.now, new Intl.DateTimeFormat('en-CA', { timeZone: env.timeZone }).format(env.now)]);
-    const { watch } = (await env.api('GET', '/v1/me/vitals', other.token)).body;
+    const { watch } = (await env.api('GET', '/me/vitals', other.token)).body;
     assert.equal(watch.restingHeartRate.status, 'out_of_range');
     assert.equal(watch.spo2.status, 'out_of_range');
     assert.match(watch.spo2.note, /recheck/i);
@@ -77,7 +77,7 @@ describe('Vitals & telemetry screen', () => {
   });
 
   describe('Log a reading', () => {
-    const log = (body) => anna.post('/v1/me/vitals/readings', body);
+    const log = (body) => anna.post('/me/vitals/readings', body);
 
     it('logs blood pressure and shows it as the newest logged value', async () => {
       const r = await log({ metric: 'blood_pressure', systolic: 125, diastolic: 82 });
@@ -119,12 +119,12 @@ describe('Vitals & telemetry screen', () => {
 
     it('an urgent recent reading replaces the insight with "check your readings"', async () => {
       const fresh = await env.createUser();
-      await env.api('POST', '/v1/me/vitals/readings', fresh.token, { metric: 'blood_glucose', value: 55 });
+      await env.api('POST', '/me/vitals/readings', fresh.token, { metric: 'blood_glucose', value: 55 });
       await env.pool.query(
         `INSERT INTO timeseries (member_id, provider, metric_type, aggregation, recorded_at, local_date, value, unit)
          VALUES ($1,'garmin','steps','daily_total',$2,$3,100,'count')`,
         [fresh.id, env.now, new Intl.DateTimeFormat('en-CA', { timeZone: env.timeZone }).format(env.now)]);
-      assert.equal((await env.api('GET', '/v1/me/vitals', fresh.token)).body.insight.title, 'Check your latest readings');
+      assert.equal((await env.api('GET', '/me/vitals', fresh.token)).body.insight.title, 'Check your latest readings');
     });
 
     it('rejects implausible, malformed and out-of-window readings', async () => {
@@ -150,12 +150,12 @@ describe('Vitals & telemetry screen', () => {
 
   describe('reading history', () => {
     it('pages through blood pressure newest first, with the pair formatted as one value', async () => {
-      const first = (await anna.get('/v1/me/vitals/readings?metric=blood_pressure&limit=2')).body;
+      const first = (await anna.get('/me/vitals/readings?metric=blood_pressure&limit=2')).body;
       assert.equal(first.items.length, 2);
       assert.equal(first.hasMore, true);
       assert.match(first.items[0].value, /^\d+\/\d+$/);
       assert.ok(new Date(first.items[0].recordedAt) >= new Date(first.items[1].recordedAt));
-      const second = (await anna.get(`/v1/me/vitals/readings?metric=blood_pressure&limit=100&cursor=${encodeURIComponent(first.nextCursor)}`)).body;
+      const second = (await anna.get(`/me/vitals/readings?metric=blood_pressure&limit=100&cursor=${encodeURIComponent(first.nextCursor)}`)).body;
       assert.ok(second.items.length >= 1);
       const seen = new Set(first.items.map((i) => i.recordedAt));
       assert.ok(second.items.every((i) => !seen.has(i.recordedAt)), 'no overlap between pages');
@@ -163,46 +163,46 @@ describe('Vitals & telemetry screen', () => {
     });
 
     it('validates the query', async () => {
-      assert.equal((await anna.get('/v1/me/vitals/readings')).status, 422);
-      assert.equal((await anna.get('/v1/me/vitals/readings?metric=steps')).status, 422);
-      assert.equal((await anna.get('/v1/me/vitals/readings?metric=weight&limit=0')).status, 422);
-      assert.equal((await anna.get('/v1/me/vitals/readings?metric=weight&cursor=garbage')).body.error.code, 'invalid_cursor');
+      assert.equal((await anna.get('/me/vitals/readings')).status, 422);
+      assert.equal((await anna.get('/me/vitals/readings?metric=steps')).status, 422);
+      assert.equal((await anna.get('/me/vitals/readings?metric=weight&limit=0')).status, 422);
+      assert.equal((await anna.get('/me/vitals/readings?metric=weight&cursor=garbage')).body.error.code, 'invalid_cursor');
     });
   });
 
   describe('Accept the suggested walk', () => {
     it('creates today\'s task once and shows it on Today with progress from the watch', async () => {
       const key = (await dash()).insight.suggestion.key;
-      const first = await anna.post('/v1/me/vitals/insight/accept', { key });
+      const first = await anna.post('/me/vitals/insight/accept', { key });
       assert.equal(first.status, 200);
       assert.equal(first.body.alreadyAccepted, false);
       assert.deepEqual([first.body.task.title, first.body.task.target, first.body.task.unit], ['15 min gentle walk', 15, 'min']);
-      assert.equal((await anna.post('/v1/me/vitals/insight/accept', { key })).body.alreadyAccepted, true);
+      assert.equal((await anna.post('/me/vitals/insight/accept', { key })).body.alreadyAccepted, true);
       assert.equal((await env.pool.query("SELECT count(*)::int n FROM care_tasks WHERE member_id=$1 AND kind='activity'", [anna.id])).rows[0].n, 1);
       assert.equal((await dash()).insight.accepted, true);
 
-      const walk = (await anna.get('/v1/me/today')).body.essentials.items.find((i) => i.title === '15 min gentle walk');
+      const walk = (await anna.get('/me/today')).body.essentials.items.find((i) => i.title === '15 min gentle walk');
       assert.equal(walk.statusLabel, '0 of 15 min');
       await env.pool.query(
         `INSERT INTO timeseries (member_id, provider, metric_type, aggregation, recorded_at, local_date, value, unit)
          VALUES ($1,'garmin','active_minutes','interval',$2,$3,16,'min')`,
         [anna.id, env.now, new Intl.DateTimeFormat('en-CA', { timeZone: env.timeZone }).format(env.now)]);
       // When a row is inserted directly into the DB without HTTP, invalidate the cache if present
-      await anna.post('/v1/me/tasks/' + first.body.task.id + '/sync', {}).catch(() => {});
-      const done = (await anna.get('/v1/me/today?nocache=1')).body.essentials.items.find((i) => i.title === '15 min gentle walk');
+      await anna.post('/me/tasks/' + first.body.task.id + '/sync', {}).catch(() => {});
+      const done = (await anna.get('/me/today?nocache=1')).body.essentials.items.find((i) => i.title === '15 min gentle walk');
       assert.equal(done.status, 'done');
     });
 
     it('rejects a suggestion that is not on offer, and malformed keys', async () => {
-      assert.equal((await anna.post('/v1/me/vitals/insight/accept', { key: 'something_else' })).body.error.code, 'no_such_suggestion');
-      assert.equal((await anna.post('/v1/me/vitals/insight/accept', { key: 'Bad Key!' })).status, 422);
-      assert.equal((await anna.post('/v1/me/vitals/insight/accept', {})).status, 422);
+      assert.equal((await anna.post('/me/vitals/insight/accept', { key: 'something_else' })).body.error.code, 'no_such_suggestion');
+      assert.equal((await anna.post('/me/vitals/insight/accept', { key: 'Bad Key!' })).status, 422);
+      assert.equal((await anna.post('/me/vitals/insight/accept', {})).status, 422);
     });
   });
 
   it('a member with no data gets an empty-but-valid screen', async () => {
     const empty = await env.createUser();
-    const d = (await env.api('GET', '/v1/me/vitals', empty.token)).body;
+    const d = (await env.api('GET', '/me/vitals', empty.token)).body;
     assert.equal(d.syncedLabel, 'No watch connected');
     assert.equal(d.insight, null);
     assert.deepEqual(d.logged, []);
@@ -214,8 +214,8 @@ describe('Vitals & telemetry screen', () => {
 
   it('is isolated per member', async () => {
     const ben = await env.createUser();
-    const d = (await env.api('GET', '/v1/me/vitals', ben.token)).body;
+    const d = (await env.api('GET', '/me/vitals', ben.token)).body;
     assert.deepEqual(d.logged, []);
-    assert.equal((await env.api('GET', '/v1/me/vitals/readings?metric=blood_pressure', ben.token)).body.items.length, 0);
+    assert.equal((await env.api('GET', '/me/vitals/readings?metric=blood_pressure', ben.token)).body.items.length, 0);
   });
 });

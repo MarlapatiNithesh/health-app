@@ -33,8 +33,8 @@ export function createApp(config = loadConfig()) {
   }));
   app.use(rejectUnsafeInput);
 
-  // Public liveness probe: registered before the authenticated routers that are also mounted under /health.
-  app.get(['/health', '/v1/health'], async (_request, response) => {
+  // Public liveness probe: registered before the authenticated routers.
+  app.get('/health', async (_request, response) => {
     try {
       if (pool) await pingDatabase(pool);
       response.json({ status: 'ok', database: 'ok' });

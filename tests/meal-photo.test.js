@@ -58,6 +58,17 @@ describe('image quality check (no AI involved)', () => {
     assert.equal(q.ok, false);
     assert.deepEqual(q.issues, ['unreadable']);
   });
+
+  it('rejects an off-center / empty-center photo as poorly_framed before calling Vision AI', async () => {
+    const base = await sharp({ create: { width: 1200, height: 900, channels: 3, background: '#808080', noise: { type: 'gaussian', mean: 128, sigma: 45 } } }).png().toBuffer();
+    // Solid neutral plate/table covering the middle 65% with no food object centered
+    const blankCenter = Buffer.from('<svg width="1200" height="900"><rect x="180" y="135" width="840" height="630" fill="#d9d4cc"/></svg>');
+    const offCenter = await sharp(base).composite([{ input: blankCenter }]).jpeg({ quality: 90 }).toBuffer();
+    const q = await assessImageQuality(offCenter);
+    assert.equal(q.ok, false, JSON.stringify(q));
+    assert.deepEqual(q.issues, ['poorly_framed']);
+    assert.match(q.tips[0], /center/i);
+  });
 });
 
 describe('FoodVisionClient', () => {
@@ -108,7 +119,7 @@ describe('FoodVisionClient', () => {
   });
 });
 
-describe('POST /v1/me/nutrition/scan/photo', () => {
+describe('POST /me/nutrition/scan/photo', () => {
   let env; let user; let calls; let behaviour;
   before(async () => {
     calls = [];
@@ -116,7 +127,7 @@ describe('POST /v1/me/nutrition/scan/photo', () => {
     const foodVision = { configured: true, analyze: async (input) => { calls.push(input); return behaviour(input); } };
     env = await createTestEnv({ appOptions: { foodVision, foodDatabase: fakeDatabase } });
     user = await env.createUser();
-    await env.api('PUT', '/v1/me/setup/baseline', user.token, { bpTarget: 'normal', glucoseBenchmark: 'normal', allergies: ['peanut'] });
+    await env.api('PUT', '/me/setup/baseline', user.token, { bpTarget: 'normal', glucoseBenchmark: 'normal', allergies: ['peanut'] });
   });
   after(async () => { await env.close(); });
 
@@ -125,12 +136,12 @@ describe('POST /v1/me/nutrition/scan/photo', () => {
     const form = new FormData();
     if (buffer) form.append('image', new Blob([buffer], { type }), name);
     for (const [k, v] of Object.entries(fields)) form.append(k, v);
-    const res = await fetch(`${env.base}/v1/me/nutrition/scan/photo`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'X-Forwarded-For': `10.7.${(client >> 8) & 255}.${client++ & 255}` }, body: form });
+    const res = await fetch(`${env.base}/me/nutrition/scan/photo`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'X-Forwarded-For': `10.7.${(client >> 8) & 255}.${client++ & 255}` }, body: form });
     return { status: res.status, body: await res.json() };
   };
 
   it('requires authentication', async () => {
-    const res = await fetch(`${env.base}/v1/me/nutrition/scan/photo`, { method: 'POST', body: new FormData() });
+    const res = await fetch(`${env.base}/me/nutrition/scan/photo`, { method: 'POST', body: new FormData() });
     assert.equal(res.status, 401);
   });
 
@@ -178,6 +189,42 @@ describe('POST /v1/me/nutrition/scan/photo', () => {
     assert.ok(!notes.some((t) => /daily goal/.test(t)), 'no daily-goal note without a calorie target');
     assert.equal(body.warnings[0].allergen, 'peanut');
     assert.equal(calls.at(-1).mimeType, 'image/jpeg');
+    assert.ok(body.depth3d?.estimatedFootprintCm2 > 0);
+    assert.ok(body.depth3d?.peakHeightCm > 0);
+    assert.ok(body.depth3d?.estimatedVolumeCm3 > 0);
+    assert.ok(['overhead_view', 'angled_side_view'].includes(body.depth3d?.cameraAngleHint));
+  });
+
+  it('calibrates extreme gram outliers against 3D volume and cooked food density', async () => {
+    const callsBefore = calls.length;
+    const base = await sharp({ create: { width: 1200, height: 900, channels: 3, background: '#808080', noise: { type: 'gaussian', mean: 128, sigma: 45 } } }).png().toBuffer();
+    const blankCenter = Buffer.from('<svg width="1200" height="900"><rect x="180" y="135" width="840" height="630" fill="#d9d4cc"/></svg>');
+    const offCenter = await sharp(base).composite([{ input: blankCenter }]).jpeg({ quality: 90 }).toBuffer();
+    const poorRes = await upload(offCenter);
+    assert.equal(poorRes.status, 200);
+    assert.equal(poorRes.body.status, 'poor_quality');
+    assert.equal(calls.length, callsBefore, 'poorly framed photo never invokes Gemini Vision');
+
+    const prevBehaviour = behaviour;
+    behaviour = async () => ({
+      isFood: true,
+      dishName: 'Quinoa bowl',
+      confidence: 0.85,
+      items: [{ ...ITEMS[1], grams: 900, volumeCm3: 200, estimatedDepthCm: 3.5, scaleReference: '13 cm bowl' }],
+      glycemicIndex: 50,
+      allergens: [],
+      notes: '',
+    });
+    try {
+      const { status, body } = await upload(await goodPhoto());
+      assert.equal(status, 200);
+      assert.equal(body.items[0].volumeCm3, 200);
+      assert.equal(body.items[0].volumetricGrams, 156);
+      assert.ok(body.items[0].grams < 900, '3D density guard pulls extreme gram hallucination toward physical volume');
+      assert.ok(body.items[0].densityGPerCm3 > 0);
+    } finally {
+      behaviour = prevBehaviour;
+    }
   });
 
   it('a database entry that does not look like the same food is not trusted over the visual estimate', async () => {
@@ -260,7 +307,7 @@ describe('POST /v1/me/nutrition/scan/photo', () => {
   it('the reviewed meal can be logged with the photo source', async () => {
     behaviour = async () => ({ isFood: true, dishName: 'Chicken bowl', confidence: 0.8, items: ITEMS, glycemicIndex: 40, allergens: [], notes: '' });
     const { body } = await upload(await goodPhoto());
-    const logged = await env.api('POST', '/v1/me/nutrition/meals', user.token, {
+    const logged = await env.api('POST', '/me/nutrition/meals', user.token, {
       title: body.dish.name, calories: body.nutrition.calories, proteinG: body.nutrition.proteinG, carbsG: body.nutrition.carbsG,
       fatG: body.nutrition.fatG, items: body.items.map(({ name, grams, calories }) => ({ name, grams, calories })), source: 'food_photo',
     });
@@ -275,12 +322,16 @@ describe('without a vision service configured', () => {
     env = await createTestEnv({ appOptions: { foodVision: new FoodVisionClient({ apiKey: '' }) } });
     user = await env.createUser();
   });
-  after(async () => { await env.close(); });
+  after(async () => {
+    const { shutdownWorkers } = await import('../src/workers/worker.js');
+    await shutdownWorkers();
+    await env.close();
+  });
 
   it('a good photo is refused honestly: no canned plate, no made-up numbers', async () => {
     const form = new FormData();
     form.append('image', new Blob([await goodPhoto()], { type: 'image/jpeg' }), 'meal.jpg');
-    const res = await fetch(`${env.base}/v1/me/nutrition/scan/photo`, { method: 'POST', headers: { Authorization: `Bearer ${user.token}` }, body: form });
+    const res = await fetch(`${env.base}/me/nutrition/scan/photo`, { method: 'POST', headers: { Authorization: `Bearer ${user.token}` }, body: form });
     const body = await res.json();
     assert.equal(res.status, 503);
     assert.equal(body.error.code, 'vision_unavailable');
@@ -301,5 +352,34 @@ describe('mealHighlights', () => {
     const light = mealHighlights({ calories: 200, proteinG: 25, carbsG: 10, fatG: 5, fiberG: 6, sugarG: 2, sodiumMg: 100, glycemicIndex: 30 });
     assert.deepEqual(light.map((n) => n.tone), ['good', 'good', 'good', 'good']);
     assert.deepEqual(mealHighlights({ calories: 50, proteinG: 1, carbsG: 5, fatG: 1, fiberG: 1, sugarG: 1, sodiumMg: 10, glycemicIndex: null }), [], 'a tiny snack gets no noise');
+  });
+
+  it('estimates full 3D bowl volume on dark foods (oats/ragi) and prevents 1 kcal solid-food glitches', async () => {
+    const { reconstructMeal3DDepth } = await import('../src/domain/image-depth-3d.js');
+    const { estimateMeal } = await import('../src/modules/nutrition/meal-estimator.js');
+
+    const bg = await sharp({
+      create: { width: 800, height: 600, channels: 3, background: '#e8e2d8', noise: { type: 'gaussian', mean: 215, sigma: 18 } },
+    }).png().toBuffer();
+    const darkBowl = Buffer.from('<svg width="800" height="600"><circle cx="400" cy="300" r="190" fill="#2f241d"/><circle cx="380" cy="285" r="22" fill="#594333"/><circle cx="430" cy="320" r="18" fill="#6b5240"/></svg>');
+    const img = await sharp(bg).composite([{ input: darkBowl }]).jpeg({ quality: 90 }).toBuffer();
+
+    const depth = await reconstructMeal3DDepth(img);
+    assert.ok(depth?.geometry3d, 'reconstructs dark bowl 3D geometry');
+    assert.ok(depth.geometry3d.plateCoveragePercent >= 25, `expected >= 25% coverage on dark bowl, got ${depth.geometry3d.plateCoveragePercent}`);
+    assert.ok(depth.geometry3d.estimatedVolumeCm3 >= 200, `expected >= 200 cm3 volume, got ${depth.geometry3d.estimatedVolumeCm3}`);
+
+    const est = await estimateMeal([{
+      name: 'Chocolate oats',
+      foodType: 'grain_starch',
+      databaseQuery: 'oats, rolled, cooked',
+      household: '1 bowl',
+      grams: 180,
+      gramsLow: 150,
+      gramsHigh: 210,
+      confidence: 0.85,
+      per100g: { calories: 1, proteinG: 12, carbsG: 62, fatG: 7, fiberG: 9, sugarG: 2, sodiumMg: 20 },
+    }], null);
+    assert.ok(est.nutrition.calories >= 500, `expected macro-normalized calories instead of 1 kcal, got ${est.nutrition.calories}`);
   });
 });

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { api } from '../../services/api';
 import { useLiveData } from '../../hooks/useLiveData';
@@ -8,10 +8,16 @@ export function MobileShell({
   setCurrentTab,
   openSosModal,
   openNotificationsModal,
+  unreadNotifications = 0,
   children,
 }) {
   const { member } = useAuth();
   const [isSimulatorFrame, setIsSimulatorFrame] = useState(true);
+  const avatarSrc = typeof member?.avatarUrl === 'string'
+    ? member.avatarUrl.replace(/^\/v1(?=\/shared\/)/, '')
+    : '';
+  const [avatarBroken, setAvatarBroken] = useState(false);
+  useEffect(() => { setAvatarBroken(false); }, [avatarSrc]);
   // The line under the title says what is really connected
   const { data: syncState } = useLiveData(() => api.getVitals().then((v) => v.syncedLabel), []);
 
@@ -27,7 +33,7 @@ export function MobileShell({
       case 'vitals':
         return 'Vitals & Telemetry';
       case 'medibot':
-        return 'Dr. MediBot';
+        return 'FitSure Assistant';
       case 'more':
         return 'More & Safety';
       default:
@@ -68,8 +74,8 @@ export function MobileShell({
               onClick={() => setCurrentTab('more')}
               className="relative cursor-pointer"
             >
-              {member?.avatarUrl ? (
-                <img alt="Profile" className="w-9 h-9 rounded-full object-cover ring-2 ring-emerald-500/30" src={member.avatarUrl} />
+              {avatarSrc && !avatarBroken ? (
+                <img alt="Profile" className="w-9 h-9 rounded-full object-cover ring-2 ring-emerald-500/30" src={avatarSrc} onError={() => setAvatarBroken(true)} />
               ) : (
                 <span className="w-9 h-9 rounded-full bg-[#97E432] text-neutral-950 font-black text-xs flex items-center justify-center ring-2 ring-emerald-500/30">
                   {String(member?.fullName || member?.firstName || 'F').split(' ').map((w) => w[0]).slice(0, 2).join('').toUpperCase()}
@@ -97,10 +103,14 @@ export function MobileShell({
             <button
               onClick={openNotificationsModal}
               className="w-8 h-8 rounded-full bg-neutral-100 hover:bg-neutral-200 text-neutral-700 flex items-center justify-center relative active:scale-95 transition cursor-pointer"
-              title="Health Notifications & Alarms"
+              title="FitSure Notifications & Voice Alerts"
             >
               <span className="material-symbols-outlined text-[18px]">notifications</span>
-              <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-red-500 border border-white"></span>
+              {unreadNotifications > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-red-600 text-white text-[9px] font-black flex items-center justify-center border border-white">
+                  {unreadNotifications > 9 ? '9+' : unreadNotifications}
+                </span>
+              )}
             </button>
 
             {/* SOS Emergency Trigger Button */}

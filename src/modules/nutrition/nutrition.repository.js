@@ -100,12 +100,13 @@ export class NutritionRepository {
       values.push(JSON.stringify(patch.macroTargets)); columns.push('macro_targets'); casts.push(`$${values.length}::jsonb`);
       updates.push('macro_targets = EXCLUDED.macro_targets');
     }
-    await client.query(
+    const { rows } = await client.query(
       `INSERT INTO nutrition_profiles (${columns.join(', ')}) VALUES (${casts.join(', ')})
-       ON CONFLICT (member_id) DO UPDATE SET ${updates.length ? `${updates.join(', ')}, ` : ''}updated_at = now()`,
+       ON CONFLICT (member_id) DO UPDATE SET ${updates.length ? `${updates.join(', ')}, ` : ''}updated_at = now()
+       RETURNING ${PROFILE_SELECT}`,
       values,
     );
-    return this.getProfile(memberId, client);
+    return rows[0] ?? null;
   }
 
   async getWaterTargetGlasses(memberId) {

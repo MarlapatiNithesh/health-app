@@ -45,7 +45,7 @@ describe('Phone Health Sync, Wearable XML/SDK & PostgreSQL Wellness E2E', () => 
   };
 
   it('persists phone health connection, syncs steps with idempotency, and ingests manual hydration', async () => {
-    const putConn = await authReq('PUT', '/v1/me/phone-health/connection', {
+    const putConn = await authReq('PUT', '/me/phone-health/connection', {
       provider: 'health_connect',
       platform: 'android',
       permissions: ['steps', 'heart_rate', 'calories', 'sleep'],
@@ -56,7 +56,7 @@ describe('Phone Health Sync, Wearable XML/SDK & PostgreSQL Wellness E2E', () => 
     assert.equal(putConn.body.connection.provider, 'health_connect');
     assert.equal(putConn.body.connection.status, 'connected');
 
-    const getConn = await authReq('GET', '/v1/me/phone-health/connection');
+    const getConn = await authReq('GET', '/me/phone-health/connection');
     assert.equal(getConn.status, 200);
     assert.equal(getConn.body.connection.deviceId, 'pixel-9-pro');
 
@@ -84,15 +84,15 @@ describe('Phone Health Sync, Wearable XML/SDK & PostgreSQL Wellness E2E', () => 
       },
     ];
 
-    const sync1 = await authReq('POST', '/v1/me/phone-health/sync', { samples }, { 'Idempotency-Key': idemKey });
+    const sync1 = await authReq('POST', '/me/phone-health/sync', { samples }, { 'Idempotency-Key': idemKey });
     assert.equal(sync1.status, 200);
     assert.equal(sync1.body.accepted, 2);
 
-    const syncReplay = await authReq('POST', '/v1/me/phone-health/sync', { samples }, { 'Idempotency-Key': idemKey });
+    const syncReplay = await authReq('POST', '/me/phone-health/sync', { samples }, { 'Idempotency-Key': idemKey });
     assert.equal(syncReplay.status, 200);
     assert.equal(syncReplay.body.accepted, 2);
 
-    const manualRes = await authReq('POST', '/v1/me/health/manual', {
+    const manualRes = await authReq('POST', '/me/health/manual', {
       samples: [{
         provider: 'manual',
         externalId: `water-${Date.now()}`,
@@ -105,7 +105,7 @@ describe('Phone Health Sync, Wearable XML/SDK & PostgreSQL Wellness E2E', () => 
     assert.equal(manualRes.status, 201);
     assert.equal(manualRes.body.accepted, 1);
 
-    const today = await authReq('GET', '/v1/me/today');
+    const today = await authReq('GET', '/me/today');
     assert.equal(today.status, 200);
     assert.equal(today.body.recentActivity.steps, 7420);
   });
@@ -118,25 +118,25 @@ describe('Phone Health Sync, Wearable XML/SDK & PostgreSQL Wellness E2E', () => 
   <Record type="HKQuantityTypeIdentifierBloodGlucose" sourceName="Dexcom" unit="mg/dL" startDate="${sampleDate}" endDate="${sampleDate}" value="104"/>
 </HealthData>`;
 
-    const xmlRes = await authReq('POST', '/v1/wearables/import/apple/xml?filename=export.xml', xml, {
+    const xmlRes = await authReq('POST', '/wearables/import/apple/xml?filename=export.xml', xml, {
       'Content-Type': 'application/xml',
     });
     assert.equal(xmlRes.status, 200);
     assert.equal(xmlRes.body.recordsParsed, 2);
 
-    const sdkSess = await authReq('POST', '/v1/wearables/sdk-session', {});
+    const sdkSess = await authReq('POST', '/wearables/sdk-session', {});
     assert.equal(sdkSess.status, 200);
     assert.ok(sdkSess.body.sessionId);
 
-    const sdkSync = await authReq('POST', '/v1/wearables/sdk-sync', {});
+    const sdkSync = await authReq('POST', '/wearables/sdk-sync', {});
     assert.equal(sdkSync.status, 200);
     assert.equal(sdkSync.body.synced, true);
 
-    const womens = await authReq('GET', '/v1/wearables/womens-health');
+    const womens = await authReq('GET', '/wearables/womens-health');
     assert.equal(womens.status, 200);
     assert.ok(Array.isArray(womens.body.data));
 
-    const connectManual = await authReq('POST', '/v1/wearables/connections/glucobase_cgm/connect', { direct: true });
+    const connectManual = await authReq('POST', '/wearables/connections/glucobase_cgm/connect', { direct: true });
     assert.equal(connectManual.status, 200);
     assert.equal(connectManual.body.status, 'connected');
 
@@ -146,14 +146,14 @@ describe('Phone Health Sync, Wearable XML/SDK & PostgreSQL Wellness E2E', () => 
   });
 
   it('accepts fixed frontend payloads for baseline, alarms, guardian triggers, calibration, and emergency SOS', async () => {
-    const baseRes = await authReq('PUT', '/v1/me/setup/baseline', {
+    const baseRes = await authReq('PUT', '/me/setup/baseline', {
       bpTarget: 'normal',
       glucoseBenchmark: 'pre_diabetic',
       dietaryFrameworks: ['low_gi', 'cardio'],
     });
     assert.equal(baseRes.status, 200);
 
-    const alarmRes = await authReq('PUT', '/v1/me/alarms', {
+    const alarmRes = await authReq('PUT', '/me/alarms', {
       smartChimes: false,
       fastingStartsAt: '20:30',
       hydration: { enabled: true },
@@ -162,25 +162,25 @@ describe('Phone Health Sync, Wearable XML/SDK & PostgreSQL Wellness E2E', () => 
     assert.equal(alarmRes.status, 200);
     assert.equal(alarmRes.body.alarms.smartChimes, false);
 
-    const trigRes = await authReq('PUT', '/v1/me/guardians/triggers', {
+    const trigRes = await authReq('PUT', '/me/guardians/triggers', {
       biometric_vitals: { enabled: true },
       missed_medication: { enabled: false },
     });
     assert.equal(trigRes.status, 200);
 
-    const cgm = await authReq('POST', '/v1/me/devices', {
+    const cgm = await authReq('POST', '/me/devices', {
       brand: 'glucobase_cgm',
       model: 'G7',
     });
     assert.equal(cgm.status, 201);
 
-    const cal = await authReq('POST', `/v1/me/devices/${cgm.body.device.id}/calibrate`, {
+    const cal = await authReq('POST', `/me/devices/${cgm.body.device.id}/calibrate`, {
       meterValue: 108,
       unit: 'mg/dL',
     });
     assert.equal(cal.status, 200);
 
-    const sos = await authReq('POST', '/v1/me/emergency/alerts', {
+    const sos = await authReq('POST', '/me/emergency/alerts', {
       kind: 'sos',
       note: 'Verification SOS payload',
     });

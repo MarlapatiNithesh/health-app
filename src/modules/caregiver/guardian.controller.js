@@ -19,4 +19,6 @@ export class GuardianController {
   listRefills = async (req, res) => ok(res, await this.service.listRefillRequests(req.memberId));
   getRefillByToken = async (req, res) => ok(res, await this.service.getRefillByToken(req.params.token));
   confirmRefillOrder = async (req, res) => ok(res, await this.service.confirmRefillOrder(req.params.token, req.body));
+  watching = async (req, res) => ok(res, await this.service.getWatching(req.memberId));
+  startWatchingRefill = async (req, res) => ok(res, await this.service.startWatchingRefill(req.memberId, req.params.patientId, req.body ?? {}), 201);
 }

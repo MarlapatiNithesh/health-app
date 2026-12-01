@@ -100,8 +100,14 @@ export class UsdaFoodDatabase {
   async lookup(query, { minScore = 0.6 } = {}) {
     const clean = String(query ?? '').trim().slice(0, 120);
     if (!clean) return null;
-    // The database ranks plain words better than comma-separated phrases, so both forms are tried.
-    const variants = [...new Set([clean, clean.replace(/[,;]+/g, ' ').replace(/\s+/g, ' ').trim()])];
+    // The database ranks plain words better than comma-separated phrases or "or" alternatives, so simplified forms are also tried.
+    const noParens = clean.replace(/\(.*?\)/g, ' ').replace(/\s+/g, ' ').trim();
+    const firstOption = noParens.split(/\bor\b/i)[0]?.trim() || noParens;
+    const variants = [...new Set([
+      clean,
+      clean.replace(/[,;]+/g, ' ').replace(/\s+/g, ' ').trim(),
+      firstOption.replace(/[,;]+/g, ' ').replace(/\s+/g, ' ').trim(),
+    ].filter(Boolean))];
     let unavailable = true;
     for (const variant of variants) {
       const foods = await this.#search(variant, 12);

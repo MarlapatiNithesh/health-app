@@ -18,50 +18,50 @@ const meal = {
 };
 
 export const nutritionPaths = {
-  '/v1/me/nutrition': {
+  '/me/nutrition': {
     get: op({
       summary: 'Food & intake screen for one day', tags: ['Nutrition'], errors: consent, params: [date],
       description: 'Calories against target, macros against targets, water, glycaemic label, latest glucose and meals by section. Targets are `null` until the member saves a baseline; nothing is invented.',
     })
   },
-  '/v1/me/nutrition/history': {
+  '/me/nutrition/history': {
     get: op({
       summary: 'Meals by day, newest first, with water and a summary, in plain words', tags: ['Nutrition'], errors: consent,
       params: [query('days', int({ minimum: 1, maximum: 90, default: 14 }))],
     }),
   },
-  '/v1/me/nutrition/stats': {
+  '/me/nutrition/stats': {
     get: op({
       summary: 'Statistics: calories per day, water, weight change', tags: ['Nutrition'], errors: consent,
       params: [query('days', int({ minimum: 7, maximum: 31, default: 7 }))],
     })
   },
-  '/v1/me/nutrition/meals': {
+  '/me/nutrition/meals': {
     post: op({
       summary: 'Log a meal', tags: ['Nutrition'], status: 201, errors: consent,
       description: 'Returns `warnings` when the title or items mention an ingredient the member excluded. A future `loggedAt` is rejected.',
       body: obj({ ...meal, source: str({ enum: ['manual', 'label_scan', 'barcode'], default: 'manual' }), loggedAt: str({ format: 'date-time' }) }, ['title', 'calories']),
     })
   },
-  '/v1/me/nutrition/meals/{id}': {
+  '/me/nutrition/meals/{id}': {
     patch: op({ summary: 'Edit a meal', tags: ['Nutrition'], errors: [404, ...consent], params: [id], body: obj(meal) }),
     delete: op({ summary: 'Delete a meal', tags: ['Nutrition'], errors: [404, ...consent], params: [id] }),
   },
-  '/v1/me/nutrition/water': {
+  '/me/nutrition/water': {
     post: op({
       summary: 'Log water', tags: ['Nutrition'], status: 201, errors: consent,
       description: 'Send `glasses` (250 ml each) or `ml`, not both. Today and the statistics read the same total.',
       body: obj({ glasses: num({ minimum: 0.5, maximum: 20 }), ml: int({ minimum: 50, maximum: 5000 }), recordedAt: str({ format: 'date-time' }) }),
     })
   },
-  '/v1/me/nutrition/scan/label': {
+  '/me/nutrition/scan/label': {
     post: upload(
       'Scan a nutrition-facts label',
       'Reads the printed values with OCR. Returns `needs_review` with the values found (missing ones are `null`) or `unreadable`. Nothing is saved: log the reviewed values with `POST /meals`. Plate recognition is not supported.',
       consent,
     )
   },
-  '/v1/me/nutrition/scan/photo': {
+  '/me/nutrition/scan/photo': {
     post: {
       ...op({
         summary: 'Analyse a photo of a meal', tags: ['Nutrition'], errors: [400, 415, 429, 502, 503, 504, ...consent],
@@ -70,21 +70,21 @@ export const nutritionPaths = {
       requestBody: { required: true, content: { 'multipart/form-data': { schema: { type: 'object', properties: { image: { type: 'string', format: 'binary' }, dishHint: { type: 'string', maxLength: 300 } } } } } },
     }
   },
-  '/v1/me/nutrition/calculate': {
+  '/me/nutrition/calculate': {
     post: op({
       summary: 'Nutrition for foods the member named or corrected', tags: ['Nutrition'], errors: [503, ...consent],
       description: 'Each food is looked up by name in the USDA database and scaled to its weight in grams. Foods with no close match come back with `matched: false` and are listed in `unmatched`. Allergy `warnings` are included.',
       body: obj({ foods: arr(obj({ name: str({ maxLength: 120 }), grams: num({ minimum: 1, maximum: 3000 }) }, ['name', 'grams'])) }, ['foods']),
     })
   },
-  '/v1/me/nutrition/search': {
+  '/me/nutrition/search': {
     get: op({
       summary: 'Search the USDA food database', tags: ['Nutrition'], errors: [503, ...consent],
       description: 'Returns up to 10 foods with values per 100 g (`servingGrams: 100`). A barcode (8-14 digits) looks the product up on Open Food Facts instead.',
       params: [query('q', str({ minLength: 2, maxLength: 80 }))],
     })
   },
-  '/v1/me/nutrition/scan/barcode': {
+  '/me/nutrition/scan/barcode': {
     post: op({
       summary: 'Look up a packaged food by barcode', tags: ['Nutrition'], errors: [404, 429, 503, ...consent],
       description: 'Uses the public Open Food Facts database. Returns per-100 g and per-serving values and allergy warnings.',
@@ -94,7 +94,7 @@ export const nutritionPaths = {
 };
 
 export const setupPaths = {
-  '/v1/me/setup/baseline': {
+  '/me/setup/baseline': {
     get: op({ summary: 'Baseline vitals and diet (saved values and the choices to show)', tags: ['Setup'] }),
     put: op({
       summary: 'Save baseline vitals and diet', tags: ['Setup'],
@@ -106,19 +106,19 @@ export const setupPaths = {
       }, ['bpTarget', 'glucoseBenchmark']),
     }),
   },
-  '/v1/me/setup/onboarding': { get: op({ summary: 'Setup progress (step 1 of 3 and so on)', tags: ['Setup'] }) },
-  '/v1/me/setup/onboarding/complete': {
+  '/me/setup/onboarding': { get: op({ summary: 'Setup progress (step 1 of 3 and so on)', tags: ['Setup'] }) },
+  '/me/setup/onboarding/complete': {
     post: op({
       summary: 'Finish setup', tags: ['Setup'],
       description: 'Idempotent. Both setup steps can be skipped. Returns the handoff summary.',
     })
   },
-  '/v1/me/setup/onboarding/handoff': { get: op({ summary: 'Telemetry handoff screen', tags: ['Setup'], description: 'Sensor streams, guardian, targets and the next meal window, all from stored data.' }) },
+  '/me/setup/onboarding/handoff': { get: op({ summary: 'Telemetry handoff screen', tags: ['Setup'], description: 'Sensor streams, guardian, targets and the next meal window, all from stored data.' }) },
 };
 
 const window = obj({ start: str({ example: '08:00' }), end: str({ example: '09:30' }), reminderMinutesBefore: int(), note: str() }, ['start', 'end']);
 export const alarmPaths = {
-  '/v1/me/alarms': {
+  '/me/alarms': {
     get: op({
       summary: 'Chrono-Care alarms', tags: ['Alarms'], errors: consent,
       description: 'Medication alarms come from the real schedule. Meal windows, hydration and the glucose alarm start from documented defaults and carry `isDefault: true` until changed.',
@@ -139,7 +139,7 @@ export const alarmPaths = {
 };
 
 export const guardianPaths = {
-  '/v1/me/guardians': {
+  '/me/guardians': {
     get: op({ summary: 'CloseOne Guardian: guardians, slots and alert triggers', tags: ['Guardians'] }),
     post: op({
       summary: 'Add a guardian (existing contact or a new person)', tags: ['Guardians'], status: 201, errors: [404, 409],
@@ -150,23 +150,23 @@ export const guardianPaths = {
       }),
     }),
   },
-  '/v1/me/guardians/{id}': {
+  '/me/guardians/{id}': {
     patch: op({ summary: 'Edit a guardian', tags: ['Guardians'], errors: [404], params: [id], body: obj({ relationship: str(), accessLevel: str({ enum: ['primary', 'clinical', 'standard'] }), alertChannels: arr(str()) }) }),
     delete: op({ summary: 'Stop alerting a guardian (the care-team contact stays)', tags: ['Guardians'], errors: [404], params: [id] }),
   },
-  '/v1/me/guardians/triggers': {
+  '/me/guardians/triggers': {
     put: op({
       summary: 'Switch triggers on or off and change their thresholds', tags: ['Guardians'],
       description: 'Keys: biometric_vitals, missed_medication, dehydration, excess_sugar, inactivity. Each takes `enabled` and/or `threshold`.',
       body: obj({}),
     })
   },
-  '/v1/me/guardians/status': { get: op({ summary: 'Which enabled triggers are breached right now', tags: ['Guardians'] }) },
-  '/v1/me/guardians/preview': { post: op({ summary: 'The alert a guardian would receive, from real data', tags: ['Guardians'], description: 'Marked `simulation: true`. Nothing is sent.' }) },
+  '/me/guardians/status': { get: op({ summary: 'Which enabled triggers are breached right now', tags: ['Guardians'] }) },
+  '/me/guardians/preview': { post: op({ summary: 'The alert a guardian would receive, from real data', tags: ['Guardians'], description: 'Marked `simulation: true`. Nothing is sent.' }) },
 };
 
 export const profilePaths = {
-  '/v1/me/identity': {
+  '/me/identity': {
     get: op({ summary: 'Profile & health identity hub', tags: ['Profile'], description: 'Identity, 30-day telemetry (BP, HbA1c, adherence), hub cards and the medical ID. Values with no data are `null`.' }),
     patch: op({
       summary: 'Save identity details', tags: ['Profile'],
@@ -178,39 +178,39 @@ export const profilePaths = {
       }),
     }),
   },
-  '/v1/me/history': {
+  '/me/history': {
     get: op({ summary: 'Surgical, family and immunization history', tags: ['Profile'], errors: consent, params: [query('kind', str({ enum: ['surgical', 'family', 'immunization'] }))] }),
     post: op({
       summary: 'Add a history entry', tags: ['Profile'], status: 201, errors: consent,
       body: obj({ kind: str({ enum: ['surgical', 'family', 'immunization'] }), title: str(), detail: str(), relation: str({ description: 'Required for family history' }), occurredOn: str({ format: 'date' }), occurredYear: int() }, ['kind', 'title']),
     }),
   },
-  '/v1/me/history/{id}': { delete: op({ summary: 'Delete a history entry', tags: ['Profile'], errors: [404, ...consent], params: [id] }) },
-  '/v1/me/dossier': {
+  '/me/history/{id}': { delete: op({ summary: 'Delete a history entry', tags: ['Profile'], errors: [404, ...consent], params: [id] }) },
+  '/me/dossier': {
     get: op({
       summary: 'Clinical dossier for a physician', tags: ['Profile'], errors: consent, params: [query('detail', str({ enum: ['clinical', 'concise'], default: 'clinical' }))],
       description: '`synthesis.findings` come from rules over the member data (`source: "rules"`), not from an AI model.',
     })
   },
-  '/v1/me/analytics': {
+  '/me/analytics': {
     get: op({
       summary: 'Health analytics dossier', tags: ['Profile'], errors: consent, params: [query('days', int({ enum: [7, 14, 30, 90], default: 14 }))],
       description: 'Glucose time-in-range (70-180), distribution, mean, GMI, CV, 24-hour AGP percentiles, blood-pressure trend and nocturnal dip, post-meal rise. All from stored readings; no data gives `null`s.',
     })
   },
-  '/v1/me/analytics/export.pdf': {
+  '/me/analytics/export.pdf': {
     get: op({
       summary: 'Download the analytics report as a PDF', tags: ['Profile'], errors: [429, ...consent], noBody: true,
       params: [query('days', int({ enum: [7, 14, 30, 90], default: 14 }))], ok: 'An `application/pdf` attachment.',
     })
   },
-  '/v1/me/dossier/export.pdf': {
+  '/me/dossier/export.pdf': {
     get: op({
       summary: 'Download the clinical dossier as a PDF', tags: ['Profile'], errors: [429, ...consent], noBody: true,
       params: [query('detail', str({ enum: ['clinical', 'concise'], default: 'clinical' }))], ok: 'An `application/pdf` attachment.',
     })
   },
-  '/v1/me/app-settings': {
+  '/me/app-settings': {
     get: op({ summary: 'Settings & Security screen', tags: ['Settings'], description: '`security.twoFactor.available` and `passkey.available` are `false`: this backend does not offer them yet.' }),
     put: op({
       summary: 'Save preferences', tags: ['Settings'],
@@ -220,25 +220,25 @@ export const profilePaths = {
       }),
     }),
   },
-  '/v1/me/export/fhir': {
+  '/me/export/fhir': {
     get: op({
       summary: 'Download all records as a FHIR R4 Bundle', tags: ['Settings'], errors: [429, ...consent], noBody: true,
       ok: 'A `application/fhir+json` attachment.',
     })
   },
-  '/v1/me/devices': { get: op({ summary: 'Connected devices with battery and last sync', tags: ['Devices'] }) },
-  '/v1/me/devices/{id}/calibrate': {
+  '/me/devices': { get: op({ summary: 'Connected devices with battery and last sync', tags: ['Devices'] }) },
+  '/me/devices/{id}/calibrate': {
     post: op({
       summary: 'Fingerstick calibration of a glucose monitor', tags: ['Devices'], errors: [404, 409],
       description: 'Compares the meter value with the sensor\'s latest reading (must be under 30 minutes old), stores the offset and logs the fingerstick as a reading.',
       params: [id], body: obj({ meterValue: num({ minimum: 20, maximum: 600 }), unit: str({ enum: ['mg/dL', 'mmol/L'], default: 'mg/dL' }) }, ['meterValue']),
     })
   },
-  '/v1/me/medicine-scan': {
+  '/me/medicine-scan': {
     post: {
       ...op({
         summary: 'Add medicine by photo: read the label into a draft', tags: ['Care'], errors: [400, 415, 422, 429, ...consent],
-        description: 'Returns a draft to review, duplicate/allergy/expiry `checks`, and `interactionCheck.performed: false` because no drug-interaction database is connected. Save with `POST /v1/me/care/medications`.',
+        description: 'Returns a draft to review, duplicate/allergy/expiry `checks`, and `interactionCheck.performed: false` because no drug-interaction database is connected. Save with `POST /me/care/medications`.',
       }),
       requestBody: { required: true, content: { 'multipart/form-data': { schema: image } } },
     }
@@ -246,11 +246,11 @@ export const profilePaths = {
 };
 
 export const securityPaths = {
-  '/v1/me/guardians/alerts': { get: op({ summary: 'Alerts sent to guardians, newest first', tags: ['Guardians'], params: [query('limit', int({ minimum: 1, maximum: 50, default: 20 }))] }) },
+  '/me/guardians/alerts': { get: op({ summary: 'Alerts sent to guardians, newest first', tags: ['Guardians'], params: [query('limit', int({ minimum: 1, maximum: 50, default: 20 }))] }) },
 };
 
 export const phoneAndWearablePaths = {
-  '/v1/me/phone-health/connection': {
+  '/me/phone-health/connection': {
     get: op({ summary: 'Get active phone health platform link (Health Connect / HealthKit)', tags: ['Devices'] }),
     put: op({
       summary: 'Connect or update phone health platform permissions', tags: ['Devices'],
@@ -263,7 +263,7 @@ export const phoneAndWearablePaths = {
       }),
     }),
   },
-  '/v1/me/phone-health/sync': {
+  '/me/phone-health/sync': {
     post: op({
       summary: 'Sync native phone health telemetry batch (idempotent via Idempotency-Key)', tags: ['Devices'],
       body: obj({
@@ -274,7 +274,7 @@ export const phoneAndWearablePaths = {
       }),
     }),
   },
-  '/v1/me/health/manual': {
+  '/me/health/manual': {
     post: op({
       summary: 'Log manual health samples (steps, hydration, vitals)', tags: ['Vitals'], status: 201,
       body: obj({
@@ -284,30 +284,30 @@ export const phoneAndWearablePaths = {
       }, ['samples']),
     }),
   },
-  '/v1/wearables/connections': {
+  '/wearables/connections': {
     get: op({ summary: 'List connected wearable providers', tags: ['Devices'] }),
     delete: op({ summary: 'Disconnect all wearable links for the member', tags: ['Devices'] }),
   },
-  '/v1/wearables/connections/{provider}/connect': {
+  '/wearables/connections/{provider}/connect': {
     post: op({
       summary: 'Connect a wearable provider (direct or OAuth session)', tags: ['Devices'],
       params: [pathParam('provider', str())],
       body: obj({ direct: bool(), model: str() }),
     }),
   },
-  '/v1/wearables/sdk-session': {
+  '/wearables/sdk-session': {
     post: op({ summary: 'Create a mobile SDK bridge session for native health sync', tags: ['Devices'], body: obj({}) }),
   },
-  '/v1/wearables/sdk-sync': {
+  '/wearables/sdk-sync': {
     post: op({ summary: 'Trigger or record an SDK bridge telemetry sync', tags: ['Devices'], body: obj({}) }),
   },
-  '/v1/wearables/sdk-connection/{provider}': {
+  '/wearables/sdk-connection/{provider}': {
     delete: op({ summary: 'Disconnect a native SDK wearable provider link', tags: ['Devices'], params: [pathParam('provider', str())], errors: [404] }),
   },
-  '/v1/wearables/womens-health': {
+  '/wearables/womens-health': {
     get: op({ summary: 'List women\'s health cycle telemetry records', tags: ['Vitals'] }),
   },
-  '/v1/wearables/import/apple/xml': {
+  '/wearables/import/apple/xml': {
     post: {
       ...op({
         summary: 'Import Apple Health export.xml telemetry directly', tags: ['Devices'], errors: [400, 422],

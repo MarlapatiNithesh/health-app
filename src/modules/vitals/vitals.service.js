@@ -52,7 +52,7 @@ export class VitalsService {
 
     const [manual, watch, dayTotals, sleepByDate, syncedAt] = await Promise.all([
       this.vitalsRepo.getLatest(memberId, ['blood_pressure_systolic', 'blood_pressure_diastolic', 'blood_glucose'], { source: 'manual' }),
-      this.vitalsRepo.getLatest(memberId, ['resting_heart_rate', 'heart_rate', 'spo2'], { source: 'watch' }),
+      this.vitalsRepo.getLatest(memberId, ['resting_heart_rate', 'heart_rate', 'spo2', 'hrv', 'temperature', 'respiratory_rate'], { source: 'watch' }),
       this.vitalsRepo.getDayTotalsForMetrics(memberId, today, ['steps']),
       this.vitalsRepo.getDailyTotals(memberId, sleepFrom, today, 'sleep'),
       this.vitalsRepo.getLastSyncAt(memberId),
@@ -119,6 +119,9 @@ export class VitalsService {
 
     const hr = s.watch.get('resting_heart_rate') ?? s.watch.get('heart_rate');
     const spo2 = s.watch.get('spo2');
+    const hrv = s.watch.get('hrv');
+    const temperature = s.watch.get('temperature');
+    const respiratoryRate = s.watch.get('respiratory_rate');
     const watch = {
       restingHeartRate: hr ? {
         value: Math.round(hr.value), unit: 'bpm', recordedAt: hr.recordedAt,
@@ -130,6 +133,9 @@ export class VitalsService {
         status: spo2.value >= SPO2_NORMAL_MIN ? 'in_range' : 'out_of_range',
         note: spo2.value >= SPO2_NORMAL_MIN ? 'Normal sat.' : 'Low saturation, recheck',
       } : null,
+      hrv: hrv ? { value: Math.round(hrv.value), unit: 'ms', recordedAt: hrv.recordedAt } : null,
+      temperature: temperature ? { value: round1(temperature.value), unit: temperature.unit || '°C', recordedAt: temperature.recordedAt } : null,
+      respiratoryRate: respiratoryRate ? { value: round1(respiratoryRate.value), unit: respiratoryRate.unit || 'count/min', recordedAt: respiratoryRate.recordedAt } : null,
       steps: s.steps != null ? {
         value: Math.round(s.steps),
         goal: settings.goals.steps,

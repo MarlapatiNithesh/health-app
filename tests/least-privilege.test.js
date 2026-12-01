@@ -24,11 +24,11 @@ describe('database rights', () => {
   it('every screen works for that role and members still only see their own data', async () => {
     const anna = await seedAnna(env);
     const ben = await env.createUser();
-    for (const path of ['/v1/me/today', '/v1/me/care/plan', '/v1/me/records', '/v1/me/vitals', '/v1/me/emergency']) {
+    for (const path of ['/me/today', '/me/care/plan', '/me/records', '/me/vitals', '/me/emergency']) {
       assert.equal((await anna.get(path)).status, 200, path);
     }
-    assert.equal((await env.api('GET', '/v1/me/records', ben.token)).body.latestReport, null);
-    assert.equal((await env.api('GET', `/v1/me/records/reports/${anna.reportDoc.id}`, ben.token)).status, 404);
+    assert.equal((await env.api('GET', '/me/records', ben.token)).body.latestReport, null);
+    assert.equal((await env.api('GET', `/me/records/reports/${anna.reportDoc.id}`, ben.token)).status, 404);
   });
 
   it('the app role cannot alter the schema or read other databases\' roles', async () => {

@@ -1,34 +1,43 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { api } from '../../services/api';
+import { useBleWatch } from '../../native/useBleWatch';
+import { WatchSync } from './WatchSync';
 
 export default function DeviceDiagnosticsScreen({ onOpenScreen }) {
+  const ble = useBleWatch();
   const [toastText, setToastText] = useState('');
-  const [isCalibrating, setIsCalibrating] = useState(false);
-  const [calValue, setCalValue] = useState('106');
-  const [bpSyncing, setBpSyncing] = useState(false);
-  const [antennaTesting, setAntennaTesting] = useState(false);
-  const [antennaStatus, setAntennaStatus] = useState('4x Antennas OK');
-  const [hapticAlerts, setHapticAlerts] = useState(true);
+  const [devices, setDevices] = useState([]);
+  const [vitals, setVitals] = useState(null);
+  const [loading, setLoading] = useState(true);
 
   const showToast = (msg) => {
     setToastText(msg);
     setTimeout(() => setToastText(''), 2500);
   };
 
-  const handleBpSync = () => {
-    setBpSyncing(true);
-    setTimeout(() => {
-      setBpSyncing(false);
-      showToast('Omron BP telemetry stream saved: 120/78 mmHg');
-    }, 1800);
+  const refreshAll = async () => {
+    setLoading(true);
+    try {
+      const [devRes, vitRes] = await Promise.allSettled([api.getDevices(), api.getVitals()]);
+      if (devRes.status === 'fulfilled') setDevices(devRes.value?.items || []);
+      if (vitRes.status === 'fulfilled') setVitals(vitRes.value);
+    } finally {
+      setLoading(false);
+    }
   };
 
-  const handleAntennaTest = () => {
-    setAntennaTesting(true);
-    setTimeout(() => {
-      setAntennaTesting(false);
-      setAntennaStatus('All 4x Antennas Optimal (2.4 GHz)');
-      showToast('All BLE radio channels operating at peak gain');
-    }, 1500);
+  useEffect(() => { refreshAll(); }, []);
+
+  const serverWatch = devices.find((d) => d.provider === 'ble_watch') || null;
+  const otherDevices = devices.filter((d) => d.provider !== 'ble_watch');
+  const cap = ble.capabilities;
+  const latest = {
+    hr: vitals?.watch?.restingHeartRate,
+    spo2: vitals?.watch?.spo2,
+    hrv: vitals?.watch?.hrv,
+    temperature: vitals?.watch?.temperature,
+    sleep: vitals?.watch?.sleep,
+    steps: vitals?.watch?.steps,
   };
 
   return (
@@ -48,206 +57,90 @@ export default function DeviceDiagnosticsScreen({ onOpenScreen }) {
             <div className="flex flex-col">
               <h1 className="text-[16px] font-bold text-slate-900 leading-tight">Device Diagnostics</h1>
               <span className="text-[11px] text-slate-500 flex items-center gap-1">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-                Clinical Session Active
+                <span className={`w-1.5 h-1.5 rounded-full ${ble.state === 'connected' ? 'bg-emerald-500' : 'bg-slate-400'}`}></span>
+                {ble.available ? ble.stateText : (devices.some((d) => d.status === 'connected') ? 'BLE / Health Connect Linked' : 'No Live BLE Session')}
               </span>
             </div>
           </div>
           <button
             type="button"
-            onClick={() => onOpenScreen?.('profile')}
+            onClick={refreshAll}
             className="w-8 h-8 rounded-full bg-lime-500 text-slate-950 font-bold flex items-center justify-center shadow-xs"
+            aria-label="Refresh device diagnostics"
           >
-            <span className="material-symbols-outlined text-[18px]">person</span>
+            <span className={`material-symbols-outlined text-[18px] ${loading ? 'animate-spin' : ''}`}>refresh</span>
           </button>
         </div>
       </header>
 
       {/* Main Content */}
       <main className="flex-1 w-full pt-20 pb-28 px-4 space-y-3.5 overflow-y-auto">
-        {/* Signal Diagnostics Hero Banner */}
+        {/* Live GATT & Health Capability Matrix */}
         <div className="p-4 rounded-3xl bg-white border border-slate-100 shadow-xs space-y-3">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-400">BLE Mesh Signal Integrity</span>
-            <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
-              99.8% Uptime
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-400">GATT Capability Telemetry</span>
+            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${ble.watch ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'}`}>
+              {ble.watch ? `${ble.services.length} GATT Services` : 'Idle'}
             </span>
           </div>
 
           <div className="grid grid-cols-3 gap-2 text-center">
             <div className="p-2.5 rounded-2xl bg-slate-50">
-              <span className="text-[10px] text-slate-500 font-semibold">Latency</span>
-              <p className="text-sm font-black text-slate-900 mt-0.5">14 ms</p>
+              <span className="text-[10px] text-slate-500 font-semibold">HR (0x180D)</span>
+              <p className="text-sm font-black text-slate-900 mt-0.5">{ble.heartRate ? `${ble.heartRate.bpm} bpm` : (cap?.hasHeartRate ? 'Subscribed' : '—')}</p>
             </div>
             <div className="p-2.5 rounded-2xl bg-slate-50">
-              <span className="text-[10px] text-slate-500 font-semibold">Signal RSSI</span>
-              <p className="text-sm font-black text-emerald-700 mt-0.5">-58 dBm</p>
+              <span className="text-[10px] text-slate-500 font-semibold">SpO2 (0x1822)</span>
+              <p className="text-sm font-black text-slate-900 mt-0.5">{ble.spo2 ? `${ble.spo2.percent}%` : (cap?.hasSpo2 ? 'Subscribed' : '—')}</p>
             </div>
             <div className="p-2.5 rounded-2xl bg-slate-50">
-              <span className="text-[10px] text-slate-500 font-semibold">Packet Loss</span>
-              <p className="text-sm font-black text-slate-900 mt-0.5">0.02%</p>
+              <span className="text-[10px] text-slate-500 font-semibold">Battery</span>
+              <p className="text-sm font-black text-slate-900 mt-0.5">{ble.battery != null ? `${ble.battery}%` : (serverWatch?.batteryPct != null ? `${serverWatch.batteryPct}%` : '—')}</p>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={handleAntennaTest}
-            disabled={antennaTesting}
-            className="w-full py-2.5 bg-slate-100 hover:bg-slate-200 rounded-xl text-xs font-bold text-slate-700 flex items-center justify-center gap-1.5 transition-colors"
-          >
-            {antennaTesting ? (
-              <>
-                <span className="material-symbols-outlined text-[16px] animate-spin">autorenew</span>
-                <span>Testing Spectrum...</span>
-              </>
-            ) : (
-              <>
-                <span className="material-symbols-outlined text-[16px] text-emerald-600">network_check</span>
-                <span>{antennaStatus}</span>
-              </>
-            )}
-          </button>
+          {ble.deviceInfo && (ble.deviceInfo.manufacturer || ble.deviceInfo.model || ble.deviceInfo.firmwareRevision) && (
+            <div className="text-[11px] text-slate-600 bg-slate-50 rounded-xl px-3 py-2">
+              {[ble.deviceInfo.manufacturer, ble.deviceInfo.model, ble.deviceInfo.firmwareRevision && `FW ${ble.deviceInfo.firmwareRevision}`].filter(Boolean).join(' · ')}
+            </div>
+          )}
         </div>
 
-        {/* Connected Sensors Diagnostics */}
+        {/* Full Live WatchSync & Cloud Connectors */}
+        <WatchSync
+          ble={ble}
+          serverWatch={serverWatch}
+          otherDevices={otherDevices}
+          latest={latest}
+          onWearableChanged={() => { refreshAll(); showToast('Updated wearable connection'); }}
+        />
+
+        {/* Registered Devices from Server */}
         <div className="space-y-2.5">
-          <h2 className="text-xs font-black text-slate-900 uppercase tracking-wider px-1">Active Medical Peripherals</h2>
-
-          {/* Dexcom CGM */}
-          <div className="p-3.5 rounded-2xl bg-white border border-slate-100 shadow-xs flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-lime-100 text-lime-800 flex items-center justify-center font-bold">
-                <span className="material-symbols-outlined text-[20px]">water_drop</span>
-              </div>
-              <div>
+          <h2 className="text-xs font-black text-slate-900 uppercase tracking-wider px-1">Registered Sensors ({devices.length})</h2>
+          {devices.length === 0 && (
+            <div className="p-4 rounded-2xl bg-white border border-slate-100 text-xs text-slate-500 text-center">
+              No wearable sensors linked yet. Pair a BLE device or connect a cloud account above.
+            </div>
+          )}
+          {devices.map((d) => (
+            <div key={d.id} className="p-3.5 rounded-2xl bg-white border border-slate-100 shadow-xs flex items-center justify-between gap-2">
+              <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
-                  <h4 className="text-xs font-bold text-slate-900">Dexcom G7 Continuous Glucose</h4>
-                  <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
+                  <h4 className="text-xs font-bold text-slate-900 truncate">{d.model || d.provider}</h4>
+                  <span className={`w-2 h-2 rounded-full ${d.status === 'connected' ? 'bg-emerald-500' : 'bg-slate-300'}`}></span>
                 </div>
-                <p className="text-[11px] text-slate-500">Stream: 94 mg/dL · Calibrated 2h ago</p>
+                <p className="text-[11px] text-slate-500 truncate">
+                  {d.metrics?.length ? d.metrics.join(', ') : 'No active metrics'}{d.lastSyncAt ? ` · ${new Date(d.lastSyncAt).toLocaleString()}` : ''}
+                </p>
               </div>
+              <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 shrink-0">
+                {d.status}
+              </span>
             </div>
-            <button
-              type="button"
-              onClick={() => setIsCalibrating(true)}
-              className="px-2.5 py-1.5 rounded-full bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-800"
-            >
-              Calibrate
-            </button>
-          </div>
-
-          {/* Omron Blood Pressure */}
-          <div className="p-3.5 rounded-2xl bg-white border border-slate-100 shadow-xs flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-700 flex items-center justify-center font-bold">
-                <span className="material-symbols-outlined text-[20px]">favorite</span>
-              </div>
-              <div>
-                <div className="flex items-center gap-1.5">
-                  <h4 className="text-xs font-bold text-slate-900">Omron Evolv BP Cuff</h4>
-                  <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
-                </div>
-                <p className="text-[11px] text-slate-500">Last reading: 120/78 mmHg</p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={handleBpSync}
-              disabled={bpSyncing}
-              className="px-2.5 py-1.5 rounded-full bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-800 flex items-center gap-1"
-            >
-              {bpSyncing && <span className="material-symbols-outlined text-[14px] animate-spin">sync</span>}
-              <span>{bpSyncing ? 'Syncing...' : 'Sync Now'}</span>
-            </button>
-          </div>
-
-          {/* Apple Watch */}
-          <div className="p-3.5 rounded-2xl bg-white border border-slate-100 shadow-xs flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-purple-50 text-purple-700 flex items-center justify-center font-bold">
-                <span className="material-symbols-outlined text-[20px]">watch</span>
-              </div>
-              <div>
-                <div className="flex items-center gap-1.5">
-                  <h4 className="text-xs font-bold text-slate-900">Apple Watch Series 9</h4>
-                  <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
-                </div>
-                <p className="text-[11px] text-slate-500">Optical PPG 72 BPM · 88% Recovery</p>
-              </div>
-            </div>
-            <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2 py-1 rounded-full">
-              Live
-            </span>
-          </div>
-        </div>
-
-        {/* Haptic Triage Settings */}
-        <div className="p-4 rounded-3xl bg-white border border-slate-100 shadow-xs flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center font-bold">
-              <span className="material-symbols-outlined text-[18px]">vibration</span>
-            </div>
-            <div>
-              <h4 className="text-xs font-bold text-slate-900">Watch Haptic Crisis Triage</h4>
-              <p className="text-[11px] text-slate-500">Vibrate wrist on arrhythmia or severe spike</p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              setHapticAlerts(!hapticAlerts);
-              showToast(hapticAlerts ? 'Haptic triage muted' : 'Watch haptic triage alerts enabled');
-            }}
-            className={`w-11 h-6 rounded-full p-0.5 flex items-center transition-colors ${
-              hapticAlerts ? 'bg-[#84cc16]' : 'bg-slate-300'
-            }`}
-          >
-            <div className={`w-5 h-5 rounded-full bg-white shadow-xs transform transition-transform ${
-              hapticAlerts ? 'translate-x-5' : 'translate-x-0'
-            }`}></div>
-          </button>
+          ))}
         </div>
       </main>
-
-      {/* Calibration Modal */}
-      {isCalibrating && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs">
-          <div className="bg-white rounded-3xl p-5 w-full max-w-xs shadow-2xl flex flex-col gap-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-900">Fingerstick Test Calibration</h3>
-              <button
-                type="button"
-                onClick={() => setIsCalibrating(false)}
-                className="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center text-slate-600"
-              >
-                <span className="material-symbols-outlined text-[18px]">close</span>
-              </button>
-            </div>
-            <p className="text-xs text-slate-500">
-              Input the blood glucose test value from your handheld glucometer to compute the telemetry offset.
-            </p>
-            <div className="flex items-center gap-2 bg-slate-100 rounded-2xl p-3">
-              <input
-                type="number"
-                value={calValue}
-                onChange={(e) => setCalValue(e.target.value)}
-                className="w-full bg-transparent text-2xl font-black text-slate-900 outline-none text-center"
-              />
-              <span className="text-xs font-bold text-slate-500">mg/dL</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                setIsCalibrating(false);
-                showToast(`Calibrated! Offset synced: ${calValue} mg/dL`);
-              }}
-              className="w-full py-3 rounded-full bg-[#84cc16] text-black font-extrabold text-xs shadow-md"
-            >
-              Calibrate Sensor
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* Floating Toast */}
       {toastText && (

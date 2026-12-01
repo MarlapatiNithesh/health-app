@@ -1,5 +1,6 @@
 import React from 'react';
 import { kindOf } from '../../native/useBleWatch';
+import { toNative } from '../../native/nativeBridge';
 
 const signal = (rssi) => (rssi == null ? '' : rssi >= -55 ? 'Very close' : rssi >= -70 ? 'Near' : 'Far');
 const ago = (ts) => {
@@ -13,6 +14,14 @@ const ago = (ts) => {
 function DeviceRow({ d, ble, working, connected, on }) {
   const kind = kindOf(d);
   const mine = ble.watch?.id === d.id && connected;
+  const tryingThis = working && ble.watch?.id === d.id;
+  const suffix = d.macSuffix || (d.id ? String(d.id).replace(/[^0-9A-Fa-f]/g, '').slice(-4).replace(/(.{2})(.{2})/, '$1:$2').toUpperCase() : '');
+  const subParts = [
+    d.manufacturerHint,
+    kind.label,
+    on ? 'Connected to phone' : signal(d.rssi),
+    suffix,
+  ].filter(Boolean);
   return (
     <div className="flex items-center justify-between gap-2.5 rounded-xl border border-neutral-100 bg-neutral-50 px-3 py-2">
       <div className="flex items-center gap-2.5 min-w-0">
@@ -21,11 +30,11 @@ function DeviceRow({ d, ble, working, connected, on }) {
         </span>
         <div className="min-w-0">
           <p className="text-xs font-bold text-neutral-900 truncate">{d.name}</p>
-          <p className="text-[10px] text-neutral-500">{[kind.label, on ? 'Connected to phone' : signal(d.rssi)].filter(Boolean).join(' · ')}</p>
+          <p className="text-[10px] text-neutral-500 truncate">{subParts.join(' · ')}</p>
         </div>
       </div>
-      <button type="button" disabled={working || mine} onClick={() => ble.connect(d.id, d.name)} className="px-3 py-1.5 rounded-lg bg-neutral-900 text-white font-bold text-xs shrink-0 disabled:opacity-40 cursor-pointer">
-        {mine ? 'Connected' : 'Connect'}
+      <button type="button" disabled={mine || tryingThis} onClick={() => ble.connect(d.id, d.name)} className="px-3 py-1.5 rounded-lg bg-neutral-900 text-white font-bold text-xs shrink-0 disabled:opacity-40 cursor-pointer">
+        {mine ? 'Connected' : tryingThis ? 'Connecting…' : 'Connect'}
       </button>
     </div>
   );
@@ -39,36 +48,62 @@ const when = (iso) => {
 };
 
 export function WatchSync({ ble, serverWatch, otherDevices = [], latest = {} }) {
-  const connected = ble.watch && ['connected', 'connected_no_heart_rate', 'paired'].includes(ble.state);
-  const working = ['connecting', 'discovering', 'pairing_may_prompt'].includes(ble.state);
+  const activeServerWatch = serverWatch?.status === 'connected' ? serverWatch : null;
+  const outOfRange = ble.state === 'out_of_range' && Boolean(ble.watch || activeServerWatch);
+  const connected = ble.watch && ['connected', 'connected_no_heart_rate', 'paired', 'reconnecting', 'out_of_range'].includes(ble.state);
+  const working = ['connecting', 'discovering', 'pairing_may_prompt', 'reconnecting'].includes(ble.state);
   const live = Boolean(ble.watch) && ['connected', 'connected_no_heart_rate'].includes(ble.state);
-  const pairedOnly = !live && !working && (ble.state === 'paired' || (serverWatch?.status === 'connected' && !(serverWatch?.metrics || []).includes('heart_rate')));
-  const deviceName = ble.watch?.name || serverWatch?.model || '';
-  const sharesHr = ble.watch ? ble.watch.heartRate !== false : (serverWatch?.metrics || []).includes('heart_rate');
+  const pairedOnly = !live && !working && !outOfRange && (ble.state === 'paired' || (Boolean(activeServerWatch) && !(activeServerWatch?.metrics || []).includes('heart_rate')));
+  const deviceName = ble.watch?.name || activeServerWatch?.model || '';
+  const sharesHr = ble.watch ? ble.watch.heartRate !== false : (activeServerWatch?.metrics || []).includes('heart_rate');
+  const mfr = ble.manufacturer;
+  const cap = ble.capabilities;
   const rows = [
     ble.heartRate
-      ? { label: 'Heart rate', value: `${ble.heartRate.bpm} bpm, live`, ok: true, note: 'Measured by the watch right now.' }
+      ? { label: 'Heart rate', value: `${ble.heartRate.bpm} bpm, live`, ok: true, note: 'Live over BLE GATT (0x180D).' }
       : latest.hr
-        ? { label: 'Heart rate', value: `${latest.hr.value} bpm, ${when(latest.hr.recordedAt)}`, ok: true, note: sharesHr ? 'The last reading saved to your health record.' : 'The last reading saved from your phone or watch app.' }
-        : { label: 'Heart rate', value: 'nothing saved yet', ok: false, note: sharesHr ? 'Waiting for the watch. Keep it on your wrist and near the phone.' : 'This watch does not send heart rate over Bluetooth. Turn on Health Connect sharing in the watch app to get it.' },
-    latest.spo2
-      ? { label: 'Blood oxygen', value: `${latest.spo2.value}%, ${when(latest.spo2.recordedAt)}`, ok: true, note: 'The last reading saved to your health record.' }
-      : { label: 'Blood oxygen', value: 'nothing saved yet', ok: false, note: 'Most watches keep blood oxygen in their own app. Turn on Health Connect sharing there and it appears here.' },
+        ? { label: 'Heart rate', value: `${latest.hr.value} bpm, ${when(latest.hr.recordedAt)}`, ok: true, note: sharesHr ? 'Last reading saved to your health record.' : 'Synced from your phone health bridge.' }
+        : { label: 'Heart rate', value: 'no reading yet', ok: false, note: sharesHr ? 'Waiting for the watch to send HR notifications.' : (mfr?.diagnosis || mfr?.setupSteps || 'Enable Heart Rate Broadcast on your watch or link via Health Connect / Apple Health.') },
+    (ble.heartRate?.hrvMs != null || latest.hrv)
+      ? { label: 'HRV (RMSSD)', value: ble.heartRate?.hrvMs != null ? `${ble.heartRate.hrvMs} ms, live` : `${latest.hrv.value} ms, ${when(latest.hrv.recordedAt)}`, ok: true, note: ble.heartRate?.hrvMs != null ? 'Derived live from BLE RR-intervals.' : 'Saved to your health record.' }
+      : null,
+    ble.spo2?.percent != null
+      ? { label: 'Blood oxygen', value: `${ble.spo2.percent}%, live`, ok: true, note: 'Live via BLE Pulse Oximeter (0x1822).' }
+      : latest.spo2
+        ? { label: 'Blood oxygen', value: `${latest.spo2.value}%, ${when(latest.spo2.recordedAt)}`, ok: true, note: 'Last reading saved to your health record.' }
+        : { label: 'Blood oxygen', value: 'no reading yet', ok: false, note: cap?.hasSpo2 ? 'Waiting for spot-check or continuous PLX packet.' : 'Not exposed over standard BLE here — share via Health Connect / Apple Health in your watch app.' },
+    ble.vitals?.temperature
+      ? { label: 'Temperature', value: `${ble.vitals.temperature.value} °C, live`, ok: true, note: 'Live via BLE Health Thermometer (0x1809).' }
+      : latest.temperature
+        ? { label: 'Temperature', value: `${latest.temperature.value} ${latest.temperature.unit || '°C'}, ${when(latest.temperature.recordedAt)}`, ok: true, note: 'Saved to your health record.' }
+        : null,
+    ble.vitals?.bloodPressure
+      ? { label: 'Blood pressure', value: `${ble.vitals.bloodPressure.systolic}/${ble.vitals.bloodPressure.diastolic} mmHg, live`, ok: true, note: 'Live via BLE Blood Pressure (0x1810).' }
+      : null,
+    ble.vitals?.blood_glucose
+      ? { label: 'Blood glucose', value: `${ble.vitals.blood_glucose.value} mg/dL, live`, ok: true, note: 'Live via BLE Glucose (0x1808).' }
+      : null,
+    ble.vitals?.weight
+      ? { label: 'Weight', value: `${ble.vitals.weight.value} kg, live`, ok: true, note: 'Live via BLE Weight Scale (0x181D).' }
+      : null,
     latest.sleep
-      ? { label: 'Sleep', value: latest.sleep.label, ok: true, note: 'Read from Health Connect.' }
-      : { label: 'Sleep', value: 'nothing saved yet', ok: false, note: 'Comes from the watch app through Health Connect.' },
+      ? { label: 'Sleep', value: latest.sleep.label, ok: true, note: 'Synced via Health Connect / Apple Health.' }
+      : { label: 'Sleep', value: 'no reading yet', ok: false, note: 'Synced automatically via Health Connect / Apple Health.' },
     latest.steps
-      ? { label: 'Steps today', value: Number(latest.steps.value).toLocaleString(), ok: true, note: 'Read from Health Connect.' }
-      : { label: 'Steps today', value: 'nothing saved yet', ok: false, note: 'Comes from your phone or the watch app through Health Connect.' },
-  ];
-  const mine = [...ble.savedDevices, ...ble.already.filter((a) => !ble.savedDevices.some((s) => s.id === a.id))];
+      ? { label: 'Steps today', value: Number(latest.steps.value).toLocaleString(), ok: true, note: 'Synced via Health Connect / phone sensor.' }
+      : { label: 'Steps today', value: 'no reading yet', ok: false, note: 'Comes from your phone sensor or watch companion -> Health Connect.' },
+  ].filter(Boolean);
+  const mine = [...ble.savedDevices, ...ble.already.filter((a) => !ble.savedDevices.some((s) => s.id === a.id))]
+    .filter((d) => kindOf(d).key === 'watch');
   const mineIds = new Set(mine.map((d) => d.id));
+  // Show strictly smartwatch / fitness band / health sensor devices only
+  const scannedWatches = ble.devices.filter((d) => !mineIds.has(d.id) && kindOf(d).key === 'watch');
 
   if (!ble.available) {
     return (
       <div className="bg-white rounded-2xl p-4 shadow-soft border border-neutral-100 space-y-1.5">
-        <h3 className="text-xs font-bold text-neutral-900">Connect a watch</h3>
-        <p className="text-[11px] text-neutral-600 leading-snug">Open the FitSure app on your phone to connect a watch over Bluetooth.</p>
+        <h3 className="text-xs font-bold text-neutral-900">Bluetooth LE Watch Sync</h3>
+        <p className="text-[11px] text-neutral-600 leading-snug">Open the installed FitSure mobile app on your phone to scan, pair, and sync health metrics live from your BLE watch.</p>
       </div>
     );
   }
@@ -79,8 +114,8 @@ export function WatchSync({ ble, serverWatch, otherDevices = [], latest = {} }) 
       <section className="bg-white rounded-2xl p-3.5 shadow-soft border border-neutral-100 space-y-2.5">
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-xs font-bold text-neutral-900">My watch</h3>
-          <span className={`text-[9px] font-bold px-2 py-0.5 rounded-full ${live ? 'bg-emerald-100 text-emerald-800' : working ? 'bg-amber-100 text-amber-800' : pairedOnly ? 'bg-sky-100 text-sky-800' : 'bg-neutral-100 text-neutral-500'}`}>
-            {live ? 'Connected' : working ? 'Connecting' : pairedOnly ? 'Paired' : 'Not connected'}
+          <span className={`text-[9px] font-bold px-2 py-0.5 rounded-full ${live ? 'bg-emerald-100 text-emerald-800' : outOfRange ? 'bg-amber-100 text-amber-900' : (working && deviceName) ? 'bg-amber-100 text-amber-800' : pairedOnly ? 'bg-sky-100 text-sky-800' : 'bg-neutral-100 text-neutral-500'}`}>
+            {live ? 'Connected' : outOfRange ? 'Out of range' : (working && deviceName) ? 'Connecting' : pairedOnly ? 'Paired' : 'Not connected'}
           </span>
         </div>
 
@@ -89,7 +124,7 @@ export function WatchSync({ ble, serverWatch, otherDevices = [], latest = {} }) 
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <p className="text-sm font-bold text-neutral-900 truncate">{deviceName}</p>
-                <p className="text-[10px] text-neutral-500">{pairedOnly ? 'Paired with your phone' : ble.stateText}{ble.battery != null ? ` · Battery ${ble.battery}%` : serverWatch?.batteryPct != null ? ` · Battery ${serverWatch.batteryPct}%` : ''}</p>
+                <p className="text-[10px] text-neutral-500">{pairedOnly ? 'Paired with your phone' : ble.stateText}{ble.battery != null ? ` · Battery ${ble.battery}%` : activeServerWatch?.batteryPct != null ? ` · Battery ${activeServerWatch.batteryPct}%` : ''}</p>
               </div>
               {ble.heartRate && (
                 <div className="text-right shrink-0">
@@ -112,8 +147,35 @@ export function WatchSync({ ble, serverWatch, otherDevices = [], latest = {} }) 
               ))}
             </div>
 
-            {live && <p className="text-[10px] text-neutral-500">Heart rate is saved to your health record every 30 seconds{ble.saved ? ` · last saved ${ago(ble.saved)}` : ''}.</p>}
-            <button type="button" onClick={ble.disconnect} className="w-full py-2 rounded-xl bg-white border border-neutral-300 text-neutral-700 font-bold text-xs cursor-pointer">{live || pairedOnly ? 'Disconnect' : 'Forget this watch'}</button>
+            {(mfr?.diagnosis || mfr?.setupSteps) && cap?.proprietaryOnly && (
+              <div className="rounded-xl bg-amber-50 border border-amber-200 px-2.5 py-2 text-[10px] text-amber-950 leading-snug">
+                <span className="font-bold">{mfr.name}: </span>{mfr.diagnosis || mfr.setupSteps}
+              </div>
+            )}
+
+            {cap && cap.standardServiceIds?.length > 0 && (
+              <div className="flex flex-wrap gap-1">
+                {cap.hasHeartRate && <span className="text-[9px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">BLE HR (0x180D)</span>}
+                {cap.hasSpo2 && <span className="text-[9px] font-bold px-2 py-0.5 rounded-full bg-cyan-50 text-cyan-800 border border-cyan-200">BLE SpO2 (0x1822)</span>}
+                {cap.hasThermometer && <span className="text-[9px] font-bold px-2 py-0.5 rounded-full bg-orange-50 text-orange-800 border border-orange-200">Temp (0x1809)</span>}
+                {cap.hasBloodPressure && <span className="text-[9px] font-bold px-2 py-0.5 rounded-full bg-rose-50 text-rose-800 border border-rose-200">BP (0x1810)</span>}
+              </div>
+            )}
+
+            {outOfRange && (
+              <div className="rounded-xl bg-amber-50 border border-amber-200 px-2.5 py-2 text-[10px] text-amber-950 leading-snug space-y-1">
+                <p className="font-bold">Watch and phone are out of Bluetooth range (e.g. 2+ km apart)</p>
+                <p>Bluetooth LE works within ~10–30 m. Keep wearing your watch—measurements remain saved on the watch and any Health Connect / cloud sync continues when online. FitSure checks passively and reconnects automatically as soon as both come back nearby.</p>
+              </div>
+            )}
+
+            {live && <p className="text-[10px] text-neutral-500">First reading syncs at once, then updates every 15 seconds{ble.saved ? ` · last saved ${ago(ble.saved)}` : ''}.</p>}
+            <div className="flex gap-2">
+              {outOfRange && (
+                <button type="button" onClick={ble.reconnect} className="flex-1 py-2 rounded-xl bg-neutral-900 text-white font-bold text-xs cursor-pointer">Check nearby & reconnect</button>
+              )}
+              <button type="button" onClick={ble.disconnect} className="flex-1 py-2 rounded-xl bg-white border border-neutral-300 text-neutral-700 font-bold text-xs cursor-pointer">{live || pairedOnly || outOfRange ? 'Disconnect' : 'Forget this watch'}</button>
+            </div>
           </>
         ) : (
           <p className="text-[11px] text-neutral-500">No watch is connected yet. Choose one below.</p>
@@ -129,24 +191,24 @@ export function WatchSync({ ble, serverWatch, otherDevices = [], latest = {} }) 
         </section>
       )}
 
-      {/* Available devices: what the phone's Bluetooth sees, with their own names */}
+      {/* Available watches: only real smartwatches / fitness bands / BLE health sensors */}
       <section className="bg-white rounded-2xl p-3.5 shadow-soft border border-neutral-100 space-y-2">
         <div className="flex items-center justify-between">
           <div>
-            <h3 className="text-xs font-bold text-neutral-900">Available devices</h3>
-            <p className="text-[10px] text-neutral-500">{ble.scanning ? 'Searching…' : ble.devices.length ? `${ble.devices.length} found` : 'Tap Scan to search'}</p>
+            <h3 className="text-xs font-bold text-neutral-900">Available watches</h3>
+            <p className="text-[10px] text-neutral-500">{ble.scanning ? 'Searching for nearby watches…' : scannedWatches.length ? `${scannedWatches.length} watch${scannedWatches.length === 1 ? '' : 'es'} found` : 'Tap Scan to search'}</p>
           </div>
           <button type="button" onClick={ble.scanning ? ble.stop : ble.scan} className={`px-3 py-1.5 rounded-xl font-bold text-xs cursor-pointer ${ble.scanning ? 'bg-white border border-neutral-300 text-neutral-700' : 'bg-[#97E432] text-neutral-950 shadow-xs'}`}>
-            {ble.scanning ? 'Stop' : ble.devices.length ? 'Scan again' : 'Scan'}
+            {ble.scanning ? 'Stop' : scannedWatches.length ? 'Scan again' : 'Scan'}
           </button>
         </div>
 
         {ble.error && <p className="rounded-xl bg-amber-50 border border-amber-200 p-2.5 text-[11px] font-bold text-amber-950 leading-snug">{ble.error}</p>}
 
-        {ble.devices.filter((d) => !mineIds.has(d.id)).map((d) => <DeviceRow key={d.id} d={d} ble={ble} working={working} connected={connected} />)}
+        {scannedWatches.map((d) => <DeviceRow key={d.id} d={d} ble={ble} working={working} connected={connected} />)}
 
-        {!ble.scanning && ble.devices.length === 0 && !ble.error && (
-          <p className="text-[11px] text-neutral-500 leading-snug">Turn on Bluetooth, wake the watch and keep it next to the phone. If it is connected to another phone, disconnect it there first. Then tap Scan.</p>
+        {!ble.scanning && scannedWatches.length === 0 && !ble.error && (
+          <p className="text-[11px] text-neutral-500 leading-snug">Turn on Bluetooth, wake your watch and keep it next to the phone. If it is connected to another phone or companion app, disconnect it there first, then tap Scan.</p>
         )}
       </section>
 
@@ -163,7 +225,17 @@ export function WatchSync({ ble, serverWatch, otherDevices = [], latest = {} }) 
         </section>
       )}
 
-      <p className="text-[10px] text-neutral-400 leading-snug px-1">Over Bluetooth FitSure gets your heart rate live. Steps, sleep and blood oxygen from the watch come through the watch's own app and Health Connect, and are read automatically.</p>
+      <div className="flex gap-2">
+        <button
+          type="button"
+          onClick={() => toNative('SYNC_MOBILE_HEALTH', {})}
+          className="flex-1 py-2.5 rounded-xl bg-[#97E432] text-neutral-950 font-bold text-xs shadow-xs cursor-pointer"
+        >
+          Sync Watch & Phone Health Now
+        </button>
+      </div>
+
+      <p className="text-[10px] text-neutral-400 leading-snug px-1">FitSure collects standard BLE health telemetry (0x180D HR/RR, 0x1822 SpO2, 0x1809 Temp, 0x1810 BP, 0x1808 Glucose, 0x181D Weight) directly over Bluetooth, and combines it with Health Connect / Apple Health data from your watch app.</p>
     </div>
   );
 }

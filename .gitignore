@@ -41,3 +41,4 @@ build/
 # Stray build output
 target/
 fitsure-app/*/dist/
+.gradle/

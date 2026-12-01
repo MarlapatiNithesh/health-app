@@ -33,6 +33,7 @@ import {
   startLiveSteps,
 } from './health/healthService';
 import { uploadHealth, refreshAuth } from './health/uploader';
+import { buildBleUnifiedSample } from './health/unifiedHealthEngine';
 import * as ble from './health/bleService';
 
 LogBox.ignoreAllLogs(true);
@@ -153,6 +154,7 @@ const ALL_HEALTH_METRICS = [
   'blood_pressure_diastolic',
   'blood_glucose',
   'respiratory_rate',
+  'temperature',
   'weight',
   'sleep',
 ];
@@ -226,6 +228,7 @@ function Shell() {
   const token = useRef(null);
   const refreshTokenRef = useRef(null);
   const activeMemberId = useRef(null);
+  const voiceSettingsRef = useRef({ enabled: true, languageTag: 'en-IN' });
   const selectedHealthPermissions = useRef(null);
   const asked = useRef(false);    // Have we already shown the permission sheet?
   const permissionGranted = useRef(null);
@@ -235,7 +238,8 @@ function Shell() {
   const needsYearPass = useRef(false); // the first quick read is done; the year of history follows
   const busySince = useRef(0);    // when the running sync started (a sync stuck for minutes is dropped)
   const pendingSync = useRef(null); // an explicit request (the person just allowed health access) that arrived while another sync ran
-  const bleHr = useRef({ sum: 0, n: 0, since: 0, deviceId: null }); // the watch's heart rate, averaged over 30 seconds before it is saved
+  const bleHr = useRef({ sum: 0, n: 0, since: 0, deviceId: null, hasUploadedFirst: false }); // buffers BLE heart rate, uploads first reading immediately and averages every 15s
+  const bleMeta = useRef({ name: null, manufacturer: null });
   const backfillPending = useRef(null); // the year-long first read is marked done only after it was uploaded
   const healthUpdates = useRef(null);
   const sensorSyncTimer = useRef(null);
@@ -302,55 +306,186 @@ function Shell() {
     web.current?.injectJavaScript(js);
   }, []);
 
-  // Connect a watch over Bluetooth: its heart rate goes live to the screen and, every 30 seconds, to the server
+  const flushBleHr = useCallback(() => {
+    const b = bleHr.current;
+    if (!b.deviceId || b.n <= 0 || !token.current) return;
+    const ts = b.since || Date.now();
+    const value = Math.round(b.sum / b.n);
+    const meta = bleMeta.current;
+    bleHr.current = { sum: 0, n: 0, since: ts, deviceId: b.deviceId, hasUploadedFirst: true };
+    const sample = buildBleUnifiedSample({
+      deviceId: b.deviceId,
+      deviceName: meta.name,
+      manufacturer: meta.manufacturer,
+      metric: 'heart_rate',
+      value,
+      unit: 'bpm',
+      ts,
+      slotMs: 15_000,
+    });
+    if (!sample) return;
+    uploadWithRefresh([sample], ['heart_rate'])
+      .then(() => pushBle('saved', { bpm: value, metric: 'heart_rate', ts }))
+      .catch((e) => console.log('[BLE] upload failed:', e?.message));
+  }, [pushBle]);
+
+  // Connect a watch over Bluetooth LE GATT: streams real-time metrics to UI and syncs unified samples to backend
   const connectWatch = useCallback(async (deviceId, { quiet = false, name = '' } = {}) => {
-    let paired = false;
+    bleMeta.current = { name: name || null, manufacturer: null };
     try {
-      // Pair through Android first, like the phone's own Bluetooth screen, so it also shows as saved there
-      if (!quiet) {
-        pushBle('state', { state: 'pairing_may_prompt' });
-        paired = (await ble.pair(deviceId)) === 'bonded';
-        pushBle('savedList', await ble.listSaved());
-        pushBle('state', { state: 'connecting' });
-      }
       const dev = await ble.connect(deviceId, {
         onHeartRate: (hr) => {
           pushBle('heartRate', hr);
+          const meta = bleMeta.current;
           const b = bleHr.current;
-          if (!b.since) b.since = hr.ts;
-          b.sum += hr.bpm; b.n += 1; b.deviceId = deviceId;
-          if (hr.ts - b.since >= 30_000 && b.n > 0 && token.current) {
+          if (!b.since || b.deviceId !== deviceId) {
+            b.since = hr.ts;
+            b.deviceId = deviceId;
+          }
+          b.sum += hr.bpm;
+          b.n += 1;
+
+          // Upload first valid reading immediately so database & dashboard reflect live connection at once
+          if ((!b.hasUploadedFirst || hr.ts - b.since >= 15_000) && b.n > 0 && token.current) {
             const value = Math.round(b.sum / b.n);
-            const slot = Math.floor(hr.ts / 30_000);
-            bleHr.current = { sum: 0, n: 0, since: hr.ts, deviceId };
-            uploadWithRefresh([{ provider: 'ble_watch', metric: 'heart_rate', externalId: `ble-${String(deviceId).replace(/[^a-zA-Z0-9]/g, '')}-hr-${slot}`, value, unit: 'bpm', aggregation: 'instant', recordedAt: new Date(hr.ts).toISOString() }], ['heart_rate'])
-              .then(() => pushBle('saved', { bpm: value, ts: hr.ts }))
-              .catch((e) => console.log('[BLE] upload failed:', e?.message));
+            bleHr.current = { sum: 0, n: 0, since: hr.ts, deviceId, hasUploadedFirst: true };
+            const samples = [];
+            const hrSample = buildBleUnifiedSample({
+              deviceId,
+              deviceName: meta.name,
+              manufacturer: meta.manufacturer,
+              characteristicUuid: hr.characteristicUuid,
+              metric: 'heart_rate',
+              value,
+              unit: 'bpm',
+              ts: hr.ts,
+              slotMs: b.hasUploadedFirst ? 15_000 : null,
+            });
+            if (hrSample) samples.push(hrSample);
+            if (hr.hrvMs != null) {
+              const hrvSample = buildBleUnifiedSample({
+                deviceId,
+                deviceName: meta.name,
+                manufacturer: meta.manufacturer,
+                characteristicUuid: hr.characteristicUuid,
+                metric: 'hrv',
+                value: hr.hrvMs,
+                unit: 'ms',
+                ts: hr.ts,
+                slotMs: 15_000,
+              });
+              if (hrvSample) samples.push(hrvSample);
+            }
+            if (samples.length > 0) {
+              uploadWithRefresh(samples, samples.map((s) => s.metric))
+                .then(() => pushBle('saved', { bpm: value, hrvMs: hr.hrvMs ?? null, ts: hr.ts }))
+                .catch((e) => console.log('[BLE] HR/HRV upload failed:', e?.message));
+            }
           }
         },
         onSpo2: (o) => {
-          // a blood-oxygen reading from the watch is saved at once
+          pushBle('spo2', o);
           if (!token.current) return;
-          uploadWithRefresh([{ provider: 'ble_watch', metric: 'spo2', externalId: `ble-${String(deviceId).replace(/[^a-zA-Z0-9]/g, '')}-spo2-${Math.floor(o.ts / 60_000)}`, value: o.percent, unit: '%', aggregation: 'instant', recordedAt: new Date(o.ts).toISOString() }], ['spo2'])
-            .then(() => pushBle('saved', { bpm: null, ts: o.ts }))
+          const meta = bleMeta.current;
+          const sample = buildBleUnifiedSample({
+            deviceId,
+            deviceName: meta.name,
+            manufacturer: meta.manufacturer,
+            characteristicUuid: o.characteristicUuid,
+            metric: 'spo2',
+            value: o.percent,
+            unit: '%',
+            ts: o.ts,
+            slotMs: 60_000,
+          });
+          if (!sample) return;
+          uploadWithRefresh([sample], ['spo2'])
+            .then(() => pushBle('saved', { bpm: null, spo2: o.percent, ts: o.ts }))
             .catch((e) => console.log('[BLE] spo2 upload failed:', e?.message));
         },
+        onVital: (v) => {
+          pushBle('vital', v);
+          if (!token.current) return;
+          const meta = bleMeta.current;
+          const samples = [];
+          if (v.metric === 'blood_pressure') {
+            const sysSample = buildBleUnifiedSample({
+              deviceId,
+              deviceName: meta.name,
+              manufacturer: meta.manufacturer,
+              characteristicUuid: v.characteristicUuid,
+              metric: 'blood_pressure_systolic',
+              value: v.systolic,
+              unit: 'mmHg',
+              ts: v.ts,
+              slotMs: 60_000,
+            });
+            const diaSample = buildBleUnifiedSample({
+              deviceId,
+              deviceName: meta.name,
+              manufacturer: meta.manufacturer,
+              characteristicUuid: v.characteristicUuid,
+              metric: 'blood_pressure_diastolic',
+              value: v.diastolic,
+              unit: 'mmHg',
+              ts: v.ts,
+              slotMs: 60_000,
+            });
+            if (sysSample) samples.push(sysSample);
+            if (diaSample) samples.push(diaSample);
+          } else {
+            const single = buildBleUnifiedSample({
+              deviceId,
+              deviceName: meta.name,
+              manufacturer: meta.manufacturer,
+              characteristicUuid: v.characteristicUuid,
+              metric: v.metric,
+              value: v.value,
+              unit: v.unit,
+              ts: v.ts,
+              slotMs: 60_000,
+            });
+            if (single) samples.push(single);
+          }
+          if (samples.length > 0) {
+            uploadWithRefresh(samples, samples.map((s) => s.metric))
+              .then(() => pushBle('saved', { metric: v.metric, ts: v.ts }))
+              .catch((e) => console.log(`[BLE] ${v.metric} upload failed:`, e?.message));
+          }
+        },
         onBattery: (b) => pushBle('battery', b),
-        onState: (st) => pushBle('state', { state: st }),
-        onServices: (l) => pushBle('services', l),
+        onState: (st) => {
+          if (st === 'disconnected' || st === 'reconnecting' || st === 'out_of_range') flushBleHr();
+          if (quiet && ['connecting', 'discovering', 'reconnecting'].includes(st)) return;
+          pushBle('state', { state: st });
+        },
+        onServices: (info) => {
+          bleMeta.current = {
+            name: info?.deviceName || info?.deviceInfo?.model || name || bleMeta.current.name,
+            manufacturer: info?.manufacturer?.name || info?.manufacturer?.id || info?.deviceInfo?.manufacturer || bleMeta.current.manufacturer,
+          };
+          pushBle('services', info);
+        },
       });
-      await SecureStore.setItemAsync('ble_watch_id', String(deviceId)).catch(() => {});
+      bleMeta.current = {
+        name: dev.name || name || null,
+        manufacturer: dev.manufacturer?.name || dev.manufacturer?.id || dev.deviceInfo?.manufacturer || null,
+      };
+      const watchKey = memberStorageKey('ble_watch_id', activeMemberId.current || 'unknown-member');
+      await SecureStore.setItemAsync(watchKey, String(deviceId)).catch(() => {});
       pushBle('connectedDevice', { ...dev, quiet });
     } catch (e) {
-      if (!quiet && paired) {
-        // Android paired it, but it gives no live heart rate over Bluetooth
-        pushBle('paired', { id: deviceId, name });
-        return;
-      }
+      if (e?.message === 'BLE_CONNECT_CANCELLED') return;
       pushBle('state', { state: 'disconnected' });
-      if (!quiet) pushBle('error', { message: 'PAIR_FAILED' });
+      if (!quiet) {
+        pushBle('error', {
+          message: e?.message || 'GATT_CONNECT_FAILED',
+          deviceId,
+          name,
+        });
+      }
     }
-  }, [pushBle]);
+  }, [pushBle, flushBleHr]);
 
   // ── Master sync: permission → read → push → upload ────────────────────────
   const sync = useCallback(
@@ -600,6 +735,7 @@ function Shell() {
               today.bloodPressureSystolic ||
               today.bloodPressureDiastolic ||
               today.respiratoryRate ||
+              today.temperatureC != null ||
               today.sleepMinutes ||
               today.activeCalories ||
               today.distanceM ||
@@ -638,6 +774,7 @@ function Shell() {
               ? { systolic: today.bloodPressureSystolic, diastolic: today.bloodPressureDiastolic, unit: 'mmHg' }
               : null,
             respiratoryRate: today.respiratoryRate ? { latest: today.respiratoryRate, unit: 'count/min' } : null,
+            temperature: today.temperatureC != null ? { latest: today.temperatureC, unit: '°C' } : null,
             weight: today.weightKg ? { latestKg: today.weightKg, unit: 'kg' } : null,
             sleep: { durationMinutes: today.sleepMinutes ?? 0, unit: 'minutes' },
             source: SOURCE.toUpperCase(),
@@ -678,27 +815,73 @@ function Shell() {
         // ── Auto-Check Unread Server Notifications for Native Lockscreen / Heads-Up Popup ──
         if (token.current && API_URL && Notifications) {
           try {
-            const nRes = await fetch(`${API_URL}/v1/notifications?limit=5`, {
+            const nRes = await fetch(`${API_URL}/notifications?limit=10`, {
               headers: { Authorization: `Bearer ${token.current}` },
             });
             if (nRes.ok) {
               const nData = await nRes.json();
               const unreadList = (nData?.notifications || []).filter(
-                (n) => n.status !== 'read' && n.status !== 'dismissed'
+                (n) => n.status !== 'read' && n.status !== 'dismissed' && n.status !== 'suppressed' && n.status !== 'failed'
               );
               if (unreadList.length > 0) {
-                const top = unreadList[0];
-                const lastPopKey = memberStorageKey('last_native_pop_id', activeMemberId.current || 'unknown-member');
-                const lastPopId = await SecureStore.getItemAsync(lastPopKey).catch(() => null);
-                if (top.id !== lastPopId) {
-                  await SecureStore.setItemAsync(lastPopKey, top.id).catch(() => {});
-                  await popHeadsUpNotification({
-                    title: top.title,
-                    body: top.body,
-                    priority: top.priority,
-                    category: top.category,
-                    data: top,
-                  });
+                const histKey = memberStorageKey('native_pop_history', activeMemberId.current || 'unknown-member');
+                let hist = { ids: [], sem: {} };
+                try {
+                  const rawH = await SecureStore.getItemAsync(histKey);
+                  if (rawH) {
+                    const parsed = JSON.parse(rawH);
+                    if (Array.isArray(parsed?.ids)) hist.ids = parsed.ids;
+                    if (parsed?.sem && typeof parsed.sem === 'object') hist.sem = parsed.sem;
+                  }
+                } catch {}
+                const nowMs = Date.now();
+                const freshCand = unreadList.find((n) => {
+                  if (!n?.id || hist.ids.includes(n.id)) return false;
+                  const isCrit = n.priority === 'critical' || n.category === 'emergency_protocol';
+                  const createdMs = n.createdAt ? Date.parse(n.createdAt) : nowMs;
+                  if (!isCrit && Number.isFinite(createdMs) && (nowMs - createdMs) > 35 * 60_000) return false;
+                  const semKey = n.sourceRefId && (n.category === 'medication_reminder' || n.category === 'chrono_regimen')
+                    ? `dose:${n.sourceRefId}`
+                    : `cat:${n.category}:${String(n.title || '').toLowerCase()}`;
+                  const prevTs = Number(hist.sem[semKey] || 0);
+                  if (!isCrit && prevTs && (nowMs - prevTs) < 60 * 60_000) return false;
+                  return true;
+                });
+
+                if (freshCand) {
+                  const isCrit = freshCand.priority === 'critical' || freshCand.category === 'emergency_protocol';
+                  const semKey = freshCand.sourceRefId && (freshCand.category === 'medication_reminder' || freshCand.category === 'chrono_regimen')
+                    ? `dose:${freshCand.sourceRefId}`
+                    : `cat:${freshCand.category}:${String(freshCand.title || '').toLowerCase()}`;
+                  hist.ids = [...hist.ids.filter((x) => x !== freshCand.id).slice(-99), freshCand.id];
+                  hist.sem[semKey] = nowMs;
+                  for (const [k, ts] of Object.entries(hist.sem)) {
+                    if (nowMs - Number(ts) > 24 * 3600_000) delete hist.sem[k];
+                  }
+                  await SecureStore.setItemAsync(histKey, JSON.stringify(hist)).catch(() => {});
+
+                  const cleanTitle = String(freshCand.title || 'FitSure Update').replace(/MediBot\s*(?:Care)?[:\-]*/gi, 'FitSure ').replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ').replace(/\s+/g, ' ').trim();
+                  const cleanBody = String(freshCand.body || '').replace(/MediBot/gi, 'FitSure').replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ').replace(/\s+/g, ' ').trim();
+                  const spoken = `${cleanTitle}. ${cleanBody}`.trim();
+                  if (Platform.OS === 'android') {
+                    await require('./modules/fitsure-bluetooth').showActionableNotification({
+                      title: cleanTitle,
+                      body: cleanBody,
+                      doseId: String(freshCand.doseId || freshCand.sourceRefId || freshCand.metadata?.doseId || ''),
+                      notifId: String(freshCand.id || ''),
+                      medName: String(freshCand.metadata?.medication || cleanTitle),
+                      isCritical: isCrit,
+                      spokenText: voiceSettingsRef.current.enabled ? spoken : '',
+                    });
+                  } else {
+                    await popHeadsUpNotification({
+                      title: freshCand.title,
+                      body: freshCand.body,
+                      priority: freshCand.priority,
+                      category: freshCand.category,
+                      data: freshCand,
+                    });
+                  }
                 }
               }
             }
@@ -754,6 +937,26 @@ function Shell() {
         }
       })();
 
+      const receivedSub = Notifications.addNotificationReceivedListener?.((notification) => {
+        if (!voiceSettingsRef.current.enabled) return;
+        const content = notification?.request?.content || {};
+        const data = content?.data || {};
+        // WebView-originated POP_NATIVE_NOTIFICATION already schedules speech directly with localized text.
+        if (data?.__fromWebBanner) return;
+        const cleanTitle = String(content.title || '').replace(/MediBot\s*(?:Care)?[:\-]*/gi, 'FitSure ').replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ').replace(/\s+/g, ' ').trim();
+        const cleanBody = String(content.body || '').replace(/MediBot/gi, 'FitSure').replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ').replace(/\s+/g, ' ').trim();
+        const spoken = `${cleanTitle}. ${cleanBody}`.trim();
+        if (spoken) {
+          setTimeout(() => {
+            require('./modules/fitsure-bluetooth').speakText(
+              spoken,
+              voiceSettingsRef.current.languageTag || 'en-IN',
+              0.95,
+            ).catch(() => {});
+          }, 320);
+        }
+      });
+
       const responseSub = Notifications.addNotificationResponseReceivedListener?.((response) => {
         const notifData = response?.notification?.request?.content?.data || {};
         const js = `(function(){try{window.dispatchEvent(new CustomEvent('nativeNotificationTap',{detail:${JSON.stringify(notifData)}}));}catch(e){}}()); true;`;
@@ -761,6 +964,7 @@ function Shell() {
       });
 
       return () => {
+        receivedSub?.remove?.();
         responseSub?.remove?.();
       };
     }
@@ -772,6 +976,22 @@ function Shell() {
         token.current = await SecureStore.getItemAsync('auth_token');
         refreshTokenRef.current = await SecureStore.getItemAsync('auth_refresh');
         activeMemberId.current = await SecureStore.getItemAsync('auth_member_id');
+        const savedVoice = await SecureStore.getItemAsync('fitsure_voice_settings').catch(() => null);
+        if (savedVoice) {
+          try {
+            const parsed = JSON.parse(savedVoice);
+            voiceSettingsRef.current = {
+              enabled: parsed.enabled !== false,
+              languageTag: parsed.languageTag || 'en-IN',
+            };
+          } catch {}
+        }
+        require('./modules/fitsure-bluetooth').syncBackgroundConfig({
+          apiUrl: API_URL,
+          token: token.current,
+          voiceEnabled: voiceSettingsRef.current.enabled,
+          voiceLang: voiceSettingsRef.current.languageTag,
+        }).catch(() => {});
         const scope = activeMemberId.current || 'unknown-member';
         asked.current = (await SecureStore.getItemAsync(memberStorageKey('health_asked', scope))) === '1';
         const savedPermission = await SecureStore.getItemAsync(memberStorageKey('health_permission_granted', scope));
@@ -789,8 +1009,9 @@ function Shell() {
         }
         if (token.current) {
           sync();
-          // the watch that was connected last time connects again by itself, if it is in range
-          const watchId = await SecureStore.getItemAsync('ble_watch_id').catch(() => null);
+          // Reconnect this member's previously chosen watch automatically when in range
+          const watchKey = memberStorageKey('ble_watch_id', activeMemberId.current || 'unknown-member');
+          const watchId = await SecureStore.getItemAsync(watchKey).catch(() => null);
           if (watchId) setTimeout(() => connectWatch(watchId, { quiet: true }), 4000);
         }
       } catch (e) {
@@ -802,7 +1023,10 @@ function Shell() {
   // ── Foreground refresh + 5-min interval ──────────────────────────────────
   useEffect(() => {
     const appStateSub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') sync();
+      if (state === 'active') {
+        sync();
+        ble.nudgeOutOfRangeReconnect?.({ passiveScanOnly: true }).catch(() => {});
+      }
     });
     const interval = setInterval(() => {
       if (AppState.currentState === 'active') sync();
@@ -850,7 +1074,7 @@ function Shell() {
           try { selectedHealthPermissions.current = savedPermissions ? JSON.parse(savedPermissions) : []; } catch { selectedHealthPermissions.current = []; }
           if (Array.isArray(m.permissions)) {
             const validPermissions = m.permissions.filter((permission) =>
-              ['steps', 'distance', 'calories', 'heart_rate', 'hrv', 'spo2', 'blood_pressure_systolic', 'blood_pressure_diastolic', 'blood_glucose', 'respiratory_rate', 'weight', 'sleep'].includes(permission)
+              ['steps', 'distance', 'calories', 'heart_rate', 'hrv', 'spo2', 'blood_pressure_systolic', 'blood_pressure_diastolic', 'blood_glucose', 'respiratory_rate', 'temperature', 'weight', 'sleep'].includes(permission)
             );
             selectedHealthPermissions.current = validPermissions;
             await SecureStore.setItemAsync(
@@ -919,15 +1143,32 @@ function Shell() {
         connectWatch(m.deviceId, { name: m.name || '' });
         break;
 
+      case 'BLE_RECONNECT_NOW':
+        ble.retryReconnectNow?.().catch(() => {});
+        break;
+
       case 'BLE_DISCONNECT':
+        flushBleHr();
         await ble.disconnect();
+        await SecureStore.deleteItemAsync(memberStorageKey('ble_watch_id', activeMemberId.current || 'unknown-member')).catch(() => {});
         await SecureStore.deleteItemAsync('ble_watch_id').catch(() => {});
-        bleHr.current = { sum: 0, n: 0, since: 0, deviceId: null };
+        bleHr.current = { sum: 0, n: 0, since: 0, deviceId: null, hasUploadedFirst: false };
+        bleMeta.current = { name: null, manufacturer: null };
         pushBle('state', { state: 'disconnected' });
         break;
 
       case 'REQUEST_HEALTH_PERMISSIONS':
-        if (m.memberId) activeMemberId.current = String(m.memberId);
+        if (m.memberId) {
+          activeMemberId.current = String(m.memberId);
+          await SecureStore.setItemAsync('auth_member_id', activeMemberId.current).catch(() => {});
+        }
+        if (m.authToken && typeof m.authToken === 'string') {
+          token.current = m.authToken;
+          await SecureStore.setItemAsync('auth_token', m.authToken).catch(() => {});
+        }
+        if (Array.isArray(m.permissions)) {
+          selectedHealthPermissions.current = m.permissions;
+        }
         sync({ prompt: true, force: true, permissions: m.permissions });
         break;
 
@@ -969,11 +1210,23 @@ function Shell() {
               if (!perm.canAskAgain) Linking.openSettings().catch(() => {});
               break;
             }
-            const res = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.7, base64: true, cameraType: ImagePicker.CameraType.back });
+            const res = await ImagePicker.launchCameraAsync({
+              mediaTypes: ['images'],
+              quality: 0.92,
+              exif: true,
+              allowsEditing: false,
+              base64: true,
+              cameraType: ImagePicker.CameraType.back,
+            });
             const asset = res.canceled ? null : res.assets?.[0];
             reply(asset?.base64 ? { status: 'ok', base64: asset.base64, mime: asset.mimeType || 'image/jpeg', name: 'photo.jpg' } : { status: 'canceled' });
           } else if (m.kind === 'gallery') {
-            const res = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.7, base64: true });
+            const res = await ImagePicker.launchImageLibraryAsync({
+              mediaTypes: ['images'],
+              quality: 0.92,
+              exif: true,
+              base64: true,
+            });
             const asset = res.canceled ? null : res.assets?.[0];
             reply(asset?.base64 ? { status: 'ok', base64: asset.base64, mime: asset.mimeType || 'image/jpeg', name: asset.fileName || 'photo.jpg' } : { status: 'canceled' });
           } else {
@@ -1021,7 +1274,7 @@ function Shell() {
 
       case 'SYNC_MOBILE_HEALTH':
       case 'PULL_DOWN_SYNC':
-        sync();
+        sync({ force: true });
         break;
 
       case 'GET_STORED_AUTH':
@@ -1059,6 +1312,12 @@ function Shell() {
             await SecureStore.setItemAsync('auth_member_id', activeMemberId.current).catch(() => {});
             await SecureStore.setItemAsync('auth_member_data', JSON.stringify(m.member)).catch(() => {});
           }
+          require('./modules/fitsure-bluetooth').syncBackgroundConfig({
+            apiUrl: API_URL,
+            token: m.token,
+            voiceEnabled: voiceSettingsRef.current.enabled,
+            voiceLang: voiceSettingsRef.current.languageTag,
+          }).catch(() => {});
         }
         break;
 
@@ -1083,8 +1342,108 @@ function Shell() {
         break;
 
       case 'POP_NATIVE_NOTIFICATION':
-      case 'TRIGGER_HEADS_UP_NOTIFICATION':
-        popHeadsUpNotification(m.payload || {});
+      case 'TRIGGER_HEADS_UP_NOTIFICATION': {
+        const p = m.payload || {};
+        const d = p.data || {};
+        const isCrit = p.priority === 'critical' || p.category === 'emergency_protocol';
+        const doseId = String(d.doseId || d.sourceRefId || d.metadata?.doseId || '');
+        const notifId = String((d.id && !String(d.id).startsWith('dose_')) ? d.id : '');
+        const medName = String(d.metadata?.medication || p.title || 'FitSure');
+        try {
+          const histKey = memberStorageKey('native_pop_history', activeMemberId.current || 'unknown-member');
+          const rawH = await SecureStore.getItemAsync(histKey).catch(() => null);
+          const hist = rawH ? JSON.parse(rawH) : { ids: [], sem: {} };
+          const ids = Array.isArray(hist?.ids) ? hist.ids : [];
+          const sem = hist?.sem && typeof hist.sem === 'object' ? hist.sem : {};
+          const nowMs = Date.now();
+          if (notifId) hist.ids = [...ids.filter((x) => x !== notifId).slice(-99), notifId];
+          const semKey = doseId ? `dose:${doseId}` : `cat:${p.category || ''}:${String(p.title || '').toLowerCase()}`;
+          sem[semKey] = nowMs;
+          await SecureStore.setItemAsync(histKey, JSON.stringify({ ids: hist.ids || ids, sem })).catch(() => {});
+        } catch {}
+        if (Platform.OS === 'android') {
+          require('./modules/fitsure-bluetooth').showActionableNotification({
+            title: String(p.title || 'FitSure Reminder'),
+            body: String(p.body || ''),
+            doseId,
+            notifId,
+            medName,
+            isCritical: isCrit,
+            spokenText: p.voiceText || '',
+          }).catch(() => {
+            popHeadsUpNotification({ ...p, data: { ...d, __fromWebBanner: true } });
+          });
+        } else {
+          popHeadsUpNotification({ ...p, data: { ...d, __fromWebBanner: true } });
+          if (p.voiceText) {
+            setTimeout(() => {
+              require('./modules/fitsure-bluetooth').speakText(p.voiceText, p.languageTag || voiceSettingsRef.current.languageTag || 'en-IN', p.rate || 0.92).catch(() => {});
+            }, 320);
+          }
+        }
+        break;
+      }
+
+      case 'SAVE_VOICE_SETTINGS':
+        voiceSettingsRef.current = {
+          enabled: m.enabled !== false,
+          languageTag: m.languageTag || voiceSettingsRef.current.languageTag || 'en-IN',
+        };
+        SecureStore.setItemAsync('fitsure_voice_settings', JSON.stringify(voiceSettingsRef.current)).catch(() => {});
+        require('./modules/fitsure-bluetooth').syncBackgroundConfig({
+          apiUrl: API_URL,
+          token: token.current,
+          voiceEnabled: voiceSettingsRef.current.enabled,
+          voiceLang: voiceSettingsRef.current.languageTag,
+        }).catch(() => {});
+        break;
+
+      case 'SCHEDULE_DOSE_ALARMS':
+        if (Platform.OS === 'android' && Array.isArray(m.doses)) {
+          require('./modules/fitsure-bluetooth').scheduleDoseAlarms(m.doses).catch(() => {});
+        }
+        break;
+
+      case 'NATIVE_SCAN_FOOD': {
+        const replyScan = (payload) => web.current?.injectJavaScript(
+          `(function(){try{window.dispatchEvent(new CustomEvent('nativeScanResult',{detail:${JSON.stringify({ id: m.id, ...payload })}}));}catch(e){}})(); true;`,
+        );
+        try {
+          const endpoint = String(m.endpoint || '/me/nutrition/scan/photo');
+          const authTok = String(m.token || token.current || '');
+          const uploadRes = await require('./modules/fitsure-bluetooth').uploadMultipart({
+            url: `${API_URL}${endpoint}`,
+            token: authTok,
+            fieldName: 'image',
+            filename: m.filename || 'meal.jpg',
+            mime: m.mime || 'image/jpeg',
+            base64Data: String(m.base64 || ''),
+            hint: String(m.dishHint || ''),
+          });
+          let parsed = null;
+          try { parsed = JSON.parse(uploadRes.body || '{}'); } catch {}
+          if (uploadRes.status >= 200 && uploadRes.status < 300 && parsed) {
+            replyScan({ status: uploadRes.status, data: parsed });
+          } else {
+            replyScan({
+              status: uploadRes.status || 500,
+              error: parsed?.error?.message || parsed?.message || 'Meal photo analysis failed.',
+            });
+          }
+        } catch (err) {
+          replyScan({ status: 0, error: err?.message || 'Could not upload meal photo.' });
+        }
+        break;
+      }
+
+      case 'SPEAK_TEXT':
+        if (m.text) {
+          require('./modules/fitsure-bluetooth').speakText(m.text, m.languageTag || voiceSettingsRef.current.languageTag || 'en-IN', m.rate || 0.92).catch(() => {});
+        }
+        break;
+
+      case 'STOP_SPEAKING':
+        require('./modules/fitsure-bluetooth').stopSpeaking().catch(() => {});
         break;
 
       // The phone's own share sheet (WhatsApp, email, messages...) with a text the page prepared
@@ -1221,6 +1580,13 @@ function Shell() {
           }}
           onShouldStartLoadWithRequest={(request) => {
             const url = request?.url || '';
+            // Hand off phone dialer, SMS, email, and geo map links cleanly to Android/iOS OS handlers
+            if (/^(tel|sms|smsto|mailto|geo|whatsapp):/i.test(url)) {
+              Linking.openURL(url).catch((err) => {
+                console.warn('[expo-mobile] Failed to open OS URI:', url, err);
+              });
+              return false;
+            }
             // Intercept PDF downloads or summary-pdf endpoint and launch in system browser/viewer
             if (url.includes('/summary-pdf') || url.endsWith('.pdf')) {
               Linking.openURL(url).catch((err) => {

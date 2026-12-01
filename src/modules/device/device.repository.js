@@ -13,16 +13,22 @@ export class DeviceRepository {
   }
 
   // The Bluetooth watch the member connected (one at a time): its name, battery and what it reports
-  async saveWatch(memberId, { name, bleId, batteryPct = null, metrics = ['heart_rate'] }) {
+  async saveWatch(memberId, { name, bleId, batteryPct = null, metrics = ['heart_rate'], metadata = {} }) {
+    const cleanMetadata = { ...(metadata && typeof metadata === 'object' ? metadata : {}), bleId };
     const { rows } = await this.pool.query(
       `INSERT INTO wearable_links (member_id, provider, connection_type, status, model, battery_pct, metrics_provided, metadata, connected_at, last_sync_at)
        VALUES ($1, 'ble_watch', 'ble', 'connected', $2, $3, $4::text[], $5::jsonb, now(), now())
        ON CONFLICT (member_id, provider) DO UPDATE SET
          status = 'connected', model = EXCLUDED.model, battery_pct = COALESCE(EXCLUDED.battery_pct, wearable_links.battery_pct),
-         metrics_provided = EXCLUDED.metrics_provided, metadata = wearable_links.metadata || EXCLUDED.metadata,
+         metrics_provided = CASE
+           WHEN cardinality(EXCLUDED.metrics_provided) > 0 THEN
+             ARRAY(SELECT DISTINCT x FROM unnest(COALESCE(wearable_links.metrics_provided, '{}'::text[]) || EXCLUDED.metrics_provided) AS x)
+           ELSE EXCLUDED.metrics_provided
+         END,
+         metadata = wearable_links.metadata || EXCLUDED.metadata,
          connected_at = now(), disconnected_at = NULL, updated_at = now()
        RETURNING id, provider, model, status, battery_pct AS "batteryPct", metrics_provided AS metrics, last_sync_at AS "lastSyncAt", metadata`,
-      [memberId, name, batteryPct, metrics, JSON.stringify({ bleId })],
+      [memberId, name, batteryPct, metrics, JSON.stringify(cleanMetadata)],
     );
     return rows[0];
   }

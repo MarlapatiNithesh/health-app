@@ -9,12 +9,12 @@ describe('Emergency / crisis screen', () => {
   let env; let anna;
   before(async () => { env = await createTestEnv({ clock: '09:41' }); anna = await seedAnna(env, { appointments: false }); });
   after(async () => { await env.close(); });
-  const overview = async () => (await anna.get('/v1/me/emergency')).body;
+  const overview = async () => (await anna.get('/me/emergency')).body;
   const alerts = () => env.sent.filter((m) => m.template === 'EMERGENCY_ALERT');
 
   it('requires authentication', async () => {
-    assert.equal((await env.api('GET', '/v1/me/emergency')).status, 401);
-    assert.equal((await env.api('POST', '/v1/me/emergency/alerts', null, {})).status, 401);
+    assert.equal((await env.api('GET', '/me/emergency')).status, 401);
+    assert.equal((await env.api('POST', '/me/emergency/alerts', null, {})).status, 401);
   });
 
   it('"Call emergency services": number, label and hint', async () => {
@@ -47,15 +47,15 @@ describe('Emergency / crisis screen', () => {
     assert.equal(chest.source, 'default');
     assert.match(chest.attribution, /General guidance/);
     assert.ok(chest.steps[0].text.includes('112'));
-    await env.api('PUT', '/v1/me/care/settings', anna.token, { emergencyNumber: '911' });
+    await env.api('PUT', '/me/care/settings', anna.token, { emergencyNumber: '911' });
     const after = (await overview());
     assert.equal(after.call.number, '911');
     assert.ok(after.protocols.find((p) => p.key === 'chest_pain').steps[0].text.includes('911'));
-    await env.api('PUT', '/v1/me/care/settings', anna.token, { emergencyNumber: '112' });
+    await env.api('PUT', '/me/care/settings', anna.token, { emergencyNumber: '112' });
   });
 
   it('a protocol authored in the care plan overrides the default', async () => {
-    const put = await env.api('PUT', '/v1/me/care/settings', anna.token, {
+    const put = await env.api('PUT', '/me/care/settings', anna.token, {
       emergencyProtocols: [{ key: 'chest_pain', title: 'Chest pain', steps: [{ text: 'Use your GTN spray, then call {number}.' }], warning: null }],
     });
     assert.equal(put.status, 200);
@@ -83,7 +83,7 @@ describe('Emergency / crisis screen', () => {
 
     it('SOS notifies the caregiver and the doctor with location, vitals and medical summary', async () => {
       env.sent.length = 0;
-      const r = await anna.post('/v1/me/emergency/alerts', body);
+      const r = await anna.post('/me/emergency/alerts', body);
       assert.equal(r.status, 201);
       assert.equal(r.body.reachedAnyone, true);
       assert.deepEqual(r.body.notified.map((n) => [n.name, n.status]).sort(), [['Daniel', 'sent'], ['Dr. K. Weber', 'sent']]);
@@ -108,20 +108,20 @@ describe('Emergency / crisis screen', () => {
 
     it('"Alert Daniel" notifies only the chosen contact', async () => {
       env.sent.length = 0;
-      const r = await anna.post('/v1/me/emergency/alerts', { kind: 'caregiver_alert', contactIds: [anna.daniel.id], location: body.location });
+      const r = await anna.post('/me/emergency/alerts', { kind: 'caregiver_alert', contactIds: [anna.daniel.id], location: body.location });
       assert.equal(r.body.notified.length, 1);
       assert.deepEqual(alerts().map((m) => m.to), ['daniel@family.test']);
     });
 
     it('defaults a caregiver alert to caregivers only', async () => {
       env.sent.length = 0;
-      await anna.post('/v1/me/emergency/alerts', { kind: 'caregiver_alert' });
+      await anna.post('/me/emergency/alerts', { kind: 'caregiver_alert' });
       assert.deepEqual(alerts().map((m) => m.to), ['daniel@family.test']);
     });
 
     it('still records the event and reports honestly when a mail provider fails', async () => {
       env.mail.fail = true;
-      const r = await anna.post('/v1/me/emergency/alerts', body);
+      const r = await anna.post('/me/emergency/alerts', body);
       env.mail.fail = false;
       assert.equal(r.status, 201);
       assert.equal(r.body.reachedAnyone, false);
@@ -130,17 +130,17 @@ describe('Emergency / crisis screen', () => {
     });
 
     it('marks contacts without an email address', async () => {
-      const r = await anna.post('/v1/me/emergency/alerts', { kind: 'sos', contactIds: [anna.noEmail.id] });
+      const r = await anna.post('/me/emergency/alerts', { kind: 'sos', contactIds: [anna.noEmail.id] });
       assert.deepEqual(r.body.notified.map((n) => n.status), ['no_email']);
       assert.equal(r.body.reachedAnyone, false);
     });
 
     it('works with no location and no contacts (the member can still dial the emergency number)', async () => {
       const lonely = await env.createUser({ consent: false });
-      const r = await env.api('POST', '/v1/me/emergency/alerts', lonely.token, { kind: 'sos' });
+      const r = await env.api('POST', '/me/emergency/alerts', lonely.token, { kind: 'sos' });
       assert.equal(r.status, 201);
       assert.equal(r.body.warning, 'no_contacts');
-      assert.equal((await env.api('GET', '/v1/me/emergency', lonely.token)).status, 200, 'emergency is not behind the clinical consent gate');
+      assert.equal((await env.api('GET', '/me/emergency', lonely.token)).status, 200, 'emergency is not behind the clinical consent gate');
     });
 
     it('rejects bad input without creating an event', async () => {
@@ -157,29 +157,29 @@ describe('Emergency / crisis screen', () => {
         { note: 'x'.repeat(301) },
         { location: { lat: 1, lng: 1, extra: true } },
       ];
-      for (const b of bad) assert.equal((await anna.post('/v1/me/emergency/alerts', b)).status, 422, JSON.stringify(b));
-      assert.equal((await anna.post('/v1/me/emergency/alerts', { contactIds: [UNKNOWN] })).status, 404);
+      for (const b of bad) assert.equal((await anna.post('/me/emergency/alerts', b)).status, 422, JSON.stringify(b));
+      assert.equal((await anna.post('/me/emergency/alerts', { contactIds: [UNKNOWN] })).status, 404);
       assert.equal((await env.pool.query('SELECT count(*)::int n FROM emergency_events WHERE member_id=$1', [anna.id])).rows[0].n, before);
     });
 
     it('cannot alert another member\'s contacts, and does not expose their history', async () => {
       const ben = await env.createUser();
-      assert.equal((await env.api('POST', '/v1/me/emergency/alerts', ben.token, { contactIds: [anna.daniel.id] })).status, 404);
-      assert.equal((await env.api('GET', '/v1/me/emergency/alerts', ben.token)).body.items.length, 0);
+      assert.equal((await env.api('POST', '/me/emergency/alerts', ben.token, { contactIds: [anna.daniel.id] })).status, 404);
+      assert.equal((await env.api('GET', '/me/emergency/alerts', ben.token)).body.items.length, 0);
     });
 
     it('lists history newest first and validates the limit', async () => {
-      const list = (await anna.get('/v1/me/emergency/alerts?limit=2')).body.items;
+      const list = (await anna.get('/me/emergency/alerts?limit=2')).body.items;
       assert.equal(list.length, 2);
       assert.ok(new Date(list[0].createdAt) >= new Date(list[1].createdAt));
-      assert.equal((await anna.get('/v1/me/emergency/alerts?limit=0')).status, 422);
+      assert.equal((await anna.get('/me/emergency/alerts?limit=0')).status, 422);
     });
 
     it('rate limits alert spam (10 per minute per client)', async () => {
       const pinned = { 'X-Forwarded-For': '198.18.0.1' };
       const statuses = [];
       for (let i = 0; i < 12; i += 1) {
-        statuses.push((await env.api('POST', '/v1/me/emergency/alerts', anna.token, { kind: 'caregiver_alert' }, pinned)).status);
+        statuses.push((await env.api('POST', '/me/emergency/alerts', anna.token, { kind: 'caregiver_alert' }, pinned)).status);
       }
       assert.ok(statuses.includes(429), statuses.join());
     });

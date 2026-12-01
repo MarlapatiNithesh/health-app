@@ -29,7 +29,6 @@ export function mountRoutes(app, c, config) {
 
   const authRouter = createAuthRouter(controllers.auth, { jwtSecret, memberRepo });
   app.use('/auth', authRouter);
-  app.use('/v1/auth', authRouter);
 
   // anything a member saves makes their cached Home answer out of date, so it is dropped as soon as the save finishes
   app.use((req, res, next) => {
@@ -50,35 +49,34 @@ export function mountRoutes(app, c, config) {
     next();
   });
 
-  app.use('/v1/me', createMemberRouter(controllers.member, jwtSecret, memberRepo));
-  app.use('/v1/me', createHealthRouter(controllers.health, jwtSecret));
-  app.use('/health', createHealthRouter(controllers.health, jwtSecret));
+  app.use('/me', createMemberRouter(controllers.member, jwtSecret, memberRepo));
+  app.use('/me', createHealthRouter(controllers.health, jwtSecret));
 
   const wearableRouter = createWearableRouter(controllers.wearable, jwtSecret);
-  for (const prefix of ['/v1/me/wearables', '/v1/wearables', '/api/wearables', '/wearables']) app.use(prefix, wearableRouter);
+  for (const prefix of ['/wearables', '/me/wearables', '/api/wearables']) app.use(prefix, wearableRouter);
 
   if (config.webhookSecret) {
     const webhookRouter = createWebhookRouter(controllers.health, config.webhookSecret);
-    for (const prefix of ['/api/webhooks', '/v1/webhooks', '/api/v1']) app.use(prefix, webhookRouter);
+    for (const prefix of ['/webhooks', '/api/webhooks']) app.use(prefix, webhookRouter);
     logger.info('Webhook routes registered');
   }
-  app.use('/v1/me', createDashboardRouter(controllers.dashboard, jwtSecret, memberRepo));
-  app.use('/v1/me/care/appointments', createAppointmentRouter(controllers.appointment, access));
-  app.use('/v1/me/care/contacts', createContactRouter(controllers.caregiver, access));
-  app.use('/v1/me/care', createMedicationRouter(controllers.medication, access));
-  app.use('/v1/me/records', createRecordsRouter(controllers.records, access));
-  app.use('/v1/me/vitals', createVitalsRouter(controllers.vitals, access));
-  app.use('/v1/me/emergency', createEmergencyRouter(controllers.emergency, { jwtSecret, memberRepo }));
-  app.get('/v1/shared/avatar/:memberId/:file', asyncHandler(controllers.profile.avatarFile));
-  app.get('/v1/shared/guardian/refill/:token', asyncHandler(controllers.guardian.getRefillByToken));
-  app.post('/v1/shared/guardian/refill/:token/confirm', asyncHandler(controllers.guardian.confirmRefillOrder));
-  app.use('/v1/shared', createSharedRouter(controllers.records));
+  app.use('/me', createDashboardRouter(controllers.dashboard, jwtSecret, memberRepo));
+  app.use('/me/care/appointments', createAppointmentRouter(controllers.appointment, access));
+  app.use('/me/care/contacts', createContactRouter(controllers.caregiver, access));
+  app.use('/me/care', createMedicationRouter(controllers.medication, access));
+  app.use('/me/records', createRecordsRouter(controllers.records, access));
+  app.use('/me/vitals', createVitalsRouter(controllers.vitals, access));
+  app.use('/me/emergency', createEmergencyRouter(controllers.emergency, { jwtSecret, memberRepo }));
+  app.get('/shared/avatar/:memberId/:file', asyncHandler(controllers.profile.avatarFile));
+  app.get('/shared/guardian/refill/:token', asyncHandler(controllers.guardian.getRefillByToken));
+  app.post('/shared/guardian/refill/:token/confirm', asyncHandler(controllers.guardian.confirmRefillOrder));
+  app.use('/shared', createSharedRouter(controllers.records));
 
-  app.use('/v1/me/nutrition', createNutritionRouter(controllers.nutrition, access));
-  app.use('/v1/me/setup', createBaselineRouter(controllers.baseline, access));
-  app.use('/v1/me/alarms', createAlarmRouter(controllers.alarm, access));
-  app.use(['/v1/me/guardians', '/v1/me/guardian'], createGuardianRouter(controllers.guardian, access));
-  app.use('/v1/me', createProfileRouter(controllers.profile, access));
+  app.use('/me/nutrition', createNutritionRouter(controllers.nutrition, access));
+  app.use('/me/setup', createBaselineRouter(controllers.baseline, access));
+  app.use('/me/alarms', createAlarmRouter(controllers.alarm, access));
+  app.use('/me/guardians', createGuardianRouter(controllers.guardian, access));
+  app.use('/me', createProfileRouter(controllers.profile, access));
 
   const medibotRouter = createMedibotRouter({
     jwtSecret,
@@ -89,9 +87,8 @@ export function mountRoutes(app, c, config) {
     documentController: controllers.document,
     orchestratorController: controllers.chat,
   });
-  for (const prefix of ['/medibot', '/v1/medibot', '/v1']) app.use(prefix, medibotRouter);
+  app.use('/medibot', medibotRouter);
 
   const notificationRouter = createNotificationRouter(controllers.notification, jwtSecret, memberRepo);
   app.use('/notifications', notificationRouter);
-  app.use('/v1/notifications', notificationRouter);
 }

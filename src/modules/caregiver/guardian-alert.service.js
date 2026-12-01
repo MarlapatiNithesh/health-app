@@ -9,11 +9,13 @@ const BATCH = 200;
  * Each member+trigger is claimed atomically, so two server instances never send the same alert.
  */
 export class GuardianAlertService {
-  constructor({ caregiverRepo, memberRepo, guardianService, emailService, now = () => new Date() }) {
+  constructor({ caregiverRepo, memberRepo, guardianService, emailService, notificationRepo = null, notificationService = null, now = () => new Date() }) {
     this.repo = caregiverRepo;
     this.members = memberRepo;
     this.guardians = guardianService;
     this.email = emailService;
+    this.notificationRepo = notificationRepo;
+    this.notificationService = notificationService;
     this.now = now;
   }
 
@@ -78,6 +80,38 @@ export class GuardianAlertService {
       } else {
         await this.repo.recordGuardianAlertRecipients(claim, outcomes);
         sent += outcomes.filter((o) => o.status === 'sent').length;
+      }
+
+      // Sync an in-app notification to any guardian who holds a FitSure account
+      if (this.notificationRepo && this.repo.listGuardianAccounts) {
+        try {
+          const accounts = await this.repo.listGuardianAccounts(memberId);
+          const day = this.now().toISOString().slice(0, 10);
+          for (const acc of accounts) {
+            const created = await this.notificationRepo.createNotification({
+              memberId: acc.guardianMemberId,
+              category: breach.key === 'low_medicine' ? 'medication_reminder' : 'safety_alert',
+              priority: breach.key === 'biometric_vitals' ? 'critical' : 'high',
+              title: breach.key === 'low_medicine'
+                ? `💊 Refill Needed for ${patientName}`
+                : `🛡️ ${patientName}: ${breach.plainTitle || breach.title}`,
+              body: `${patientName}: ${breach.detail}`,
+              actionLabel: breach.key === 'low_medicine' ? 'Order Refill' : 'View Alert',
+              sourceType: 'guardian_alert',
+              sourceRefId: memberId,
+              idempotencyKey: `guardian_alert_${acc.guardianMemberId}_${memberId}_${breach.subject ? `${breach.key}:${breach.subject}` : breach.key}_${day}`,
+              metadata: {
+                type: breach.key === 'low_medicine' ? 'guardian_refill' : 'guardian_alert',
+                patientId: memberId,
+                patientName,
+                triggerKey: breach.key,
+              },
+            });
+            if (created) await this.notificationService?.enqueue?.(created.id).catch(() => {});
+          }
+        } catch (err) {
+          logger.warn('[GuardianAlerts] in-app guardian sync failed', { memberId, err: err.message });
+        }
       }
     }
     return sent;

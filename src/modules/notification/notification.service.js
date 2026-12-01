@@ -741,11 +741,11 @@ export class NotificationService {
         memberId,
         category: NOTIFICATION_CATEGORIES.CHRONO_REGIMEN,
         priority: 'high',
-        title: `💊 MediBot Care: ${medName}${medDose} Time`,
-        body: `Please take your prescribed ${medName}${medDose} with water as directed in your medical records.`,
+        title: `💊 FitSure Medicine Reminder: ${medName}${medDose}`,
+        body: `Time to take your medicine: ${medName}${medDose} with water as prescribed.`,
         actionLabel: `MARK ${medName.toUpperCase()} TAKEN`,
-        actionUrl: `medibot://medications/${encodeURIComponent(medName.toLowerCase())}`,
-        deepLink: `medibot://medications/${encodeURIComponent(medName.toLowerCase())}`,
+        actionUrl: `fitsure://medications/${encodeURIComponent(medName.toLowerCase())}`,
+        deepLink: `fitsure://medications/${encodeURIComponent(medName.toLowerCase())}`,
         sourceType: 'medibot_prescriptions',
         sourceRefId: prescriptionId,
         idempotencyKey: `rx_real_${medName.toLowerCase()}_${memberId}_${date}`,
@@ -1332,6 +1332,7 @@ export class NotificationService {
       } else {
         await this.onBedtimeNocturiaTaper(memberId, { date: today });
       }
+      await this.onEvaluateTelemetry?.(memberId)?.catch?.(() => {});
     } catch (err) {
       logger.warn('[NotifService] evaluateRealMemberTelemetry failed', { error: err.message });
     }

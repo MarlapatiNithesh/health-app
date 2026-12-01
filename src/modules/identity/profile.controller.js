@@ -62,7 +62,7 @@ export class ProfileController {
     if (buffer.length > 5 * 1024 * 1024) throw new ApplicationError('That photo is too large. Choose one under 5 MB', 413, 'too_large');
     const sha256 = createHash('sha256').update(buffer).digest('hex');
     await globalS3Storage.uploadDocument({ patientId: req.memberId, sha256: `avatar-${sha256}`, filename: `avatar${type.ext}`, buffer, mimeType: type.mime });
-    const avatarUrl = `/v1/shared/avatar/${req.memberId}/${sha256}${type.ext}`;
+    const avatarUrl = `/shared/avatar/${req.memberId}/${sha256}${type.ext}`;
     await this.memberRepo.updateProfile(req.memberId, { avatarUrl });
     ok(res, { avatarUrl });
   };

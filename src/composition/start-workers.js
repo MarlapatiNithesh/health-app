@@ -1,5 +1,6 @@
 import { DoseEscalationWorker } from '../modules/caregiver/dose-escalation.worker.js';
 import { NotificationSchedulerWorker } from '../modules/notification/notification.worker.js';
+import { backgroundQueue, shutdownWorkers } from '../workers/worker.js';
 
 /** Starts the background timers and exposes the services they use on `app.locals` (tests drive them directly). */
 export function startWorkers(app, c, config) {
@@ -14,6 +15,18 @@ export function startWorkers(app, c, config) {
     app.locals.doseEscalationWorker = new DoseEscalationWorker({ escalationService: c.doseEscalation }).start();
   }
   if (config.startNotificationScheduler !== false) {
-    new NotificationSchedulerWorker({ notificationRepo: c.notificationRepo, pushService: c.notificationService }).start();
+    app.locals.notificationSchedulerWorker = new NotificationSchedulerWorker({
+      notificationRepo: c.notificationRepo,
+      pushService: c.notificationService,
+    }).start();
   }
+
+  app.locals.drainBackground = () => backgroundQueue.drain();
+
+  app.locals.stopWorkers = async () => {
+    app.locals.guardianAlertWorker?.stop?.();
+    app.locals.doseEscalationWorker?.stop?.();
+    app.locals.notificationSchedulerWorker?.stop?.();
+    await shutdownWorkers();
+  };
 }

@@ -8,14 +8,14 @@ const LEAK = /(\bat\s+\S+\s+\(|node_modules|\.js:\d+|syntax error at|relation ".
 
 // [method, path]  (":x" placeholders are filled per test)
 const SESSION_ROUTES = [
-  ['GET', '/v1/me/profile'], ['GET', '/v1/me/profile/history'], ['GET', '/v1/me/profile/weight-progress'], ['PATCH', '/v1/me/profile'],
-  ['POST', '/v1/me/consents'], ['GET', '/v1/me/daily-summary'],
-  ['GET', '/v1/me/wearables/providers'], ['GET', '/v1/me/wearables/connections'], ['DELETE', '/v1/me/wearables/connections/:x'],
-  ['POST', '/v1/me/wearables/connections/:x/sync'], ['GET', '/v1/me/wearables/sync/runs'], ['GET', '/v1/me/wearables/sync/recent'],
-  ['POST', '/v1/me/wearables/connect-session'], ['GET', '/v1/me/wearables/devices'], ['POST', '/v1/me/wearables/devices'],
-  ['PATCH', '/v1/me/wearables/devices/:x'], ['DELETE', '/v1/me/wearables/devices/:x'], ['POST', '/v1/me/wearables/devices/:x/sync'],
-  ['GET', '/v1/me/wearables/timeseries'], ['GET', '/v1/me/wearables/workouts'], ['GET', '/v1/me/wearables/sleep'],
-  ['GET', '/v1/me/wearables/health-scores'], ['GET', '/v1/me/wearables/sync-logs'],
+  ['GET', '/me/profile'], ['GET', '/me/profile/history'], ['GET', '/me/profile/weight-progress'], ['PATCH', '/me/profile'],
+  ['POST', '/me/consents'], ['GET', '/me/daily-summary'],
+  ['GET', '/me/wearables/providers'], ['GET', '/me/wearables/connections'], ['DELETE', '/me/wearables/connections/:x'],
+  ['POST', '/me/wearables/connections/:x/sync'], ['GET', '/me/wearables/sync/runs'], ['GET', '/me/wearables/sync/recent'],
+  ['POST', '/me/wearables/connect-session'], ['GET', '/me/wearables/devices'], ['POST', '/me/wearables/devices'],
+  ['PATCH', '/me/wearables/devices/:x'], ['DELETE', '/me/wearables/devices/:x'], ['POST', '/me/wearables/devices/:x/sync'],
+  ['GET', '/me/wearables/timeseries'], ['GET', '/me/wearables/workouts'], ['GET', '/me/wearables/sleep'],
+  ['GET', '/me/wearables/health-scores'], ['GET', '/me/wearables/sync-logs'],
   ['GET', '/medibot/status'],
   ['GET', '/medibot/patients/:x'], ['PUT', '/medibot/patients/:x'], ['GET', '/medibot/patients/:x/context'], ['GET', '/medibot/patients/:x/timeline'],
   ['GET', '/medibot/patients/:x/conditions'], ['POST', '/medibot/patients/:x/conditions'], ['GET', '/medibot/patients/:x/medications'],
@@ -26,10 +26,10 @@ const SESSION_ROUTES = [
   ['PUT', '/medibot/encounters/:x/symptom-state'], ['PUT', '/medibot/encounters/:x/status'], ['POST', '/medibot/encounters/:x/messages'],
   ['POST', '/medibot/documents'], ['GET', '/medibot/documents'], ['GET', '/medibot/documents/:x'], ['POST', '/medibot/documents/:x/commit'],
   ['POST', '/medibot/chat'], ['POST', '/medibot/rag'], ['POST', '/medibot/rules/validate'],
-  ['DELETE', '/v1/notifications/tokens/:x'], ['POST', '/v1/notifications/sync-live'],
-  ['POST', '/v1/notifications/chrono-regimen'], ['POST', '/v1/notifications/:x/engage'], ['POST', '/v1/notifications/:x/action'],
+  ['DELETE', '/notifications/tokens/:x'], ['POST', '/notifications/sync-live'],
+  ['POST', '/notifications/chrono-regimen'], ['POST', '/notifications/:x/engage'], ['POST', '/notifications/:x/action'],
 ];
-const WEBHOOK_ROUTES = [['POST', '/api/webhooks/health'], ['POST', '/v1/webhooks/open-wearables'], ['POST', '/api/webhooks/providers/garmin/webhooks']];
+const WEBHOOK_ROUTES = [['POST', '/api/webhooks/health'], ['POST', '/webhooks/open-wearables'], ['POST', '/api/webhooks/providers/garmin/webhooks']];
 
 const BODIES = [
   {}, [], null, 'text', 123, [[]], { a: { b: { c: {} } } },
@@ -111,11 +111,11 @@ describe('legacy modules: hostile input, isolation, webhooks, uploads, cache', (
 
   it('account deletion works once, then the token is dead (and nothing 500s)', async () => {
     const doomed = await env.createUser();
-    const res = await call('DELETE', '/v1/me', { token: doomed.token });
-    await check(res, 'DELETE /v1/me');
+    const res = await call('DELETE', '/me', { token: doomed.token });
+    await check(res, 'DELETE /me');
     assert.ok(res.status < 300, String(res.status));
-    assert.ok([401, 403, 404].includes((await call('GET', '/v1/me/profile', { token: doomed.token })).status));
-    assert.ok((await call('DELETE', '/v1/me', { token: doomed.token })).status >= 400);
+    assert.ok([401, 403, 404].includes((await call('GET', '/me/profile', { token: doomed.token })).status));
+    assert.ok((await call('DELETE', '/me', { token: doomed.token })).status >= 400);
   });
 
   describe('one member can never reach another member\'s data (IDOR)', () => {
@@ -184,8 +184,8 @@ describe('legacy modules: hostile input, isolation, webhooks, uploads, cache', (
       for (const [method, path, body] of [
         ['GET', `/medibot/documents/${doc}`], ['POST', `/medibot/documents/${doc}/commit`, {}],
         ['GET', `/medibot/encounters/${UUID}`], ['PUT', `/medibot/encounters/${UUID}/status`, { status: 'closed' }],
-        ['POST', `/v1/notifications/${UUID}/engage`, {}], ['POST', `/v1/notifications/${UUID}/action`, {}],
-        ['PATCH', `/v1/me/wearables/devices/${UUID}`, {}], ['DELETE', `/v1/me/wearables/devices/${UUID}`],
+        ['POST', `/notifications/${UUID}/engage`, {}], ['POST', `/notifications/${UUID}/action`, {}],
+        ['PATCH', `/me/wearables/devices/${UUID}`, {}], ['DELETE', `/me/wearables/devices/${UUID}`],
       ]) {
         const res = await call(method, path, { token: ben.token, body });
         await check(res, `${method} ${path}`);
@@ -194,7 +194,7 @@ describe('legacy modules: hostile input, isolation, webhooks, uploads, cache', (
     });
 
     it('lists contain only the caller\'s rows', async () => {
-      for (const path of ['/medibot/documents', '/medibot/encounters', '/v1/me/wearables/devices', '/v1/me/wearables/connections']) {
+      for (const path of ['/medibot/documents', '/medibot/encounters', '/me/wearables/devices', '/me/wearables/connections']) {
         const res = await call('GET', path, { token: ben.token });
         const text = await check(res, path);
         assert.ok(!text.includes(anna.id), `${path} exposes another member's id`);

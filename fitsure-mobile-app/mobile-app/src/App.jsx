@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useAuth } from './context/AuthContext';
 import { AuthScreen } from './components/screens/AuthScreen';
 import { MobileShell } from './components/layout/MobileShell';
@@ -109,6 +109,146 @@ export default function App() {
   const [showAddMedModal, setShowAddMedModal] = useState(false);
   const [showLogoutModal, setShowLogoutModal] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
+  const [unreadNotifCount, setUnreadNotifCount] = useState(0);
+  const seenNotifIds = useRef(new Set());
+  const firstNotifPoll = useRef(true);
+
+  // Live foreground notification + due-medicine watcher: keeps bell count accurate
+  // and dispatches heads-up banner + AI Voice readout once per alert without repeating on every poll/reload.
+  useEffect(() => {
+    if (!isAuthenticated) {
+      seenNotifIds.current.clear();
+      firstNotifPoll.current = true;
+      setUnreadNotifCount(0);
+      return undefined;
+    }
+
+    const storeKey = `fitsure_seen_notifs_${healthMemberId || 'me'}`;
+    const loadSeenStore = () => {
+      try {
+        const raw = JSON.parse(localStorage.getItem(storeKey) || '{}');
+        return {
+          ids: Array.isArray(raw.ids) ? raw.ids : [],
+          sem: raw.sem && typeof raw.sem === 'object' ? raw.sem : {},
+        };
+      } catch {
+        return { ids: [], sem: {} };
+      }
+    };
+    const saveSeenStore = (store) => {
+      try {
+        localStorage.setItem(storeKey, JSON.stringify({
+          ids: store.ids.slice(-120),
+          sem: store.sem,
+        }));
+      } catch {}
+    };
+    for (const id of loadSeenStore().ids) seenNotifIds.current.add(id);
+
+    let cancelled = false;
+    const checkAlerts = async () => {
+      try {
+        const [notifRes, careRes] = await Promise.all([
+          api.getNotifications({ limit: 30 }).catch(() => ({ notifications: [] })),
+          api.getCarePlan().catch(() => null),
+        ]);
+        if (cancelled) return;
+        const items = (notifRes?.notifications || []).filter(
+          (n) => n.status !== 'suppressed' && n.status !== 'failed'
+        );
+        const allMedItems = careRes?.medication?.items || [];
+        const dueMeds = allMedItems.filter((d) => d.status === 'due' || d.status === 'overdue');
+        const unreadRaw = items.filter((n) => n.status !== 'read' && n.status !== 'dismissed');
+
+        // Collapse multiple escalation notifications for the exact same overdue dose so bell stays clean
+        const unreadDoseIds = new Set();
+        const unreadUnique = [];
+        for (const n of unreadRaw) {
+          if (n.sourceRefId && (n.category === 'medication_reminder' || n.category === 'chrono_regimen')) {
+            if (unreadDoseIds.has(n.sourceRefId)) continue;
+            unreadDoseIds.add(n.sourceRefId);
+          }
+          unreadUnique.push(n);
+        }
+        const uncoveredDueMeds = dueMeds.filter((d) => !unreadDoseIds.has(d.id));
+        setUnreadNotifCount(unreadUnique.length + uncoveredDueMeds.length);
+
+        if (allMedItems.length > 0 && typeof window !== 'undefined' && window.ReactNativeWebView) {
+          try {
+            window.ReactNativeWebView.postMessage(JSON.stringify({
+              type: 'SCHEDULE_DOSE_ALARMS',
+              doses: allMedItems,
+            }));
+          } catch {}
+        }
+
+        const nowMs = Date.now();
+        const store = loadSeenStore();
+        const semKeyForNotif = (n) => (
+          n.sourceRefId && (n.category === 'medication_reminder' || n.category === 'chrono_regimen')
+            ? `dose:${n.sourceRefId}`
+            : `cat:${n.category}:${String(n.title || '').toLowerCase()}`
+        );
+        const isSemCoolingDown = (key) => {
+          const ts = Number(store.sem[key] || 0);
+          return ts > 0 && (nowMs - ts) < 60 * 60_000;
+        };
+
+        const freshNotif = unreadUnique.find((n) => {
+          if (!n.id || seenNotifIds.current.has(n.id)) return false;
+          const isCrit = n.priority === 'critical' || n.category === 'emergency_protocol';
+          return isCrit || !isSemCoolingDown(semKeyForNotif(n));
+        });
+        const freshDueDose = dueMeds.find((d) => (
+          d.id && !seenNotifIds.current.has(`dose_${d.id}`) && !isSemCoolingDown(`dose:${d.id}`)
+        ));
+
+        for (const n of items) if (n.id) seenNotifIds.current.add(n.id);
+        for (const d of dueMeds) if (d.id) seenNotifIds.current.add(`dose_${d.id}`);
+        store.ids = Array.from(seenNotifIds.current);
+
+        const isVeryRecent = (iso) => iso && (nowMs - new Date(iso).getTime()) < 3 * 60_000;
+
+        if (freshNotif && (!firstNotifPoll.current || freshNotif.priority === 'critical' || isVeryRecent(freshNotif.createdAt))) {
+          store.sem[semKeyForNotif(freshNotif)] = nowMs;
+          window.dispatchEvent(new CustomEvent('newLiveNotification', { detail: freshNotif }));
+        } else if (freshDueDose && (!firstNotifPoll.current || (freshDueDose.minutesOverdue ?? 99) <= 15)) {
+          store.sem[`dose:${freshDueDose.id}`] = nowMs;
+          const medName = freshDueDose.name || freshDueDose.title || 'Medicine';
+          const medNote = freshDueDose.note || freshDueDose.instructions || '';
+          window.dispatchEvent(new CustomEvent('newLiveNotification', {
+            detail: {
+              id: `dose_${freshDueDose.id}`,
+              category: 'medication_reminder',
+              priority: 'high',
+              title: `Medicine Due: ${medName}`,
+              body: medNote || 'Time to take your scheduled medicine with water.',
+              actionLabel: 'Take Now',
+              doseId: freshDueDose.id,
+              metadata: { medication: medName, instructions: medNote, doseId: freshDueDose.id },
+            },
+          }));
+        }
+        for (const [k, ts] of Object.entries(store.sem)) {
+          if (nowMs - Number(ts) > 24 * 3600_000) delete store.sem[k];
+        }
+        saveSeenStore(store);
+        firstNotifPoll.current = false;
+      } catch {}
+    };
+
+    checkAlerts();
+    const timer = setInterval(checkAlerts, 30_000);
+    const onCareChanged = () => checkAlerts();
+    window.addEventListener('fitsure:care-updated', onCareChanged);
+    window.addEventListener('fitsure:notifications-changed', onCareChanged);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      window.removeEventListener('fitsure:care-updated', onCareChanged);
+      window.removeEventListener('fitsure:notifications-changed', onCareChanged);
+    };
+  }, [isAuthenticated]);
 
   // Screen routing handler
   const handleOpenScreen = (screenId) => {
@@ -362,6 +502,7 @@ export default function App() {
           setCurrentTab={setCurrentTab}
           openSosModal={() => setShowSosModal(true)}
           openNotificationsModal={() => setShowNotifications(true)}
+          unreadNotifications={unreadNotifCount}
         >
           {/* The tabs stay alive once opened (hidden, not removed), so coming back shows what you left and nothing is fetched again
               unless something changed. Screens refresh themselves when their data changes. */}
@@ -420,7 +561,13 @@ export default function App() {
             onOpenNotificationCenter={() => setShowNotifications(true)}
             onActionClick={async (notif, label) => {
               try {
-                await api.executeNotificationAction?.(notif.id, label);
+                if (notif.doseId && /take/i.test(label || '')) {
+                  await api.takeCareDose(notif.doseId);
+                  window.dispatchEvent(new Event('fitsure:care-updated'));
+                } else if (notif.id && !String(notif.id).startsWith('dose_')) {
+                  await api.executeNotificationAction?.(notif.id, label);
+                  window.dispatchEvent(new Event('fitsure:notifications-changed'));
+                }
               } catch (e) {
                 console.warn('Action error:', e);
               }
@@ -477,6 +624,8 @@ export default function App() {
       <NotificationCenterModal
         isOpen={showNotifications}
         onClose={() => setShowNotifications(false)}
+        onOpenSos={() => setShowSosModal(true)}
+        onUnreadCountChange={(count) => setUnreadNotifCount(count)}
       />
     </ErrorBoundary>
   );

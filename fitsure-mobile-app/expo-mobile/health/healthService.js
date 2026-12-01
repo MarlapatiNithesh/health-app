@@ -62,6 +62,7 @@ const readTypes = (requested = null) => {
     blood_pressure_systolic: HK?.QuantityType?.bloodPressureSystolic,
     blood_pressure_diastolic: HK?.QuantityType?.bloodPressureDiastolic,
     respiratory_rate: HK?.QuantityType?.respiratoryRate,
+    temperature: HK?.QuantityType?.bodyTemperature,
     weight: HK?.QuantityType?.bodyMass,
     sleep: HK?.CategoryType?.sleepAnalysis,
   };
@@ -172,6 +173,7 @@ async function quantitySamples(type, unit, from, to, limit, ascending = false) {
   try {
     return (await HK.queryQuantitySamples({ type, unit, from, to, limit, ascending })) || [];
   } catch (e) {
+    console.log('[Health] query error', type, e?.message);
     return [];
   }
 }
@@ -338,7 +340,7 @@ export async function readToday(requested = []) {
     return {
       steps: 0, activeCalories: null, distanceM: null, heartRate: null,
       hrvMs: null, spo2: null, bloodGlucose: null, bloodPressureSystolic: null,
-      bloodPressureDiastolic: null, respiratoryRate: null, weightKg: null, sleepMinutes: 0,
+    bloodPressureSystolic: null, bloodPressureDiastolic: null, respiratoryRate: null, temperatureC: null, weightKg: null, sleepMinutes: 0,
     };
   }
 
@@ -362,6 +364,7 @@ export async function readToday(requested = []) {
     systolicSamplesToday,
     diastolicSamplesToday,
     respiratorySamples,
+    temperatureSamples,
   ] = await Promise.all([
     includes('steps') ? quantitySamples(HK.QuantityType.stepCount, HK.Unit.count, from, to, 2000) : [],
     includes('calories') ? quantitySamples(HK.QuantityType.activeEnergyBurned, HK.Unit.kilocalorie, from, to, 2000) : [],
@@ -386,6 +389,7 @@ export async function readToday(requested = []) {
     includes('blood_pressure_systolic') ? quantitySamples(HK.QuantityType.bloodPressureSystolic, HK.Unit.millimeterOfMercury, from, to, 200) : [],
     includes('blood_pressure_diastolic') ? quantitySamples(HK.QuantityType.bloodPressureDiastolic, HK.Unit.millimeterOfMercury, from, to, 200) : [],
     includes('respiratory_rate') ? quantitySamples(HK.QuantityType.respiratoryRate, HK.Unit.countPerMinute, past30DaysFrom, to, 50) : [],
+    includes('temperature') && HK?.QuantityType?.bodyTemperature ? quantitySamples(HK.QuantityType.bodyTemperature, HK.Unit.degreeCelsius, past30DaysFrom, to, 50) : [],
   ]);
 
   // Fallback to most recent reading in last 30 days if no reading was recorded yet today
@@ -453,10 +457,11 @@ export async function readToday(requested = []) {
   const hrs = (hrSamples || [])
     .map((x) => Number(x?.value))
     .filter(Number.isFinite);
-  const latestValue = (samples, scale = 1) => {
+  const latestValue = (samples, scale = 1, { isPercent = false } = {}) => {
     const value = Number(samples?.[0]?.value);
     if (!Number.isFinite(value)) return null;
-    return (value <= 1 && scale === 1) ? Math.round(value * 100) : value * scale;
+    if (isPercent && value > 0 && value <= 1 && scale === 1) return Math.round(value * 100);
+    return value * scale;
   };
   const latestRecordedAt = (samples) => {
     const s = samples?.[0];
@@ -498,7 +503,7 @@ export async function readToday(requested = []) {
     hrvMs: latestValue(hrvSamples, Platform.OS === 'ios' ? 1000 : 1),
     hrvRecordedAt: latestRecordedAt(hrvSamples),
     hrvExternalId: latestExternalId(hrvSamples, 'hrv'),
-    spo2: latestValue(spo2Samples),
+    spo2: latestValue(spo2Samples, 1, { isPercent: true }),
     spo2RecordedAt: latestRecordedAt(spo2Samples),
     spo2ExternalId: latestExternalId(spo2Samples, 'spo2'),
     bloodGlucose: latestValue(glucoseSamples),
@@ -514,6 +519,9 @@ export async function readToday(requested = []) {
     respiratoryRate: latestValue(respiratorySamples),
     respiratoryRateRecordedAt: latestRecordedAt(respiratorySamples),
     respiratoryRateExternalId: latestExternalId(respiratorySamples, 'respiratory_rate'),
+    temperatureC: latestValue(temperatureSamples),
+    temperatureRecordedAt: latestRecordedAt(temperatureSamples),
+    temperatureExternalId: latestExternalId(temperatureSamples, 'temperature'),
     weightKg: weightSamples?.[0]?.value != null ? Number(weightSamples[0].value) : null,
     weightRecordedAt: latestRecordedAt(weightSamples),
     weightExternalId: latestExternalId(weightSamples, 'weight'),
@@ -924,6 +932,7 @@ export function buildSamples(today, history, { stepProvider = SOURCE, stepDevice
     add('blood_pressure_diastolic', today.bloodPressureDiastolic, 'mmHg', { recordedAt: today.bloodPressureDiastolicRecordedAt, externalId: today.bloodPressureDiastolicExternalId });
   }
   add('respiratory_rate', today.respiratoryRate, 'count/min', { recordedAt: today.respiratoryRateRecordedAt, externalId: today.respiratoryRateExternalId });
+  add('temperature', today.temperatureC, '°C', { recordedAt: today.temperatureRecordedAt, externalId: today.temperatureExternalId });
   add('weight', today.weightKg, 'kg', { recordedAt: today.weightRecordedAt, externalId: today.weightExternalId });
   add('sleep', today.sleepMinutes, 'minutes');
 

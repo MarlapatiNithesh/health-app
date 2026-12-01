@@ -45,8 +45,10 @@ const notFound = () => new ApplicationError('Guardian not found', 404, 'not_foun
 const SOURCE_TAIL = ['heart_rate', 'blood_pressure_systolic', 'blood_pressure_diastolic', 'blood_glucose'];
 
 export class GuardianService {
-  constructor({ alarmRepo, caregiverRepo, medicationRepo, taskRepo, vitalsRepo, nutritionRepo, settingsService, notifier = null, now = () => new Date() }) {
+  constructor({ alarmRepo, caregiverRepo, medicationRepo, taskRepo, vitalsRepo, nutritionRepo, settingsService, notificationRepo = null, notificationService = null, notifier = null, now = () => new Date() }) {
     this.notifier = notifier;
+    this.notificationRepo = notificationRepo;
+    this.notificationService = notificationService;
     this.alarms = alarmRepo;
     this.caregiverRepo = caregiverRepo;
     this.medicationRepo = medicationRepo;
@@ -237,15 +239,16 @@ export class GuardianService {
     }
 
     const items = meds.map((m) => {
-      const supply = supplyInfo(m, now);
+      const supply = supplyInfo(m.details);
       return {
         id: m.id,
         name: m.name,
         dosage: m.dosage || m.dose || '',
-        instructions: m.instructions || '',
+        instructions: m.instructions || m.details?.purpose || '',
         remaining: supply?.remaining ?? null,
         daysLeft: supply?.daysLeft ?? null,
-        dailyRate: supply?.dailyRate ?? null,
+        unit: supply?.unit || 'tablet',
+        dailyRate: supply?.perDose ?? null,
       };
     });
 
@@ -273,7 +276,7 @@ export class GuardianService {
       expiresAt,
     });
 
-    const shareUrl = `/v1/shared/guardian/refill/${token}`;
+    const shareUrl = `/shared/guardian/refill/${token}`;
     const webPortalUrl = `http://localhost:5173/#/guardian/refill/${token}`;
 
     const notified = [];
@@ -281,10 +284,12 @@ export class GuardianService {
       if (this.notifier?.sendRefillAlert) {
         try {
           await this.notifier.sendRefillAlert(g, {
+            patientId: memberId,
             patientName: patientSummary.patientName,
             urgency,
             medicineCount: finalMeds.length,
             medicines: finalMeds,
+            refillToken: token,
             refillUrl: webPortalUrl,
           });
           notified.push({ name: g.name, channel: 'sent' });
@@ -351,6 +356,7 @@ export class GuardianService {
   }
 
   async confirmRefillOrder(token, { orderedByName = 'Guardian', orderedChannel = 'online_pharmacy', deliveryEta = '1-2 Days', notes = '' } = {}) {
+    const existing = await this.caregiverRepo.getRefillRequestByToken(token);
     const updated = await this.caregiverRepo.confirmRefillRequest(token, {
       orderedByName,
       orderedChannel,
@@ -358,6 +364,24 @@ export class GuardianService {
       notes,
     });
     if (!updated) throw notFound('Refill request not found or already confirmed');
+
+    if (existing?.patientId && this.notificationRepo) {
+      try {
+        const created = await this.notificationRepo.createNotification({
+          memberId: existing.patientId,
+          category: 'medication_reminder',
+          priority: 'high',
+          title: `✅ Refill Ordered by ${orderedByName}`,
+          body: `${orderedByName} placed your medicine refill via ${String(orderedChannel).replaceAll('_', ' ')}. Estimated arrival: ${deliveryEta}.`,
+          actionLabel: 'View Care',
+          sourceType: 'guardian_refill',
+          sourceRefId: existing.patientId,
+          idempotencyKey: `guardian_refill_ordered_${updated.id}`,
+          metadata: { type: 'guardian_refill_confirmed', refillId: updated.id, orderedByName, orderedChannel, deliveryEta },
+        });
+        if (created) await this.notificationService?.enqueue?.(created.id).catch(() => {});
+      } catch {}
+    }
 
     return {
       status: 'ok',
@@ -371,5 +395,103 @@ export class GuardianService {
       status: 'ok',
       items: await this.caregiverRepo.listRefillRequests(memberId),
     };
+  }
+
+  /**
+   * For a logged-in FitSure user acting as a Guardian: returns every patient who added them,
+   * their current low-stock medicines, overdue doses, and open refill orders, and syncs
+   * an idempotent in-app notification if any patient needs a refill or missed a dose today.
+   */
+  async getWatching(guardianMemberId) {
+    const patients = await this.caregiverRepo.listGuardedPatients(guardianMemberId);
+    if (patients.length === 0) return { patients: [] };
+    const at = this.now();
+    const todayIso = at.toISOString().slice(0, 10);
+
+    const results = await Promise.all(patients.map(async (p) => {
+      const [status, meds, refills] = await Promise.all([
+        this.getStatus(p.patientId).catch(() => ({ breached: [], ok: true })),
+        this.medicationRepo.listMedications(p.patientId, at).catch(() => []),
+        this.caregiverRepo.listRefillRequests(p.patientId, 5).catch(() => []),
+      ]);
+
+      const lowMedicines = meds
+        .filter((m) => m.details?.noCount !== true)
+        .map((m) => {
+          const s = supplyInfo(m.details);
+          return {
+            id: m.id,
+            name: m.name,
+            dosage: m.dose || '',
+            remaining: s.remaining,
+            daysLeft: s.daysLeft,
+            unit: s.unit || 'tablet',
+          };
+        })
+        .filter((m) => m.daysLeft != null && m.daysLeft <= 7);
+
+      const overdueDoses = (status?.breached || [])
+        .filter((b) => b.key === 'missed_medication')
+        .map((b) => ({ title: b.plainTitle, detail: b.detail }));
+
+      const openRefill = refills.find((r) => r.status === 'pending' || r.status === 'viewed') || null;
+      const latestOrdered = refills.find((r) => r.status === 'ordered') || null;
+
+      // Ensure the guardian has an in-app notification in their FitSure bell when low medicine or overdue doses exist
+      if (this.notificationRepo && (lowMedicines.length > 0 || openRefill)) {
+        const namesList = lowMedicines.map((m) => `${m.name}${m.remaining != null ? ` (${m.remaining} ${m.unit} left)` : ''}`).join(', ')
+          || (openRefill?.medicines || []).map((m) => m.name).join(', ');
+        try {
+          const created = await this.notificationRepo.createNotification({
+            memberId: guardianMemberId,
+            category: 'medication_reminder',
+            priority: 'high',
+            title: `💊 Refill Needed for ${p.patientName}`,
+            body: `${p.patientName}'s medicine is running low: ${namesList || 'check their care plan'}. Tap to help refill.`,
+            actionLabel: 'Order Refill',
+            sourceType: 'guardian_watch',
+            sourceRefId: p.patientId,
+            idempotencyKey: `guardian_watch_low_${guardianMemberId}_${p.patientId}_${todayIso}`,
+            metadata: {
+              type: 'guardian_refill',
+              patientId: p.patientId,
+              patientName: p.patientName,
+              refillToken: openRefill?.token ?? null,
+              medicines: lowMedicines,
+            },
+          });
+          if (created) await this.notificationService?.enqueue?.(created.id).catch(() => {});
+        } catch {}
+      }
+
+      return {
+        patientId: p.patientId,
+        patientName: p.patientName,
+        relationship: p.relationship || 'family',
+        accessLevel: p.accessLevel || 'standard',
+        lowMedicines,
+        overdueDoses,
+        breachedCount: (status?.breached || []).length,
+        openRefill,
+        latestOrdered,
+      };
+    }));
+
+    return { patients: results };
+  }
+
+  /** Lets an authorized FitSure Guardian start or retrieve a live refill order portal for their guarded patient. */
+  async startWatchingRefill(guardianMemberId, patientId, { urgency = 'critical' } = {}) {
+    const patients = await this.caregiverRepo.listGuardedPatients(guardianMemberId);
+    if (!patients.some((p) => p.patientId === patientId)) {
+      throw new ApplicationError('You are not listed as a guardian for this member', 403, 'forbidden');
+    }
+    const existing = await this.caregiverRepo.listRefillRequests(patientId, 3);
+    const active = existing.find((r) => (r.status === 'pending' || r.status === 'viewed') && new Date(r.expiresAt) > this.now());
+    if (active) {
+      const portal = await this.getRefillByToken(active.token);
+      return { token: active.token, ...portal };
+    }
+    return this.dispatchRefillRequest(patientId, { urgency, notes: 'Initiated by guardian in FitSure app' });
   }
 }

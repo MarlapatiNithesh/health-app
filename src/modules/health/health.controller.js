@@ -22,10 +22,6 @@ export class HealthController {
     });
   }
 
-  async resolveMemberId(rawId) {
-    return this.webhookService.resolveMemberId(rawId);
-  }
-
   async getDailySummary(request, response) {
     const { from, to } = request.query;
     const summary = await this.service.getDailySummary(request.memberId, from, to);

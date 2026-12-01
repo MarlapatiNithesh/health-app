@@ -222,8 +222,8 @@ export class AuthRepository {
     await client.query('UPDATE members SET session_version = session_version + 1 WHERE id = $1', [memberId]);
   }
 
-  async saveSignupIdentity(memberId, { avatarUrl, identity }) {
-    await this.pool.query(
+  async saveSignupIdentity(memberId, { avatarUrl, identity }, client = this.pool) {
+    await client.query(
       `UPDATE members
           SET avatar_url = COALESCE(avatar_url, $1),
               identity = COALESCE(identity, '{}'::jsonb) || $2::jsonb

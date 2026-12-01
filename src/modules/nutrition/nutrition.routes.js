@@ -18,7 +18,7 @@ export function createNutritionRouter(controller, access) {
   router.get('/search', asyncHandler(controller.searchFoods));
   router.post('/calculate', asyncHandler(controller.calculate));
   router.post('/scan/label', scanLimit, acceptImage, asyncHandler(controller.scanLabel));
-  router.post(['/scan/photo', '/scan/food', '/analyze-photo'], scanLimit, acceptImage, asyncHandler(controller.scanPhoto));
+  router.post('/scan/photo', scanLimit, acceptImage, asyncHandler(controller.scanPhoto));
   router.post('/scan/barcode', scanLimit, asyncHandler(controller.scanBarcode));
   return router;
 }

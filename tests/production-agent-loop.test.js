@@ -41,7 +41,7 @@ describe('Production Agent Loop: Food Nutrition, Wearable Steps, MediBot AI & Em
     );
 
     // Setup Doctor and Emergency Caregiver
-    doctorContact = (await post('/v1/me/care/contacts', {
+    doctorContact = (await post('/me/care/contacts', {
       name: 'Dr. Elena Chen, MD',
       role: 'doctor',
       specialty: 'Cardiometabolic Medicine',
@@ -49,7 +49,7 @@ describe('Production Agent Loop: Food Nutrition, Wearable Steps, MediBot AI & Em
       phone: '+15551234567',
     })).body.contact;
 
-    caregiverContact = (await post('/v1/me/care/contacts', {
+    caregiverContact = (await post('/me/care/contacts', {
       name: 'Sarah Martinez',
       role: 'caregiver',
       email: 'sarah@family.test',
@@ -59,13 +59,13 @@ describe('Production Agent Loop: Food Nutrition, Wearable Steps, MediBot AI & Em
     assert.ok(doctorContact.id && caregiverContact.id);
 
     // Active Condition & Medication
-    await post('/v1/patients/me/conditions', {
+    await post('/medibot/patients/me/conditions', {
       name: 'Type 2 Diabetes',
       onsetDate: '2023-01-10',
       details: { course: 'controlled' },
     });
 
-    await post('/v1/me/care/medications', {
+    await post('/me/care/medications', {
       name: 'Metformin Hydrochloride XR',
       dose: '500 mg',
       startedAt: new Date(env.now.getTime() - 3600_000).toISOString(),
@@ -91,19 +91,19 @@ describe('Production Agent Loop: Food Nutrition, Wearable Steps, MediBot AI & Em
       ],
     };
 
-    const mealRes = await post('/v1/me/nutrition/meals', mealPayload);
+    const mealRes = await post('/me/nutrition/meals', mealPayload);
     assert.equal(mealRes.status, 201);
     assert.equal(mealRes.body.meal.calories, 540);
 
     // Log hydration alongside with valid recordedAt timestamp
-    const waterRes = await post('/v1/me/nutrition/water', {
+    const waterRes = await post('/me/nutrition/water', {
       glasses: 2,
       recordedAt: new Date(env.now).toISOString(),
     });
     assert.equal(waterRes.status, 201);
 
     // Verify Nutrition Day contains the meal and accurate totals
-    const nutritionDay = (await get('/v1/me/nutrition/day')).body;
+    const nutritionDay = (await get('/me/nutrition/day')).body;
     assert.equal(nutritionDay.energy.consumedKcal, 540);
     assert.equal(nutritionDay.water.glasses, 2);
     const allMeals = nutritionDay.sections.flatMap((s) => s.meals);
@@ -124,7 +124,7 @@ describe('Production Agent Loop: Food Nutrition, Wearable Steps, MediBot AI & Em
     );
 
     // 2. Resting Heart Rate and Blood Oxygen (SpO2) manual telemetry logs
-    const hrRes = await post('/v1/me/vitals/readings', {
+    const hrRes = await post('/me/vitals/readings', {
       metric: 'heart_rate',
       value: 72,
       unit: 'bpm',
@@ -132,7 +132,7 @@ describe('Production Agent Loop: Food Nutrition, Wearable Steps, MediBot AI & Em
     });
     assert.equal(hrRes.status, 201);
 
-    const spo2Res = await post('/v1/me/vitals/readings', {
+    const spo2Res = await post('/me/vitals/readings', {
       metric: 'spo2',
       value: 98,
       unit: '%',
@@ -141,7 +141,7 @@ describe('Production Agent Loop: Food Nutrition, Wearable Steps, MediBot AI & Em
     assert.equal(spo2Res.status, 201);
 
     // 3. Fasting Glucose & Vascular BP
-    const bpRes = await post('/v1/me/vitals/readings', {
+    const bpRes = await post('/me/vitals/readings', {
       metric: 'blood_pressure',
       systolic: 124,
       diastolic: 80,
@@ -149,7 +149,7 @@ describe('Production Agent Loop: Food Nutrition, Wearable Steps, MediBot AI & Em
     });
     assert.equal(bpRes.status, 201);
 
-    const glRes = await post('/v1/me/vitals/readings', {
+    const glRes = await post('/me/vitals/readings', {
       metric: 'blood_glucose',
       value: 110,
       unit: 'mg/dL',
@@ -159,7 +159,7 @@ describe('Production Agent Loop: Food Nutrition, Wearable Steps, MediBot AI & Em
     assert.equal(glRes.status, 201);
 
     // Idempotent duplicate check: same timestamp and value must report duplicate without corrupting data
-    const duplicateBp = await post('/v1/me/vitals/readings', {
+    const duplicateBp = await post('/me/vitals/readings', {
       metric: 'blood_pressure',
       systolic: 124,
       diastolic: 80,
@@ -169,7 +169,7 @@ describe('Production Agent Loop: Food Nutrition, Wearable Steps, MediBot AI & Em
     assert.equal(duplicateBp.body.duplicate, true);
 
     // Verify live Vitals screen telemetry
-    const vitals = (await get('/v1/me/vitals')).body;
+    const vitals = (await get('/me/vitals')).body;
     const bpLogged = vitals.logged.find((l) => l.metric === 'blood_pressure');
     assert.ok(bpLogged);
     assert.equal(bpLogged.value, '124/80');
@@ -183,7 +183,7 @@ describe('Production Agent Loop: Food Nutrition, Wearable Steps, MediBot AI & Em
     assert.equal(vitals.watch.steps.value, 8450);
 
     // Verify Today screen Essentials
-    const today = (await get('/v1/me/today')).body;
+    const today = (await get('/me/today')).body;
     assert.equal(today.recentActivity.steps, 8450);
     assert.equal(today.recentActivity.water, 2);
   });
@@ -214,7 +214,7 @@ describe('Production Agent Loop: Food Nutrition, Wearable Steps, MediBot AI & Em
   it('Step 4: Dispatches Emergency SOS crisis alert, notifies caregiver/doctor, and syncs medical ID', async () => {
     env.sent.length = 0;
 
-    const sosRes = await post('/v1/me/emergency/alerts', {
+    const sosRes = await post('/me/emergency/alerts', {
       kind: 'sos',
       symptom: 'low_blood_sugar',
       location: { lat: 40.7128, lng: -74.0060, accuracyMeters: 20 },
@@ -231,14 +231,14 @@ describe('Production Agent Loop: Food Nutrition, Wearable Steps, MediBot AI & Em
     assert.ok(emergencyEmails.some((m) => m.to === 'chen@clinic.test'));
 
     // Check emergency crisis profile
-    const emergencyProfile = (await get('/v1/me/emergency')).body;
+    const emergencyProfile = (await get('/me/emergency')).body;
     assert.equal(emergencyProfile.medicalId.patient.bloodGroup, 'A+');
     assert.ok(emergencyProfile.medicalId.patient.summary.includes('Alex'));
     assert.ok(emergencyProfile.medicalId.medications.some((m) => m.includes('Metformin')));
     assert.ok(emergencyProfile.medicalId.contacts.some((c) => c.label.includes('Sarah')));
 
     // Emergency history contains the alert
-    const alertHistory = (await get('/v1/me/emergency/alerts')).body;
+    const alertHistory = (await get('/me/emergency/alerts')).body;
     assert.equal(alertHistory.items[0].symptom, 'low_blood_sugar');
   });
 
@@ -256,7 +256,7 @@ describe('Production Agent Loop: Food Nutrition, Wearable Steps, MediBot AI & Em
 
     // User 2 logs distinct meal & steps
     const nowIso = new Date(env.now).toISOString();
-    const meal2 = await env.api('POST', '/v1/me/nutrition/meals', token2, {
+    const meal2 = await env.api('POST', '/me/nutrition/meals', token2, {
       title: 'Post-Workout Oatmeal',
       loggedAt: nowIso,
       calories: 320,
@@ -266,7 +266,7 @@ describe('Production Agent Loop: Food Nutrition, Wearable Steps, MediBot AI & Em
     });
     assert.equal(meal2.status, 201);
 
-    const bp2 = await env.api('POST', '/v1/me/vitals/readings', token2, {
+    const bp2 = await env.api('POST', '/me/vitals/readings', token2, {
       metric: 'blood_pressure',
       systolic: 118,
       diastolic: 76,
@@ -282,16 +282,16 @@ describe('Production Agent Loop: Food Nutrition, Wearable Steps, MediBot AI & Em
     );
 
     // Verify User 2 has ONLY their data
-    const user2Day = (await env.api('GET', '/v1/me/nutrition/day', token2)).body;
+    const user2Day = (await env.api('GET', '/me/nutrition/day', token2)).body;
     assert.equal(user2Day.energy.consumedKcal, 320);
 
-    const user2Vitals = (await env.api('GET', '/v1/me/vitals', token2)).body;
+    const user2Vitals = (await env.api('GET', '/me/vitals', token2)).body;
     assert.equal(user2Vitals.watch.steps.value, 4120);
     const bp2Logged = user2Vitals.logged.find((l) => l.metric === 'blood_pressure');
     assert.equal(bp2Logged.value, '118/76');
 
     // Verify User 1 data remains untouched and uncorrupted
-    const user1Vitals = (await get('/v1/me/vitals')).body;
+    const user1Vitals = (await get('/me/vitals')).body;
     assert.equal(user1Vitals.watch.steps.value, 8450);
     const bp1Logged = user1Vitals.logged.find((l) => l.metric === 'blood_pressure');
     assert.equal(bp1Logged.value, '124/80');

@@ -1,11 +1,13 @@
 import React, { useState, useEffect } from 'react';
-import { AlertTriangle, Footprints, Pill, Moon, X, ChevronRight } from 'lucide-react';
+import { AlertTriangle, Footprints, Pill, Moon, X, Volume2 } from 'lucide-react';
+import { voiceAlertService } from '../../services/voiceAlertService';
 
 export function HeadsUpNotificationBanner({ onOpenNotificationCenter, onActionClick }) {
   const [currentNotif, setCurrentNotif] = useState(null);
   const [visible, setVisible] = useState(false);
 
   useEffect(() => {
+    let dismissTimer = null;
     const handleNewNotif = (e) => {
       const notif = e?.detail;
       if (!notif) return;
@@ -13,34 +15,44 @@ export function HeadsUpNotificationBanner({ onOpenNotificationCenter, onActionCl
       setCurrentNotif(notif);
       setVisible(true);
 
-      // Also dispatch native Android notification over WebView bridge
+      const voiceText = voiceAlertService.isVoiceEnabled()
+        ? voiceAlertService.formatNotificationSpeech(notif)
+        : '';
+      const langMeta = voiceAlertService.getLanguageMeta();
+
+      // Dispatch native Android notification (+ voice speech when enabled)
+      let sentToNative = false;
       if (typeof window !== 'undefined' && window.ReactNativeWebView) {
         try {
           window.ReactNativeWebView.postMessage(
             JSON.stringify({
               type: 'POP_NATIVE_NOTIFICATION',
               payload: {
-                title: notif.title,
-                body: notif.body,
+                title: String(notif.title || 'FitSure Reminder').replace(/MediBot\s*Care/gi, 'FitSure').replace(/MediBot/gi, 'FitSure'),
+                body: String(notif.body || '').replace(/MediBot/gi, 'FitSure'),
                 priority: notif.priority,
                 category: notif.category,
+                voiceText,
+                languageTag: langMeta.tag,
                 data: notif,
               },
-            })
+            }),
           );
+          sentToNative = Boolean(voiceText);
         } catch {}
       }
 
-      // Auto dismiss normal alerts after 7 seconds, keep critical emergency alerts until acted on
+      if (voiceAlertService.isVoiceEnabled()) {
+        voiceAlertService.announceNotification(notif, { nativeAlreadyQueued: sentToNative });
+      }
+
+      if (dismissTimer) clearTimeout(dismissTimer);
       if (notif.priority !== 'critical') {
-        const timer = setTimeout(() => {
-          setVisible(false);
-        }, 7000);
-        return () => clearTimeout(timer);
+        dismissTimer = setTimeout(() => setVisible(false), 7500);
       }
     };
 
-    const handleNativeTap = (e) => {
+    const handleNativeTap = () => {
       if (typeof onOpenNotificationCenter === 'function') {
         onOpenNotificationCenter();
       }
@@ -50,6 +62,7 @@ export function HeadsUpNotificationBanner({ onOpenNotificationCenter, onActionCl
     window.addEventListener('nativeNotificationTap', handleNativeTap);
 
     return () => {
+      if (dismissTimer) clearTimeout(dismissTimer);
       window.removeEventListener('newLiveNotification', handleNewNotif);
       window.removeEventListener('nativeNotificationTap', handleNativeTap);
     };
@@ -58,114 +71,76 @@ export function HeadsUpNotificationBanner({ onOpenNotificationCenter, onActionCl
   if (!visible || !currentNotif) return null;
 
   const isCritical = currentNotif.priority === 'critical' || currentNotif.category === 'emergency_protocol';
-  const isMedibot = currentNotif.category === 'chrono_regimen' || currentNotif.category === 'medication_reminder';
+  const isMed = currentNotif.category === 'chrono_regimen' || currentNotif.category === 'medication_reminder' || Boolean(currentNotif.metadata?.medication);
   const isSleep = currentNotif.category === 'sleep_guard';
 
-  // Category Icon & Color Theme
-  let borderClass = 'border-cyan-500/40 shadow-cyan-950/60';
-  let badgeBg = 'bg-cyan-500/20 text-cyan-300 border-cyan-500/30';
-  let pulseColor = 'bg-cyan-400';
-  let Icon = Footprints;
-
-  if (isCritical) {
-    borderClass = 'border-rose-500/60 shadow-rose-950/80 animate-pulse';
-    badgeBg = 'bg-rose-500/20 text-rose-300 border-rose-500/40';
-    pulseColor = 'bg-rose-400';
-    Icon = AlertTriangle;
-  } else if (isMedibot) {
-    borderClass = 'border-purple-500/40 shadow-purple-950/60';
-    badgeBg = 'bg-purple-500/20 text-purple-300 border-purple-500/30';
-    pulseColor = 'bg-purple-400';
-    Icon = Pill;
-  } else if (isSleep) {
-    borderClass = 'border-indigo-500/40 shadow-indigo-950/60';
-    badgeBg = 'bg-indigo-500/20 text-indigo-300 border-indigo-500/30';
-    pulseColor = 'bg-indigo-400';
-    Icon = Moon;
-  }
+  const Icon = isCritical ? AlertTriangle : isMed ? Pill : isSleep ? Moon : Footprints;
+  const badgeText = isCritical ? 'Urgent Alert' : isMed ? 'FitSure Medicine' : isSleep ? 'Sleep Guard' : 'FitSure Live';
+  const cardCls = isCritical ? 'border-red-300 bg-white' : 'border-neutral-200 bg-white/95';
+  const iconCls = isCritical ? 'bg-red-50 text-red-600' : isMed ? 'bg-emerald-50 text-emerald-700' : 'bg-lime-50 text-lime-800';
+  const cleanTitle = String(currentNotif.title || '').replace(/MediBot\s*Care/gi, 'FitSure').replace(/MediBot/gi, 'FitSure');
+  const cleanBody = String(currentNotif.body || '').replace(/MediBot/gi, 'FitSure');
 
   return (
-    <div className="fixed top-2 left-3 right-3 z-50 max-w-[440px] mx-auto animate-in slide-in-from-top-6 duration-300 ease-out">
+    <div className="fixed top-2 left-3 right-3 z-50 max-w-[430px] mx-auto animate-in slide-in-from-top-6 duration-300 ease-out">
       <div
-        className={`relative overflow-hidden bg-[#070b14]/95 backdrop-blur-2xl border ${borderClass} rounded-2xl p-3 shadow-2xl transition-all cursor-pointer`}
-        onClick={() => {
-          if (typeof onOpenNotificationCenter === 'function') onOpenNotificationCenter();
-        }}
+        className={`relative overflow-hidden backdrop-blur-md border ${cardCls} rounded-2xl p-3.5 shadow-xl cursor-pointer`}
+        onClick={() => onOpenNotificationCenter?.()}
       >
-        {/* Glow ambient background */}
-        <div
-          className={`absolute -top-10 -right-10 w-32 h-32 rounded-full blur-2xl pointer-events-none opacity-30 ${
-            isCritical ? 'bg-rose-500' : isMedibot ? 'bg-purple-500' : 'bg-cyan-500'
-          }`}
-        />
-
-        {/* Top Header Row */}
         <div className="flex items-center justify-between gap-2 mb-1.5">
           <div className="flex items-center gap-1.5 min-w-0">
-            <span className="relative flex h-2 w-2 shrink-0">
-              <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${pulseColor}`} />
-              <span className={`relative inline-flex rounded-full h-2 w-2 ${pulseColor}`} />
+            <span className={`text-[10px] font-extrabold uppercase tracking-wide px-2 py-0.5 rounded-full ${isCritical ? 'bg-red-100 text-red-700' : 'bg-[#97E432] text-neutral-950'}`}>
+              {badgeText}
             </span>
-            <span className={`text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full border ${badgeBg}`}>
-              {isCritical ? '0s Urgent Alert' : isMedibot ? 'MediBot Regimen' : isSleep ? 'Sleep Guard' : 'Live Pacing'}
-            </span>
-            <span className="text-[10px] text-slate-400 font-semibold truncate">
-              Just Now • Fitsure Live
-            </span>
+            <span className="text-[10px] text-neutral-400 font-semibold truncate">Just now</span>
           </div>
 
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              setVisible(false);
-            }}
-            className="p-1 rounded-full text-slate-400 hover:text-white hover:bg-white/10 transition shrink-0"
-          >
-            <X size={14} />
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                voiceAlertService.announceNotification(currentNotif, { force: true });
+              }}
+              aria-label="Speak notification"
+              className="p-1 rounded-full text-neutral-500 hover:bg-neutral-100 cursor-pointer"
+            >
+              <Volume2 size={14} />
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setVisible(false);
+              }}
+              className="p-1 rounded-full text-neutral-400 hover:text-neutral-800 hover:bg-neutral-100 cursor-pointer"
+            >
+              <X size={14} />
+            </button>
+          </div>
         </div>
 
-        {/* Content Body */}
         <div className="flex items-start gap-2.5">
-          <div
-            className={`p-2 rounded-xl shrink-0 mt-0.5 ${
-              isCritical
-                ? 'bg-rose-500/20 text-rose-400'
-                : isMedibot
-                ? 'bg-purple-500/20 text-purple-400'
-                : 'bg-cyan-500/20 text-cyan-400'
-            }`}
-          >
+          <div className={`p-2 rounded-xl shrink-0 mt-0.5 ${iconCls}`}>
             <Icon size={18} />
           </div>
 
           <div className="flex-1 min-w-0">
-            <h4 className="text-xs font-black text-white leading-tight truncate">
-              {currentNotif.title}
-            </h4>
-            <p className="text-[11px] text-slate-300 line-clamp-2 mt-0.5 leading-relaxed font-medium">
-              {currentNotif.body}
-            </p>
+            <h4 className="text-xs font-black text-neutral-900 leading-tight truncate">{cleanTitle}</h4>
+            <p className="text-[11px] text-neutral-600 line-clamp-2 mt-0.5 leading-snug">{cleanBody}</p>
 
-            {/* Action Button */}
             {currentNotif.actionLabel && (
-              <div className="mt-2 flex items-center gap-2">
+              <div className="mt-2">
                 <button
+                  type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    if (typeof onActionClick === 'function') {
-                      onActionClick(currentNotif, currentNotif.actionLabel);
-                    }
+                    onActionClick?.(currentNotif, currentNotif.actionLabel);
                     setVisible(false);
                   }}
-                  className={`px-3 py-1 rounded-xl text-[10px] font-black tracking-wide uppercase shadow-md transition flex items-center gap-1 cursor-pointer ${
-                    isCritical
-                      ? 'bg-rose-500 hover:bg-rose-600 text-white shadow-rose-500/40'
-                      : 'bg-cyan-500 hover:bg-cyan-400 text-slate-950 shadow-cyan-500/30'
-                  }`}
+                  className={`px-3 py-1.5 rounded-xl font-bold text-[11px] cursor-pointer ${isCritical ? 'bg-red-600 text-white' : 'bg-[#97E432] text-neutral-950'}`}
                 >
-                  <span>{currentNotif.actionLabel}</span>
-                  <ChevronRight size={11} />
+                  {currentNotif.actionLabel}
                 </button>
               </div>
             )}
@@ -175,4 +150,3 @@ export function HeadsUpNotificationBanner({ onOpenNotificationCenter, onActionCl
     </div>
   );
 }
-

@@ -51,14 +51,14 @@ describe('Today + Care plan (full flow)', () => {
   const get = (path) => anna.get(path);
 
   it('requires authentication and consent', async () => {
-    assert.equal((await env.api('GET', '/v1/me/today')).status, 401);
+    assert.equal((await env.api('GET', '/me/today')).status, 401);
     const noConsent = await env.createUser({ consent: false });
-    assert.equal((await env.api('GET', '/v1/me/care/plan', noConsent.token)).body.error.code, 'consent_required');
-    assert.equal((await env.api('GET', '/v1/me/today', noConsent.token)).status, 200);
+    assert.equal((await env.api('GET', '/me/care/plan', noConsent.token)).body.error.code, 'consent_required');
+    assert.equal((await env.api('GET', '/me/today', noConsent.token)).status, 200);
   });
 
   it('shows the three attention items from the design: two overdue doses and the missing glucose log', async () => {
-    const r = await get('/v1/me/today');
+    const r = await get('/me/today');
     assert.equal(r.status, 200);
     const today = r.body;
     assert.equal(today.carePlan.subtitle, 'Your essentials for living well with diabetes and high blood pressure.');
@@ -73,7 +73,7 @@ describe('Today + Care plan (full flow)', () => {
   });
 
   it('lists the whole checklist under Today\'s essentials (logs appear in both lists, as designed)', async () => {
-    const e = (await get('/v1/me/today')).body.essentials;
+    const e = (await get('/me/today')).body.essentials;
     assert.equal(e.total, 7);
     assert.equal(e.done, 0);
     const byTitle = Object.fromEntries(e.items.map((i) => [i.title, i]));
@@ -84,7 +84,7 @@ describe('Today + Care plan (full flow)', () => {
   });
 
   it('shows the refill card, the next real appointment, and the watch steps', async () => {
-    const t = (await get('/v1/me/today')).body;
+    const t = (await get('/me/today')).body;
     assert.equal(t.refill.daysLeft, 6);
     assert.equal(t.refill.summary, 'Atorvastatin 20 mg supply low');
     assert.equal(t.refill.actionLabel, 'Reorder 1-tap');
@@ -95,7 +95,7 @@ describe('Today + Care plan (full flow)', () => {
   });
 
   it('care plan: 4 doses with correct states, ordered by time', async () => {
-    const plan = (await get('/v1/me/care/plan')).body;
+    const plan = (await get('/me/care/plan')).body;
     assert.equal(plan.medication.total, 4);
     assert.equal(plan.medication.taken, 0);
     assert.equal(plan.medication.items.map((d) => d.time).join(), '08:00,09:00,20:00,22:00');
@@ -106,24 +106,24 @@ describe('Today + Care plan (full flow)', () => {
   });
 
   it('care plan: refill alert with the visit weekday, and doses are never duplicated', async () => {
-    const plan = (await get('/v1/me/care/plan')).body;
+    const plan = (await get('/me/care/plan')).body;
     const weekday = new Intl.DateTimeFormat('en-US', { timeZone: env.timeZone, weekday: 'long' }).format(new Date(anna.appt.startsAt));
     assert.equal(plan.refillAlert.title, 'Atorvastatin runs out in 6 days');
     assert.equal(plan.refillAlert.message, `Request a refill before ${weekday}'s visit.`);
     assert.equal(plan.refillAlerts.length, 1);
-    assert.equal((await get('/v1/me/care/plan')).body.medication.total, 4);
+    assert.equal((await get('/me/care/plan')).body.medication.total, 4);
     assert.equal(await count(env, "SELECT count(*)::int n FROM care_tasks WHERE member_id=$1 AND kind='medication' AND for_date = $2::date", [anna.id, plan.date]), 4);
   });
 
   it('care plan: the "If a dose is missed" protocol is the escalation policy from the design', async () => {
-    const p = (await get('/v1/me/care/plan')).body.missedDoseProtocol;
+    const p = (await get('/me/care/plan')).body.missedDoseProtocol;
     assert.equal(p.title, 'If a dose is missed');
     assert.deepEqual(p.rules, ['Remind again every 10 minutes for an hour', 'Tell Daniel (caregiver) if still missed after 30 minutes']);
     assert.equal(p.settings.caregiverContactId, anna.daniel.id);
   });
 
   it('care plan: appointments show a booked visit and an unbooked "due by" item', async () => {
-    const a = (await get('/v1/me/care/plan')).body.appointments.items;
+    const a = (await get('/me/care/plan')).body.appointments.items;
     assert.equal(a.length, 2);
     assert.equal(a[0].displayTitle, 'Dr. K. Weber · Endocrinology');
     assert.equal(a[0].detail, '10:30 · Reminders: day before, 2 hours before');
@@ -136,91 +136,91 @@ describe('Today + Care plan (full flow)', () => {
   });
 
   it('marks a dose taken at a given time, draws down supply, and is idempotent', async () => {
-    const plan = (await get('/v1/me/care/plan')).body;
+    const plan = (await get('/me/care/plan')).body;
     const met = dose(plan, 'Metformin 500 mg', '08:00');
-    const r = await anna.post(`/v1/me/care/doses/${met.id}/take`, { takenAt: (await env.instant(0, '08:04')).toISOString() });
+    const r = await anna.post(`/me/care/doses/${met.id}/take`, { takenAt: (await env.instant(0, '08:04')).toISOString() });
     assert.equal(r.status, 200);
     assert.equal(r.body.dose.status, 'taken');
     assert.equal(r.body.dose.takenTime, '08:04');
     assert.deepEqual(r.body.medication, { taken: 1, total: 4 });
     assert.equal(await supplyOf(env, anna.metformin.id), 59);
-    const again = await anna.post(`/v1/me/care/doses/${met.id}/take`, {});
+    const again = await anna.post(`/me/care/doses/${met.id}/take`, {});
     assert.equal(again.body.transitioned, false);
     assert.equal(await supplyOf(env, anna.metformin.id), 59);
   });
 
   it('rejects impossible dose actions', async () => {
-    const plan = (await get('/v1/me/care/plan')).body;
+    const plan = (await get('/me/care/plan')).body;
     const amlo = dose(plan, 'Amlodipine 5 mg', '09:00');
-    assert.equal((await anna.post(`/v1/me/care/doses/${amlo.id}/take`, { takenAt: (await env.instant(0, '12:00')).toISOString() })).body.error.code, 'taken_in_future');
-    assert.equal((await anna.post('/v1/me/care/doses/not-a-uuid/take', {})).status, 422);
-    assert.equal((await anna.post(`/v1/me/care/doses/${UNKNOWN}/take`, {})).status, 404);
-    assert.equal((await anna.post(`/v1/me/care/doses/${amlo.id}/snooze`, { minutes: 0 })).status, 422);
-    assert.equal((await anna.post(`/v1/me/care/doses/${amlo.id}/snooze`, { minutes: 500 })).status, 422);
+    assert.equal((await anna.post(`/me/care/doses/${amlo.id}/take`, { takenAt: (await env.instant(0, '12:00')).toISOString() })).body.error.code, 'taken_in_future');
+    assert.equal((await anna.post('/me/care/doses/not-a-uuid/take', {})).status, 422);
+    assert.equal((await anna.post(`/me/care/doses/${UNKNOWN}/take`, {})).status, 404);
+    assert.equal((await anna.post(`/me/care/doses/${amlo.id}/snooze`, { minutes: 0 })).status, 422);
+    assert.equal((await anna.post(`/me/care/doses/${amlo.id}/snooze`, { minutes: 500 })).status, 422);
   });
 
   it('snoozes for 15 minutes by default, schedules a reminder, and removes the item from attention', async () => {
-    const amlo = dose((await get('/v1/me/care/plan')).body, 'Amlodipine 5 mg', '09:00');
-    const r = await anna.post(`/v1/me/care/doses/${amlo.id}/snooze`, {});
+    const amlo = dose((await get('/me/care/plan')).body, 'Amlodipine 5 mg', '09:00');
+    const r = await anna.post(`/me/care/doses/${amlo.id}/snooze`, {});
     assert.equal(r.body.dose.status, 'snoozed');
     assert.equal(new Date(r.body.dose.snoozedUntil).getTime(), env.now.getTime() + 15 * 60_000);
     assert.equal(await count(env, "SELECT count(*)::int n FROM notifications WHERE member_id=$1 AND category='medication_reminder' AND status='scheduled'", [anna.id]), 1);
-    const t = (await get('/v1/me/today')).body;
+    const t = (await get('/me/today')).body;
     assert.ok(!t.needsAttention.items.some((i) => i.medicationId === amlo.medicationId));
   });
 
   it('logging a reading from the Today "Log" button resolves the alert (cross-screen)', async () => {
-    const r = await anna.post('/v1/me/vitals/readings', { metric: 'blood_glucose', value: 98, context: 'fasting' });
+    const r = await anna.post('/me/vitals/readings', { metric: 'blood_glucose', value: 98, context: 'fasting' });
     assert.equal(r.status, 201);
-    const t = (await get('/v1/me/today')).body;
+    const t = (await get('/me/today')).body;
     assert.ok(!t.needsAttention.items.some((i) => i.kind === 'metric_log'));
     assert.equal(t.essentials.items.find((i) => i.title === 'Fasting blood sugar').status, 'done');
     assert.equal(t.essentials.done, 2);
   });
 
   it('Today PATCH on a dose also draws down supply', async () => {
-    const amlo = dose((await get('/v1/me/care/plan')).body, 'Amlodipine 5 mg', '09:00');
+    const amlo = dose((await get('/me/care/plan')).body, 'Amlodipine 5 mg', '09:00');
     const before = await supplyOf(env, anna.amlodipine.id);
-    const r = await env.api('PATCH', `/v1/me/today/tasks/${amlo.id}`, anna.token, { status: 'done' });
+    const r = await env.api('PATCH', `/me/today/tasks/${amlo.id}`, anna.token, { status: 'done' });
     assert.equal(r.status, 200);
     assert.equal(await supplyOf(env, anna.amlodipine.id), before - 1);
   });
 
   it('skips an upcoming dose, but not a taken one', async () => {
-    const plan = (await get('/v1/me/care/plan')).body;
+    const plan = (await get('/me/care/plan')).body;
     const evening = dose(plan, 'Metformin 500 mg', '20:00');
-    assert.equal((await anna.post(`/v1/me/care/doses/${evening.id}/skip`)).body.dose.status, 'skipped');
+    assert.equal((await anna.post(`/me/care/doses/${evening.id}/skip`)).body.dose.status, 'skipped');
     const taken = dose(plan, 'Metformin 500 mg', '08:00');
-    assert.equal((await anna.post(`/v1/me/care/doses/${taken.id}/skip`)).body.error.code, 'dose_not_pending');
-    assert.equal((await anna.post(`/v1/me/care/doses/${taken.id}/snooze`, {})).body.error.code, 'dose_not_pending');
+    assert.equal((await anna.post(`/me/care/doses/${taken.id}/skip`)).body.error.code, 'dose_not_pending');
+    assert.equal((await anna.post(`/me/care/doses/${taken.id}/snooze`, {})).body.error.code, 'dose_not_pending');
   });
 
   it('refill: one tap covers several medications at once, a second tap is a no-op, restocking clears it', async () => {
-    const r = await anna.post('/v1/me/care/refills', { medicationIds: [anna.atorvastatin.id, anna.metformin.id] });
+    const r = await anna.post('/me/care/refills', { medicationIds: [anna.atorvastatin.id, anna.metformin.id] });
     assert.equal(r.status, 200);
     assert.deepEqual(r.body.items.map((i) => i.alreadyRequested), [false, false]);
-    assert.deepEqual((await anna.post('/v1/me/care/refills', { medicationIds: [anna.atorvastatin.id] })).body.items.map((i) => i.alreadyRequested), [true]);
-    const plan = (await get('/v1/me/care/plan')).body;
+    assert.deepEqual((await anna.post('/me/care/refills', { medicationIds: [anna.atorvastatin.id] })).body.items.map((i) => i.alreadyRequested), [true]);
+    const plan = (await get('/me/care/plan')).body;
     assert.equal(plan.refillAlert.requested, true);
     assert.equal(plan.refillAlert.message, 'Refill requested.');
-    assert.equal((await get('/v1/me/today')).body.refill.requested, true);
-    const restock = await env.api('PATCH', `/v1/me/care/medications/${anna.atorvastatin.id}`, anna.token, { supply: { remaining: 60 } });
+    assert.equal((await get('/me/today')).body.refill.requested, true);
+    const restock = await env.api('PATCH', `/me/care/medications/${anna.atorvastatin.id}`, anna.token, { supply: { remaining: 60 } });
     assert.equal(restock.body.medication.refillRequested, false);
-    assert.equal((await get('/v1/me/care/plan')).body.refillAlert, null);
+    assert.equal((await get('/me/care/plan')).body.refillAlert, null);
   });
 
   it('refill validation and ownership', async () => {
-    assert.equal((await anna.post('/v1/me/care/refills', { medicationIds: [] })).status, 422);
-    assert.equal((await anna.post('/v1/me/care/refills', { medicationIds: ['x'] })).status, 422);
-    assert.equal((await anna.post('/v1/me/care/refills', { medicationIds: [UNKNOWN] })).status, 404);
+    assert.equal((await anna.post('/me/care/refills', { medicationIds: [] })).status, 422);
+    assert.equal((await anna.post('/me/care/refills', { medicationIds: ['x'] })).status, 422);
+    assert.equal((await anna.post('/me/care/refills', { medicationIds: [UNKNOWN] })).status, 404);
     const stranger = await env.createUser();
-    assert.equal((await env.api('POST', '/v1/me/care/refills', stranger.token, { medicationIds: [anna.metformin.id] })).status, 404);
+    assert.equal((await env.api('POST', '/me/care/refills', stranger.token, { medicationIds: [anna.metformin.id] })).status, 404);
   });
 
   it('changing a schedule moves only pending doses', async () => {
-    const r = await env.api('PATCH', `/v1/me/care/medications/${anna.atorvastatin.id}`, anna.token, { schedule: [{ time: '21:00', note: 'After dinner' }] });
+    const r = await env.api('PATCH', `/me/care/medications/${anna.atorvastatin.id}`, anna.token, { schedule: [{ time: '21:00', note: 'After dinner' }] });
     assert.equal(r.status, 200);
-    const plan = (await get('/v1/me/care/plan')).body;
+    const plan = (await get('/me/care/plan')).body;
     assert.ok(dose(plan, 'Atorvastatin 20 mg', '21:00'));
     assert.ok(!dose(plan, 'Atorvastatin 20 mg', '22:00'));
     assert.equal(plan.medication.taken >= 1, true);
@@ -228,52 +228,52 @@ describe('Today + Care plan (full flow)', () => {
 
   it('appointments: a past booking, unknown contact and a missing title are rejected', async () => {
     const past = (await env.instant(-1, '10:00')).toISOString();
-    assert.equal((await anna.post('/v1/me/care/appointments', { title: 'X', startsAt: past })).body.error.code, 'appointment_in_past');
-    assert.equal((await anna.post('/v1/me/care/appointments', { startsAt: (await env.instant(3, '10:00')).toISOString() })).status, 422);
-    assert.equal((await anna.post('/v1/me/care/appointments', { contactId: UNKNOWN, startsAt: (await env.instant(3, '10:00')).toISOString() })).status, 404);
-    assert.equal((await anna.post('/v1/me/care/appointments', { title: 'X' })).status, 422);
-    assert.equal((await anna.post('/v1/me/care/appointments', { title: 'X', startsAt: (await env.instant(3, '10:00')).toISOString(), dueBy: '2030-01-01' })).status, 422);
-    assert.equal((await anna.post('/v1/me/care/appointments', { title: 'X', dueBy: '2001-01-01' })).body.error.code, 'due_by_in_past');
+    assert.equal((await anna.post('/me/care/appointments', { title: 'X', startsAt: past })).body.error.code, 'appointment_in_past');
+    assert.equal((await anna.post('/me/care/appointments', { startsAt: (await env.instant(3, '10:00')).toISOString() })).status, 422);
+    assert.equal((await anna.post('/me/care/appointments', { contactId: UNKNOWN, startsAt: (await env.instant(3, '10:00')).toISOString() })).status, 404);
+    assert.equal((await anna.post('/me/care/appointments', { title: 'X' })).status, 422);
+    assert.equal((await anna.post('/me/care/appointments', { title: 'X', startsAt: (await env.instant(3, '10:00')).toISOString(), dueBy: '2030-01-01' })).status, 422);
+    assert.equal((await anna.post('/me/care/appointments', { title: 'X', dueBy: '2001-01-01' })).body.error.code, 'due_by_in_past');
   });
 
   it('appointments: reminders are scheduled, rescheduled, and suppressed on cancel', async () => {
     assert.equal(await count(env, "SELECT count(*)::int n FROM notifications WHERE member_id=$1 AND source_ref_id=$2 AND status='scheduled'", [anna.id, anna.appt.id]), 2);
-    const moved = await env.api('PATCH', `/v1/me/care/appointments/${anna.appt.id}`, anna.token, { startsAt: (await env.instant(2, '11:30')).toISOString() });
+    const moved = await env.api('PATCH', `/me/care/appointments/${anna.appt.id}`, anna.token, { startsAt: (await env.instant(2, '11:30')).toISOString() });
     assert.equal(moved.body.appointment.time, '11:30');
     assert.equal(await count(env, "SELECT count(*)::int n FROM notifications WHERE member_id=$1 AND source_ref_id=$2 AND status='suppressed'", [anna.id, anna.appt.id]), 2);
     assert.equal(await count(env, "SELECT count(*)::int n FROM notifications WHERE member_id=$1 AND source_ref_id=$2 AND status='scheduled'", [anna.id, anna.appt.id]), 2);
-    assert.equal((await env.api('PATCH', `/v1/me/care/appointments/${anna.appt.id}`, anna.token, {})).status, 422);
+    assert.equal((await env.api('PATCH', `/me/care/appointments/${anna.appt.id}`, anna.token, {})).status, 422);
   });
 
   it('booking a "not booked yet" item turns it into a normal appointment with default reminders', async () => {
-    const r = await env.api('PATCH', `/v1/me/care/appointments/${anna.unbooked.id}`, anna.token, { startsAt: (await env.instant(20, '09:00')).toISOString() });
+    const r = await env.api('PATCH', `/me/care/appointments/${anna.unbooked.id}`, anna.token, { startsAt: (await env.instant(20, '09:00')).toISOString() });
     assert.equal(r.status, 200);
     assert.equal(r.body.appointment.booked, true);
     assert.equal(r.body.appointment.time, '09:00');
     assert.equal(r.body.appointment.reminderSummary, 'Reminders: day before, 2 hours before');
-    assert.equal((await env.api('PATCH', `/v1/me/care/appointments/${anna.unbooked.id}`, anna.token, { dueBy: '2031-01-01' })).body.error.code, 'already_booked');
+    assert.equal((await env.api('PATCH', `/me/care/appointments/${anna.unbooked.id}`, anna.token, { dueBy: '2031-01-01' })).body.error.code, 'already_booked');
   });
 
   it('cancelling closes it, suppresses reminders, is safe to repeat, and a cancelled visit cannot be edited', async () => {
-    const r = await env.api('DELETE', `/v1/me/care/appointments/${anna.unbooked.id}`, anna.token);
+    const r = await env.api('DELETE', `/me/care/appointments/${anna.unbooked.id}`, anna.token);
     assert.equal(r.body.status, 'cancelled');
     assert.equal(await count(env, "SELECT count(*)::int n FROM notifications WHERE member_id=$1 AND source_ref_id=$2 AND status='scheduled'", [anna.id, anna.unbooked.id]), 0);
-    const again = await env.api('DELETE', `/v1/me/care/appointments/${anna.unbooked.id}`, anna.token);
+    const again = await env.api('DELETE', `/me/care/appointments/${anna.unbooked.id}`, anna.token);
     assert.deepEqual([again.status, again.body.status], [200, 'cancelled']);
-    assert.equal((await env.api('PATCH', `/v1/me/care/appointments/${anna.unbooked.id}`, anna.token, { title: 'x' })).status, 409);
-    assert.equal((await get('/v1/me/care/appointments?scope=past')).body.items.some((i) => i.status === 'cancelled'), true);
-    assert.equal((await get('/v1/me/care/appointments?scope=sideways')).status, 422);
+    assert.equal((await env.api('PATCH', `/me/care/appointments/${anna.unbooked.id}`, anna.token, { title: 'x' })).status, 409);
+    assert.equal((await get('/me/care/appointments?scope=past')).body.items.some((i) => i.status === 'cancelled'), true);
+    assert.equal((await get('/me/care/appointments?scope=sideways')).status, 422);
   });
 
   it('another member cannot touch Anna\'s doses, appointments, medications or contacts', async () => {
     const ben = await env.createUser({ name: 'Ben Carter' });
-    const plan = (await get('/v1/me/care/plan')).body;
+    const plan = (await get('/me/care/plan')).body;
     const any = plan.medication.items[0];
-    assert.equal((await env.api('POST', `/v1/me/care/doses/${any.id}/take`, ben.token, {})).status, 404);
-    assert.equal((await env.api('DELETE', `/v1/me/care/appointments/${anna.appt.id}`, ben.token)).status, 404);
-    assert.equal((await env.api('PATCH', `/v1/me/care/medications/${anna.amlodipine.id}`, ben.token, { purpose: 'x' })).status, 404);
-    assert.equal((await env.api('DELETE', `/v1/me/care/contacts/${anna.weber.id}`, ben.token)).status, 404);
-    assert.equal((await env.api('GET', '/v1/me/care/plan', ben.token)).body.medication.total, 0);
+    assert.equal((await env.api('POST', `/me/care/doses/${any.id}/take`, ben.token, {})).status, 404);
+    assert.equal((await env.api('DELETE', `/me/care/appointments/${anna.appt.id}`, ben.token)).status, 404);
+    assert.equal((await env.api('PATCH', `/me/care/medications/${anna.amlodipine.id}`, ben.token, { purpose: 'x' })).status, 404);
+    assert.equal((await env.api('DELETE', `/me/care/contacts/${anna.weber.id}`, ben.token)).status, 404);
+    assert.equal((await env.api('GET', '/me/care/plan', ben.token)).body.medication.total, 0);
   });
 });
 
@@ -281,10 +281,10 @@ describe('care settings', () => {
   let env; let user;
   before(async () => { env = await createTestEnv(); user = await env.createUser(); });
   after(async () => { await env.close(); });
-  const put = (body) => env.api('PUT', '/v1/me/care/settings', user.token, body);
+  const put = (body) => env.api('PUT', '/me/care/settings', user.token, body);
 
   it('returns sensible defaults', async () => {
-    const s = (await env.api('GET', '/v1/me/care/settings', user.token)).body.settings;
+    const s = (await env.api('GET', '/me/care/settings', user.token)).body.settings;
     assert.deepEqual(s.goals, { steps: 6000, sleepHours: 7, activeMinutes: 20 });
     assert.equal(s.emergencyNumber, '112');
     assert.equal(s.missedDose.repeatEveryMinutes, 10);
@@ -308,16 +308,16 @@ describe('care settings', () => {
 
   it('a custom daily plan replaces the default and drives Today', async () => {
     await put({ dailyPlan: [{ key: 'weigh_in', kind: 'activity', metric: 'weight', title: 'Weigh-in' }] });
-    let essentials = (await env.api('GET', '/v1/me/today', user.token)).body.essentials;
+    let essentials = (await env.api('GET', '/me/today', user.token)).body.essentials;
     assert.deepEqual(essentials.items.map((i) => [i.title, i.status]), [['Weigh-in', 'pending']]);
-    await env.api('POST', '/v1/me/vitals/readings', user.token, { metric: 'weight', value: 62.5 });
-    essentials = (await env.api('GET', '/v1/me/today', user.token)).body.essentials;
+    await env.api('POST', '/me/vitals/readings', user.token, { metric: 'weight', value: 62.5 });
+    essentials = (await env.api('GET', '/me/today', user.token)).body.essentials;
     assert.deepEqual([essentials.done, essentials.total], [1, 1]);
   });
 
   it('is private to the member', async () => {
     const other = await env.createUser();
-    assert.deepEqual((await env.api('GET', '/v1/me/care/settings', other.token)).body.settings.dailyPlan.map((i) => i.key), ['walk']);
+    assert.deepEqual((await env.api('GET', '/me/care/settings', other.token)).body.settings.dailyPlan.map((i) => i.key), ['walk']);
   });
 });
 
@@ -330,7 +330,7 @@ describe('missed-dose escalation worker', () => {
   const caregiverMails = () => env.sent.filter((m) => m.template === 'MISSED_DOSE_CAREGIVER');
 
   it('repeats the reminder every 10 minutes (current slot only) and does nothing for a future dose', async () => {
-    await anna.get('/v1/me/care/plan');
+    await anna.get('/me/care/plan');
     const stats = await sweep();
     assert.equal(stats.reminders, 1, 'only Amlodipine (12 min late) is inside the one-hour window; Metformin is 72 min late');
     assert.equal(await reminders(), 1);
@@ -359,9 +359,9 @@ describe('missed-dose escalation worker', () => {
   });
 
   it('stops everything once the dose is taken, and silences reminders not yet delivered', async () => {
-    const plan = (await anna.get('/v1/me/care/plan')).body;
+    const plan = (await anna.get('/me/care/plan')).body;
     const amlo = dose(plan, 'Amlodipine 5 mg', '09:00');
-    await anna.post(`/v1/me/care/doses/${amlo.id}/take`, {});
+    await anna.post(`/me/care/doses/${amlo.id}/take`, {});
     assert.equal(await count(env, "SELECT count(*)::int n FROM notifications WHERE source_ref_id=$1 AND status='suppressed'", [amlo.id]), 2, 'both undelivered reminders (09:12 and 09:35 slots)');
     env.setNow(await env.instant(0, '09:50'));
     const stats = await sweep();
@@ -369,21 +369,21 @@ describe('missed-dose escalation worker', () => {
   });
 
   it('respects a snooze, and a disabled protocol', async () => {
-    const plan = (await anna.get('/v1/me/care/plan')).body;
+    const plan = (await anna.get('/me/care/plan')).body;
     const met = dose(plan, 'Metformin 500 mg', '08:00');
     env.setNow(await env.instant(0, '10:00'));
-    await anna.post(`/v1/me/care/doses/${met.id}/snooze`, { minutes: 30 });
+    await anna.post(`/me/care/doses/${met.id}/snooze`, { minutes: 30 });
     assert.deepEqual([(await sweep()).reminders, (await sweep()).caregiverAlerts], [0, 0]);
-    await env.api('PUT', '/v1/me/care/settings', anna.token, { missedDose: { enabled: false } });
+    await env.api('PUT', '/me/care/settings', anna.token, { missedDose: { enabled: false } });
     env.setNow(await env.instant(0, '11:00'));
     const stats = await sweep();
     assert.equal(stats.scanned, 0, 'members who turned the protocol off are not even scanned');
   });
 
   it('retries a failed caregiver email on the next sweep instead of dropping it', async () => {
-    await env.api('PUT', '/v1/me/care/settings', anna.token, { missedDose: { enabled: true } });
+    await env.api('PUT', '/me/care/settings', anna.token, { missedDose: { enabled: true } });
     env.setNow(await env.instant(0, '20:45'));
-    await anna.get('/v1/me/care/plan');
+    await anna.get('/me/care/plan');
     const before = caregiverMails().length;
     env.mail.fail = true;
     const failed = await sweep();
@@ -393,5 +393,49 @@ describe('missed-dose escalation worker', () => {
     const retried = await sweep();
     assert.ok(retried.caregiverAlerts >= 1);
     assert.ok(caregiverMails().length > before);
+  });
+
+  it('syncs in-app guardian invite, low-stock refill notifications, /me/guardians/watching, and refill confirmation', async () => {
+    const patient = await env.createUser({ name: 'Nithesh Patient' });
+    const guardian = await env.createUser({ name: 'Marlapati Guardian' });
+    const medRes = await env.api('POST', '/me/care/medications', patient.token, {
+      name: 'Pantocid 40mg',
+      dose: '40 mg',
+      schedule: [{ time: '08:00', note: 'Before food' }],
+      supply: { remaining: 4, perDose: 1, unit: 'tablet' },
+    });
+    assert.equal(medRes.status, 201);
+    const enrol = await env.api('POST', '/me/guardians', patient.token, {
+      name: 'Marlapati',
+      email: guardian.email,
+      relationship: 'friend',
+      alertChannels: ['email'],
+    });
+    assert.equal(enrol.status, 201);
+    assert.equal(enrol.body.invite.hasAccount, true);
+
+    const gWatch = await env.api('GET', '/me/guardians/watching', guardian.token);
+    assert.equal(gWatch.status, 200);
+    assert.equal(gWatch.body.patients.length, 1);
+    assert.equal(gWatch.body.patients[0].patientName, 'Nithesh Patient');
+    assert.ok(gWatch.body.patients[0].lowMedicines.some((m) => m.name === 'Pantocid 40mg'));
+
+    const gNotifs = (await env.api('GET', '/notifications', guardian.token)).body.notifications;
+    assert.ok(gNotifs.some((n) => /Added as Guardian/i.test(n.title)), 'guardian gets invite notification');
+    assert.ok(gNotifs.some((n) => /Refill Needed/i.test(n.title)), 'guardian gets refill notification');
+
+    const startRefill = await env.api('POST', `/me/guardians/watching/${patient.id}/refill`, guardian.token, { urgency: 'critical' });
+    assert.equal(startRefill.status, 201);
+    assert.ok(startRefill.body.token);
+
+    const confirm = await env.api('POST', `/shared/guardian/refill/${startRefill.body.token}/confirm`, null, {
+      orderedByName: 'Marlapati Guardian',
+      orderedChannel: 'jan_aushadhi',
+      deliveryEta: 'Tomorrow',
+    });
+    assert.equal(confirm.status, 200);
+
+    const pNotifs = (await env.api('GET', '/notifications', patient.token)).body.notifications;
+    assert.ok(pNotifs.some((n) => /Refill Ordered/i.test(n.title)), 'patient gets confirmation notification');
   });
 });

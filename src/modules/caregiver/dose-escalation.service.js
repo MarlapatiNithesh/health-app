@@ -85,6 +85,24 @@ export class DoseEscalationService {
         scheduledTime: localTime(dose.dueAt, dose.timezone || 'UTC'),
         minutesOverdue,
       });
+      if (this.notificationRepo && this.caregiverRepo.listGuardianAccounts) {
+        const accounts = await this.caregiverRepo.listGuardianAccounts(dose.memberId).catch(() => []);
+        const when = localTime(dose.dueAt, dose.timezone || 'UTC');
+        for (const acc of accounts) {
+          await this.notificationRepo.createNotification({
+            memberId: acc.guardianMemberId,
+            category: 'medication_reminder',
+            priority: 'high',
+            title: `⏰ Missed Dose Alert: ${dose.fullName}`,
+            body: `${dose.fullName} missed their ${when} dose of ${dose.title} (${minutesOverdue}m overdue).`,
+            actionLabel: 'Check In',
+            sourceType: 'guardian_missed_dose',
+            sourceRefId: dose.memberId,
+            idempotencyKey: `guardian_missed_${dose.id}_${acc.guardianMemberId}`,
+            metadata: { type: 'guardian_missed_dose', patientId: dose.memberId, patientName: dose.fullName, doseId: dose.id, medication: dose.title },
+          }).catch(() => {});
+        }
+      }
       return true;
     } catch (err) {
       // Release the claim so the next sweep retries instead of silently dropping the alert.

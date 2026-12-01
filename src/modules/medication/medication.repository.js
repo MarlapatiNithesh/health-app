@@ -204,6 +204,15 @@ export class MedicationRepository {
           AND status IN ('pending', 'scheduled', 'deferred')`,
       [memberId, doseId],
     );
+    await client.query(
+      `UPDATE notifications
+          SET status = 'read',
+              read_at = COALESCE(read_at, now()),
+              updated_at = now()
+        WHERE member_id = $1 AND source_type = 'care_task' AND source_ref_id = $2
+          AND status IN ('enqueued', 'sent', 'delivered')`,
+      [memberId, doseId],
+    );
   }
 
   async getAdherence(memberId, fromDate, now, client = this.pool) {

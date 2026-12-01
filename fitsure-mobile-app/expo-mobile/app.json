@@ -1,25 +1,25 @@
 {
   "expo": {
-    "name": "GOQii Health",
+    "name": "FitSure",
     "slug": "expo-mobile",
-    "scheme": "goqiihealth",
+    "scheme": "fitsure",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "ios": {
-      "bundleIdentifier": "com.goqii.healthapp",
+      "bundleIdentifier": "com.fitsure.app",
       "supportsTablet": false,
       "infoPlist": {
         "NSBluetoothAlwaysUsageDescription": "Used to find and connect to your smartwatch for live heart rate.",
         "NSBluetoothPeripheralUsageDescription": "Used to connect to your smartwatch.",
         "NSMotionUsageDescription": "Used to count your steps when Apple Health has no data yet.",
-        "NSHealthShareUsageDescription": "Allow GOQii Health to read your steps, sleep, heart rate, blood pressure, blood glucose, SpO2, and vitals from Apple Health.",
-        "NSHealthUpdateUsageDescription": "Allow GOQii Health to save health and fitness readings to Apple Health."
+        "NSHealthShareUsageDescription": "Allow FitSure to read your steps, sleep, heart rate, blood pressure, blood glucose, SpO2, and vitals from Apple Health.",
+        "NSHealthUpdateUsageDescription": "Allow FitSure to save health and fitness readings to Apple Health."
       }
     },
     "android": {
-      "package": "com.goqii.healthapp",
+      "package": "com.fitsure.app",
       "permissions": [
         "android.permission.CAMERA",
         "android.permission.POST_NOTIFICATIONS",
@@ -46,20 +46,20 @@
       [
         "react-native-ble-plx",
         {
-          "isBackgroundEnabled": false,
+          "isBackgroundEnabled": true,
           "modes": [
             "central"
           ],
-          "bluetoothAlwaysPermission": "Used to connect to your smartwatch."
+          "bluetoothAlwaysPermission": "Used to connect and synchronize vitals from your wearable."
         }
       ],
       [
         "@appeeky/expo-healthkit",
         {
-          "healthSharePermission": "Allow GOQii Health to read your steps, heart rate and sleep",
-          "healthUpdatePermission": "Allow GOQii Health to update your health data",
+          "healthSharePermission": "Allow FitSure to read your steps, heart rate and sleep",
+          "healthUpdatePermission": "Allow FitSure to update your health data",
           "isBackgroundDeliveryEnabled": true,
-          "healthConnectPrivacyPolicyUrl": "https://www.goqii.com/privacy-policy",
+          "healthConnectPrivacyPolicyUrl": "https://fitsure.app/privacy-policy",
           "healthConnectPermissions": [
             "READ_STEPS",
             "READ_DISTANCE",
@@ -69,6 +69,7 @@
             "READ_BLOOD_GLUCOSE",
             "READ_BLOOD_PRESSURE",
             "READ_RESPIRATORY_RATE",
+            "READ_BODY_TEMPERATURE",
             "READ_SLEEP",
             "READ_ACTIVE_CALORIES_BURNED",
             "READ_WEIGHT",

@@ -3,6 +3,7 @@ import { reconcileDailyMetrics, extractLocalDate } from '../../domain/reconcilia
 import { ApplicationError } from '../../errors/application-error.js';
 import { validateHealthBatch, validatePhoneConnection } from '../../validation/input.js';
 import { withTransaction } from '../../database/pool.js';
+import { enqueueBackground } from '../../workers/worker.js';
 import { logger } from '../../logger.js';
 import { HealthSampleMapper } from './health-sample.mapper.js';
 
@@ -145,7 +146,7 @@ export class HealthService {
       const conn = validatePhoneConnection(input);
       const link = await this.wearableRepo.upsertWearableLink(memberId, {
         provider: conn.provider,
-        connectionType: 'phone_sdk',
+        connectionType: conn.provider === 'ble_watch' ? 'ble' : 'phone_sdk',
         status: conn.status,
         model: conn.deviceId || null,
         metricsProvided: conn.permissions,
@@ -202,10 +203,6 @@ export class HealthService {
         : null;
 
       const primaryProvider = samples[0]?.provider || defaultProvider;
-      const deviceId = this.wearableRepo?.getOrCreateDeviceForBrand
-        ? await this.wearableRepo.getOrCreateDeviceForBrand(memberId, primaryProvider)
-        : null;
-
       const pool = this.wearableRepo?.pool || this.healthSampleRepo?.pool;
       let uniqueSamples = samples;
       const startedAt = Date.now();
@@ -214,7 +211,13 @@ export class HealthService {
         if (idempotencyKey && this.wearableRepo?.getWearableSyncResponse) {
           const cached = await this.wearableRepo.getWearableSyncResponse(memberId, idempotencyKey, client);
           if (cached) return cached;
+        }
 
+        const deviceId = this.wearableRepo?.getOrCreateDeviceForBrand
+          ? await this.wearableRepo.getOrCreateDeviceForBrand(memberId, primaryProvider, client)
+          : null;
+
+        if (idempotencyKey && this.wearableRepo?.claimWearableSync) {
           const claimed = await this.wearableRepo.claimWearableSync(
             memberId,
             deviceId,
@@ -247,9 +250,17 @@ export class HealthService {
           );
 
           const syncedAt = new Date().toISOString();
-          const touchedProviders = [...new Set(uniqueSamples.map((s) => s.provider))];
-          for (const prov of touchedProviders) {
-            await this.wearableRepo?.touchLastData?.(memberId, prov, client);
+          const metricsByProvider = new Map();
+          for (const s of uniqueSamples) {
+            const set = metricsByProvider.get(s.provider) || new Set();
+            set.add(s.metric);
+            metricsByProvider.set(s.provider, set);
+          }
+          for (const [prov, metricSet] of metricsByProvider.entries()) {
+            if (prov !== primaryProvider && this.wearableRepo?.getOrCreateDeviceForBrand) {
+              await this.wearableRepo.getOrCreateDeviceForBrand(memberId, prov, client);
+            }
+            await this.wearableRepo?.touchLastData?.(memberId, prov, client, Array.from(metricSet));
           }
           if (deviceId && this.wearableRepo?.updateWearableDevice) {
             await this.wearableRepo.updateWearableDevice(memberId, deviceId, { lastSyncAt: syncedAt }, client);
@@ -299,14 +310,16 @@ export class HealthService {
         : await runInTransaction(pool);
 
       if (this.notificationDispatchService && uniqueSamples.length > 0) {
-        this.notificationDispatchService.onHealthDataIngested(memberId, {
+        enqueueBackground('health-notifications', () => this.notificationDispatchService.onHealthDataIngested(memberId, {
           samples: uniqueSamples,
-        }).catch((err) => {
-          logger.error('Failed to dispatch phone health notifications', { err: err.message, memberId });
-        });
+        }), { dedupeKey: null });
       }
 
-      await this.triggerDebouncedWellness(memberId);
+      if (this.wellnessService && this.memberRepo?.updateWellnessScore) {
+        enqueueBackground('wellness-recompute', () => this.triggerDebouncedWellness(memberId), {
+          dedupeKey: `wellness:${memberId}`,
+        });
+      }
 
       return HealthSampleMapper.toSyncResponseDto(response);
     }

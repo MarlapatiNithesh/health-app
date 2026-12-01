@@ -17,7 +17,7 @@ function ageInYears(dob, now, timeZone) {
 const contactLabel = (contact) => (contact.role === 'caregiver' ? `${contact.name} (caregiver)` : contact.name);
 
 export class EmergencyService {
-  constructor({ emergencyRepo, settingsService, caregiverRepo, medicationRepo, recordsRepo, vitalsRepo, emailService, now = () => new Date() }) {
+  constructor({ emergencyRepo, settingsService, caregiverRepo, medicationRepo, recordsRepo, vitalsRepo, emailService, notificationRepo = null, notificationService = null, now = () => new Date() }) {
     this.emergencyRepo = emergencyRepo;
     this.settings = settingsService;
     this.caregiverRepo = caregiverRepo;
@@ -25,6 +25,8 @@ export class EmergencyService {
     this.recordsRepo = recordsRepo;
     this.vitalsRepo = vitalsRepo;
     this.email = emailService;
+    this.notificationRepo = notificationRepo;
+    this.notificationService = notificationService;
     this.now = now;
   }
 
@@ -68,7 +70,7 @@ export class EmergencyService {
       },
       alertTargets: contacts
         .filter((c) => c.role === 'caregiver' || c.role === 'doctor')
-        .map((c) => ({ id: c.id, name: c.name, role: c.role, canEmail: Boolean(c.email) })),
+        .map((c) => ({ id: c.id, name: c.name, role: c.role, phone: c.phone ?? null, canEmail: Boolean(c.email) })),
     };
   }
 
@@ -128,6 +130,24 @@ export class EmergencyService {
     }));
 
     const saved = await this.emergencyRepo.setNotified(event.id, notified);
+    if (this.notificationRepo && this.caregiverRepo.listGuardianAccounts) {
+      const accounts = await this.caregiverRepo.listGuardianAccounts(memberId).catch(() => []);
+      for (const acc of accounts) {
+        const n = await this.notificationRepo.createNotification({
+          memberId: acc.guardianMemberId,
+          category: 'emergency_protocol',
+          priority: 'critical',
+          title: `🚨 Emergency Alert from ${member.fullName}`,
+          body: `${member.fullName} triggered ${symptomLabel}. ${vitals.summary}.`,
+          actionLabel: 'View Emergency',
+          sourceType: 'guardian_sos',
+          sourceRefId: memberId,
+          idempotencyKey: `guardian_sos_${event.id}_${acc.guardianMemberId}`,
+          metadata: { type: 'guardian_sos', patientId: memberId, patientName: member.fullName, mapsUrl, eventId: event.id },
+        }).catch(() => null);
+        if (n) this.notificationService?.enqueue?.(n.id).catch(() => {});
+      }
+    }
     logger.warn('[emergency] alert raised', { memberId, eventId: event.id, kind: input.kind, recipients: notified.length });
 
     return {

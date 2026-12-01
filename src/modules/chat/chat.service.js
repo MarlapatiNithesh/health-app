@@ -494,6 +494,8 @@ Acknowledge what they reported with warm bedside empathy in 1 short sentence, th
     }
 
     // ── Non-symptom inquiries (General RAG / LLM Conversation) ─────────────────
+    const nextField = updatedSymptomState?.pendingField ?? null;
+    const assessmentComplete = Boolean(updatedSymptomState?.assessmentComplete);
 
     // ── Step 9: Build system prompt ────────────────────────────────────────────
     const priorEncounterList = (priorEncounters || [])
