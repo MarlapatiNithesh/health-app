@@ -4,11 +4,10 @@ import { renderAnalyticsPdf, renderDossierPdf } from '../../integrations/pdf/pdf
 import { detectFileType } from '../../util/file-type.js';
 import { globalS3Storage } from '../../integrations/storage/s3.storage.js';
 import { idParam, parse } from '../../validation/schemas.js';
+import { ok } from '../../middleware/async-handler.js';
 import {
   analyticsQuery, calibrateBody, dossierQuery, historyBody, historyQuery, identityBody, settingsPrefsBody,
 } from './profile.validation.js';
-
-const ok = (res, body, status = 200) => res.status(status).json({ status: 'ok', ...body });
 
 export class ProfileController {
   constructor({ identity, analytics, settings, devices, medicineScan, wearableService, memberRepo = null }) {

@@ -11,13 +11,12 @@ import {
 import { buildInsight, deltaLabel, minutesLabel } from '../../domain/insights.js';
 import { describeReading } from '../../domain/reading-status.js';
 import { addDays, formatDayMonth, friendlyDayLabel, localDate, localTime, relativeDayLabel, weekdayShort } from '../../util/time.js';
+import { round1 } from '../../util/text.js';
 
 const NUMBER_WORDS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven'];
 const KG_PER_LB = 0.45359237;
 const MGDL_PER_MMOL = 18.0182;
 const DAY_MS = 86_400_000;
-
-const round1 = (n) => Math.round(n * 10) / 10;
 
 /** Safety hint for a single reading; links the Vitals screen to the SOS screen. */
 export function assessReading(reading) {

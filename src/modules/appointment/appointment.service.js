@@ -1,4 +1,4 @@
-import { ApplicationError } from '../../errors/application-error.js';
+import { ApplicationError, notFound } from '../../errors/application-error.js';
 import { logger } from '../../logger.js';
 import { DEFAULT_REMINDER_MINUTES } from '../../constants/care.js';
 import {
@@ -10,8 +10,6 @@ import {
   reminderLabel,
   weekdayName,
 } from '../../util/time.js';
-
-const notFound = (what) => new ApplicationError(`${what} not found`, 404, 'not_found');
 
 /** Doctor visits: booking, changing, cancelling and the reminders before each one. */
 export class AppointmentService {

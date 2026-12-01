@@ -1,8 +1,7 @@
+import { ok } from '../../middleware/async-handler.js';
 import { idParam, parse } from '../../validation/schemas.js';
 import { clampInt } from '../../util/paging.js';
 import { guardianBody, guardianTriggersBody, guardianUpdateBody } from './guardian.validation.js';
-
-const ok = (res, body, status = 200) => res.status(status).json({ status: 'ok', ...body });
 
 export class GuardianController {
   constructor(service) { this.service = service; }

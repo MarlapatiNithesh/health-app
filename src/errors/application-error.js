@@ -7,3 +7,5 @@ export class ApplicationError extends Error {
     this.details = details;
   }
 }
+
+export const notFound = (what = 'Resource') => new ApplicationError(`${what} not found`, 404, 'not_found');

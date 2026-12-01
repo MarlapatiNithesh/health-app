@@ -1,4 +1,5 @@
-const round1 = (value) => Math.round(value * 10) / 10;
+import { round1 } from '../../util/text.js';
+
 const FIELDS = ['calories', 'proteinG', 'carbsG', 'fatG', 'fiberG', 'sugarG', 'sodiumMg'];
 
 // A database entry whose energy density is far from what the model saw is probably the wrong food

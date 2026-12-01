@@ -1,4 +1,5 @@
 import { logger } from '../../logger.js';
+import { round1 } from '../../util/text.js';
 
 const BASE_URL = 'https://api.nal.usda.gov/fdc/v1';
 const DATA_TYPES = ['Foundation', 'SR Legacy', 'Survey (FNDDS)'];
@@ -28,7 +29,6 @@ const pick = (nutrients, ids) => {
   }
   return null;
 };
-const round1 = (value) => Math.round(value * 10) / 10;
 
 /** Per-100 g values from a FoodData Central search hit. Energy is derived from the macros only when the record has none. */
 export function per100gFrom(food) {

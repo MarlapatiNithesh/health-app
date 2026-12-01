@@ -1,7 +1,7 @@
 import { ApplicationError } from '../../errors/application-error.js';
 import { DEFAULT_MISSED_MEAL, DEFAULT_SLEEP_SCHEDULE, ML_PER_GLASS } from '../../constants/vitals.js';
 import { medicationDto } from '../../domain/medication.js';
-import { localDate } from '../../util/time.js';
+import { localDate, toMinutes } from '../../util/time.js';
 
 // Starting points shown until the member changes them. Flagged `isDefault` so the app can say so.
 export const DEFAULT_MEAL_WINDOWS = Object.freeze({
@@ -13,7 +13,6 @@ export const DEFAULT_FASTING_START = '21:30';
 export const DEFAULT_HYDRATION = Object.freeze({ enabled: true, everyMinutes: 90, from: '09:00', to: '19:00' });
 export const DEFAULT_GLUCOSE_ALARM = Object.freeze({ enabled: true, highAbove: 160, lowBelow: 55, overrideSilent: true });
 
-const toMinutes = (clock) => Number(clock.slice(0, 2)) * 60 + Number(clock.slice(3, 5));
 const minutesNow = (at, timeZone) => {
   const parts = new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(at);
   return toMinutes(parts);

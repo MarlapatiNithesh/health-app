@@ -63,6 +63,12 @@ export function shortName(fullName) {
   return `${parts[0]} ${parts[parts.length - 1][0].toUpperCase()}.`;
 }
 
+export function toMinutes(clock) {
+  if (!clock || typeof clock !== 'string' || !clock.includes(':')) return null;
+  const [h, m] = clock.split(':').map(Number);
+  return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : null;
+}
+
 /** A day heading an older person can read at a glance: "Today", "Yesterday", "Mon 24 Nov". */
 export function friendlyDayLabel(dateString, todayString) {
   if (dateString === todayString) return 'Today';

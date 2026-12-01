@@ -474,7 +474,8 @@ export class IndianDrugRetriever {
           const sql = `
             SELECT 
               generic_name, brand_names, jan_aushadhi_code, jan_aushadhi_name, jan_aushadhi_mrp_inr,
-              cdsco_schedule, therapeutic_class, indications, dosage_guidelines_adult,
+              cdsco_schedule, therapeutic_class, atc_code, indications, dosage_guidelines_adult,
+              dosage_guidelines_pediatric, standard_duration_days,
               contraindications, common_adverse_effects, pregnancy_category, red_flag_warnings,
               line_of_treatment, timing_sig
             FROM indian_medicines

@@ -76,13 +76,13 @@ export class MedicineSafetyValidator {
     if (!this.pool) return [];
     try {
       const { rows } = await this.pool.query(
-        'SELECT drug_a_generic AS "drugA", drug_b_generic AS "drugB", severity, clinical_effect AS reason FROM drug_drug_interactions'
+        'SELECT drug_a_generic AS "drugA", drug_b_generic AS "drugB", severity, clinical_effect AS reason, management_advice AS advice FROM drug_drug_interactions'
       );
       this.dbDdiCache = rows.map((r) => ({
         drugA: String(r.drugA || '').toLowerCase(),
         drugB: String(r.drugB || '').toLowerCase(),
         severity: String(r.severity || 'moderate').toLowerCase(),
-        reason: r.reason || 'Documented clinical drug interaction.',
+        reason: [r.reason || 'Documented clinical drug interaction.', r.advice].filter(Boolean).join(' '),
       }));
       return this.dbDdiCache;
     } catch {

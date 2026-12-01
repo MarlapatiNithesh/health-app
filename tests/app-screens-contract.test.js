@@ -190,6 +190,8 @@ describe('app screens: the fields each screen reads exist in the live API', () =
     const fb = await env.api('POST', '/medibot/chat/feedback', fresh.token, { encounterId: first.encounterId, messageId: consulted.body.messageId, rating: 'thumbs_up' });
     assert.equal(fb.status, 201);
     assert.equal(fb.body.recorded, true);
+    assert.equal((await env.api('POST', '/medibot/rag', fresh.token, { query: 'headache' })).status, 200);
+    assert.equal((await env.api('POST', '/medibot/rules/validate', fresh.token, { drug: 'Paracetamol' })).status, 200);
   });
 
   it('Guardians (list, status, alerts, adding, triggers)', async () => {

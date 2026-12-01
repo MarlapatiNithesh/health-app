@@ -1,6 +1,4 @@
-import { ApplicationError } from '../../errors/application-error.js';
-
-const notFound = (what) => new ApplicationError(`${what} not found`, 404, 'not_found');
+import { notFound } from '../../errors/application-error.js';
 
 /** The member's care team: doctors, family and carers they can contact. */
 export class CaregiverService {

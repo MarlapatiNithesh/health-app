@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { ApplicationError } from '../../errors/application-error.js';
+import { ApplicationError, notFound } from '../../errors/application-error.js';
 import { logger } from '../../logger.js';
 import { REFILL_ALERT_DAYS } from '../../constants/care.js';
 import { missedDoseRules } from '../../domain/care-settings.js';
@@ -18,8 +18,6 @@ function endOfLocalDay(date, timeZone) {
   const local = new Date(guess.toLocaleString('en-US', { timeZone }));
   return new Date(guess.getTime() + (guess.getTime() - local.getTime()));
 }
-
-const notFound = (what) => new ApplicationError(`${what} not found`, 404, 'not_found');
 
 /** Medicines: today's doses, taking and snoozing, supply and refills, adherence and history. */
 export class MedicationService {

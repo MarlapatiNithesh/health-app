@@ -1,5 +1,6 @@
 import { asyncHandler } from '../../middleware/async-handler.js';
 import { ApplicationError } from '../../errors/application-error.js';
+import { isUuid } from '../../validation/input.js';
 
 export class ChatController {
   constructor({ clinicalOrchestratorService, chatService, clinicalRulesService, clinicalRepo }) {
@@ -95,13 +96,12 @@ export class ChatController {
 
   submitFeedback = asyncHandler(async (req, res) => {
     const { messageId, encounterId = null, rating, helpful, feedbackText = null, category = null, tags = [] } = req.body ?? {};
-    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     const normalizedRating = rating === 'thumbs_down' || helpful === false ? 'thumbs_down' : 'thumbs_up';
-    const cleanEncounterId = UUID_RE.test(String(encounterId || '')) ? encounterId : null;
+    const cleanEncounterId = isUuid(encounterId) ? encounterId : null;
     const cleanTags = Array.isArray(tags) ? tags.map(String) : (category ? [String(category)] : []);
     const cleanText = feedbackText ? String(feedbackText) : (category ? String(category) : null);
 
-    if (!messageId || !UUID_RE.test(String(messageId))) {
+    if (!isUuid(messageId)) {
       return res.json({ status: 'ok', recorded: false, rating: normalizedRating });
     }
 
@@ -113,8 +113,7 @@ export class ChatController {
 
   summarizeSession = asyncHandler(async (req, res) => {
     const { encounterId } = req.body ?? {};
-    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    if (!encounterId || !UUID_RE.test(String(encounterId))) {
+    if (!isUuid(encounterId)) {
       throw new ApplicationError('Valid encounterId is required', 422, 'validation_error');
     }
     const encounter = await this.chatService?.encounterRepo?.findEncounterById(encounterId);

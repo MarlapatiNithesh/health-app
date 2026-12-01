@@ -1,7 +1,6 @@
+import { ok } from '../../middleware/async-handler.js';
 import { parse } from '../../validation/schemas.js';
 import { alarmSettingsBody } from './alarm.validation.js';
-
-const ok = (res, body, status = 200) => res.status(status).json({ status: 'ok', ...body });
 
 export class AlarmController {
   constructor(service) { this.service = service; }

@@ -1,4 +1,5 @@
 import { logger } from '../../logger.js';
+import { isUuid } from '../../validation/input.js';
 import { ClinicalTriageMapper } from '../clinical/clinical-triage.mapper.js';
 import { globalGeminiClient } from '../../integrations/ai/gemini.client.js';
 import { SymptomPriorityService } from './symptom-priority.service.js';
@@ -70,8 +71,9 @@ export class ChatService {
    * Types the reader cannot open (for example Word files) get an honest answer instead of a guess.
    */
   async handleAttachment({ patientId, encounterId = null, message = '', file }) {
-    const isUuid = encounterId && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(encounterId));
-    let encounter = isUuid ? await this.encounterRepo.findEncounterById(encounterId).catch(() => null) : null;
+    let encounter = isUuid(encounterId, { strictVersion: true })
+      ? await this.encounterRepo.findEncounterById(encounterId).catch(() => null)
+      : null;
     if (!encounter) encounter = await this.encounterRepo.createEncounter(patientId, { intent: 'document_question' });
     const id = encounter.id;
 
@@ -115,10 +117,7 @@ export class ChatService {
     const startTime = Date.now();
 
     // ── Step 1: Resume or create encounter ─────────────────────────────────────
-    const isUuid = encounterId && typeof encounterId === 'string' &&
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(encounterId);
-
-    let encounter = isUuid
+    let encounter = isUuid(encounterId, { strictVersion: true })
       ? await this.encounterRepo.findEncounterById(encounterId).catch(() => null)
       : null;
 

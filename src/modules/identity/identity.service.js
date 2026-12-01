@@ -1,7 +1,7 @@
 import { ApplicationError } from '../../errors/application-error.js';
 import { addDays, localDate } from '../../util/time.js';
+import { round1 } from '../../util/text.js';
 
-const round1 = (value) => (value == null ? null : Math.round(value * 10) / 10);
 const ageOn = (dob, today) => {
   if (!dob) return null;
   const [y, m, d] = dob.split('-').map(Number);

@@ -10,8 +10,8 @@ import { analyzeMealPhotoInWorker } from '../../workers/worker.js';
 import { logger } from '../../logger.js';
 import { atWeight, estimateMeal, sumNutrition } from './meal-estimator.js';
 import { addDays, friendlyDayLabel, localDate, localTime, weekdayShort } from '../../util/time.js';
+import { round1 } from '../../util/text.js';
 
-const round1 = (value) => Math.round(value * 10) / 10;
 const MEAL_WORDS = { breakfast: 'Breakfast', lunch: 'Lunch', dinner: 'Dinner', snack: 'Snack', other: 'Other' };
 const notFound = () => new ApplicationError('Meal not found', 404, 'not_found');
 

@@ -14,13 +14,13 @@ import { glossaryFor, glossaryFromQuestion, plainStatus, plainHeadline } from '.
 import { medicationDto } from '../../domain/medication.js';
 import { sentenceJoin } from '../../util/text.js';
 import { addDays, firstName, formatDayMonth, localDate, localTime, shortName } from '../../util/time.js';
+import { isUuid } from '../../validation/input.js';
 
 const VITAL_LOGS = [
   { metric: 'blood_pressure_systolic', label: 'BP' },
   { metric: 'blood_glucose', label: 'glucose' },
 ];
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 const encodeCursor = ({ documentDate, id }) => Buffer.from(`${documentDate}|${id}`).toString('base64url');
@@ -28,7 +28,7 @@ const encodeCursor = ({ documentDate, id }) => Buffer.from(`${documentDate}|${id
 function decodeCursor(cursor) {
   if (!cursor) return null;
   const [date, id] = Buffer.from(cursor, 'base64url').toString('utf8').split('|');
-  if (!DATE.test(date ?? '') || !UUID.test(id ?? '')) {
+  if (!DATE.test(date ?? '') || !isUuid(id)) {
     throw new ApplicationError('Invalid cursor', 422, 'invalid_cursor');
   }
   return { date, id };

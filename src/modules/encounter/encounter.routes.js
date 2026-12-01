@@ -1,17 +1,7 @@
 import { Router } from 'express';
 import { requireAuthentication } from '../../middleware/authentication.js';
+import { tagLogger } from '../../middleware/async-handler.js';
 import { globalCache } from '../../cache/cache-manager.js';
-import { logger } from '../../logger.js';
-
-function tagLogger(tag) {
-  return (req, _res, next) => {
-    logger.info(`[${tag}] ${req.method} ${req.baseUrl || ''}${req.path}`, {
-      memberId: req.memberId,
-      params: req.params,
-    });
-    next();
-  };
-}
 
 export function createEncounterRouter({
   jwtSecret,

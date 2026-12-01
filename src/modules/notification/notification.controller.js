@@ -2,10 +2,10 @@ import { ApplicationError } from '../../errors/application-error.js';
 import { logger } from '../../logger.js';
 import { NOTIFICATION_CATEGORIES, NOTIFICATION_STREAMS } from './notification.service.js';
 import { clampInt } from '../../util/paging.js';
+import { isUuid } from '../../validation/input.js';
 
 const VALID_PLATFORMS = ['ios', 'android', 'web'];
 const VALID_ENGAGEMENT_TYPES = ['read', 'dismissed', 'tapped'];
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export class NotificationController {
   constructor({ notificationRepo, notificationService, notificationDispatchService }) {
@@ -126,7 +126,7 @@ export class NotificationController {
     const { id: notificationId } = req.params;
     const { eventType } = req.body ?? {};
 
-    if (!UUID_RE.test(String(notificationId || ''))) {
+    if (!isUuid(notificationId)) {
       throw new ApplicationError('Invalid notification id', 422, 'validation_error');
     }
     if (!VALID_ENGAGEMENT_TYPES.includes(eventType)) {
@@ -142,7 +142,7 @@ export class NotificationController {
     const { id: notificationId } = req.params;
     const { actionLabel, payload = {} } = req.body ?? {};
 
-    if (!UUID_RE.test(String(notificationId || ''))) {
+    if (!isUuid(notificationId)) {
       throw new ApplicationError('Invalid notification id', 422, 'validation_error');
     }
     if (!actionLabel || typeof actionLabel !== 'string') {

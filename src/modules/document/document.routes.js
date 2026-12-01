@@ -1,23 +1,13 @@
 import { Router } from 'express';
 import multer from 'multer';
 import { requireAuthentication } from '../../middleware/authentication.js';
+import { tagLogger } from '../../middleware/async-handler.js';
 import { globalCache } from '../../cache/cache-manager.js';
-import { logger } from '../../logger.js';
 
 const defaultUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 20 * 1024 * 1024 },
 });
-
-function tagLogger(tag) {
-  return (req, _res, next) => {
-    logger.info(`[${tag}] ${req.method} ${req.baseUrl || ''}${req.path}`, {
-      memberId: req.memberId,
-      params: req.params,
-    });
-    next();
-  };
-}
 
 export function createDocumentRouter({
   jwtSecret,

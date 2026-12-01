@@ -1,14 +1,7 @@
 import { logger } from '../../logger.js';
 import { DEFAULT_MISSED_DOSE, DEFAULT_SLEEP_SCHEDULE, ML_PER_GLASS } from '../../constants/vitals.js';
 import { DEFAULT_HYDRATION, DEFAULT_MEAL_WINDOWS } from '../alarm/alarm.service.js';
-import { localDate, localTime } from '../../util/time.js';
-
-const toMinutes = (clock) => {
-  if (!clock || typeof clock !== 'string' || !clock.includes(':')) return null;
-  const [h, m] = clock.split(':').map(Number);
-  if (!Number.isFinite(h) || !Number.isFinite(m)) return null;
-  return h * 60 + m;
-};
+import { localDate, localTime, toMinutes } from '../../util/time.js';
 
 /**
  * Systematic Daily Chrono Scheduler (60s sweep):

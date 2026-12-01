@@ -2,11 +2,10 @@ import { ApplicationError } from '../../errors/application-error.js';
 import { detectFileType } from '../../util/file-type.js';
 import { idParam, parse } from '../../validation/schemas.js';
 import { saveMealPhoto } from './meal-photo.store.js';
+import { ok } from '../../middleware/async-handler.js';
 import {
   barcodeBody, calculateBody, dayQuery, historyQuery, mealCreateBody, mealUpdateBody, statsQuery, waterBody,
 } from './nutrition.validation.js';
-
-const ok = (res, body, status = 200) => res.status(status).json({ status: 'ok', ...body });
 
 export class NutritionController {
   constructor(service) { this.service = service; }
