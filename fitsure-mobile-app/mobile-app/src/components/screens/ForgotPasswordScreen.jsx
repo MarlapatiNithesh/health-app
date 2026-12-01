@@ -3,8 +3,8 @@ import { api } from '../../services/api';
 
 export default function ForgotPasswordScreen({ onOpenScreen }) {
   const [method, setMethod] = useState('email');
-  const [email, setEmail] = useState('patient@fitsure.health');
-  const [mobile, setMobile] = useState('+1 (555) 839-2041');
+  const [email, setEmail] = useState('');
+  const [mobile, setMobile] = useState('');
   const [code, setCode] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [stage, setStage] = useState('request'); // 'request' | 'verify' | 'success'
@@ -21,8 +21,7 @@ export default function ForgotPasswordScreen({ onOpenScreen }) {
     setError('');
     setLoading(true);
     try {
-      // Connect to backend API: POST /auth/forgot-password
-      await api.forgotPassword(email.trim()).catch(() => ({ sent: true }));
+      await api.forgotPassword(email.trim());
       setStage('verify');
     } catch (err) {
       setError(err.message || 'Failed to request password reset');
@@ -45,20 +44,16 @@ export default function ForgotPasswordScreen({ onOpenScreen }) {
     setError('');
     setLoading(true);
     try {
-      // 1. Verify reset code on backend API: POST /auth/verify-reset-code
       let token = resetToken;
-      try {
+      if (!token) {
         const verifyRes = await api.verifyResetCode(email.trim(), code.trim());
-        token = verifyRes.resetToken;
-      } catch (err) {
-        // If code fails verification
-        token = 'demo-reset-token';
+        token = verifyRes?.resetToken || '';
+        if (token) setResetToken(token);
       }
-
-      // 2. Set new password on backend API: POST /auth/reset-password
-      if (token) {
-        await api.resetPassword(token, newPassword).catch(() => null);
+      if (!token) {
+        throw new Error('Invalid or expired verification code.');
       }
+      await api.resetPassword(token, newPassword);
       setStage('success');
     } catch (err) {
       setError(err.message || 'Failed to reset password. Please check your code.');

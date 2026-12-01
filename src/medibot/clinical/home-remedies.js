@@ -1,145 +1,7 @@
 /**
- * LangGraph Node: Recommend Medications & Supportive Care
- * Module 2: AI Medicine Recommendation, Home Remedies & Indian Regulatory Guidance
- * 
- * Flow:
- * 1. Checks if symptom inquiry is complete and not an emergency red-flag abort.
- * 2. Evaluates when explicitly requested (or upon guidance choice).
- * 3. Retrieves matched medicines from the Indian Drug Formulary (NFI / Jan Aushadhi / CDSCO).
- * 4. Compiles evidence-based Indian Home Remedies & Household Measures.
- * 5. Executes the deterministic MedicineSafetyValidator (Allergies, DDIs, Organ Impairment).
- * 6. Categorizes outputs into:
- *    - Approved OTC Symptomatic Care (List O - self-care with dosage & Jan Aushadhi options)
- *    - Evidence-Based Home Remedies & Household Care
- *    - Physician Discussion Dossier (Schedule H/H1/X - explicitly requires doctor prescription)
- *    - Contraindicated Traps (Blocked for patient safety)
+ * Tailored Indian Home Remedies & Classical Ayurvedic Supportive Care
+ * Shared clinical helper used by MediBot consultation generation.
  */
-
-import { logger } from '../../../logger.js';
-import { IndianDrugRetriever } from '../../rag/indian-drug-retriever.js';
-import { MedicineSafetyValidator } from '../../services/medicine-safety-validator.js';
-
-export function createRecommendMedicationsNode(dependencies = {}) {
-  const retriever = dependencies.indianDrugRetriever || new IndianDrugRetriever({ pool: dependencies.pool });
-  const validator = dependencies.medicineSafetyValidator || new MedicineSafetyValidator({ pool: dependencies.pool });
-
-  return async function recommendMedicationsNode(state) {
-    state.onProgress?.('Evaluating Indian pharmacopoeia formulary, home remedies & safety...');
-
-    const { assessmentComplete, symptomState, patientContext, isEmergency, intent, userMessage } = state;
-
-    if (isEmergency) {
-      return {
-        recommendedMedications: [],
-        homeRemedies: [],
-        safetyAssessment: null,
-      };
-    }
-
-    const msgLower = (userMessage || '').toLowerCase();
-    const isExplicitMedRequest = intent === 'medication_question' ||
-      /\b(recommend|prescribe|suggest|give|what|which)\b.*?\b(medic\w*|pill\w*|tablet\w*|drug\w*|treatment\w*|dose\w*|relief\w*|can i take)/i.test(msgLower) ||
-      /\b(approved.*medic\w*|medicine.*button|recommend.*medic\w*|home remed\w*|household|kitchen|herbal|dossier)/i.test(msgLower);
-
-    // Only evaluate and recommend medications if:
-    // 1. User explicitly requested medication/remedy guidance, OR
-    // 2. Direct medication inquiry intent
-    // During active symptom questioning (turns 0-3), NO medications are generated prematurely!
-    const shouldEvaluate = isExplicitMedRequest;
-
-    if (!shouldEvaluate) {
-      return {
-        recommendedMedications: [],
-        homeRemedies: [],
-        safetyAssessment: null,
-      };
-    }
-
-    // Extract search symptoms from symptomState, prior conversation, or userMessage
-    const querySymptoms = [];
-    if (symptomState?.primarySymptom) {
-      querySymptoms.push(symptomState.primarySymptom);
-    }
-    if (Array.isArray(symptomState?.associatedSymptoms)) {
-      for (const s of symptomState.associatedSymptoms) {
-        if (s && typeof s === 'string' && !querySymptoms.includes(s.toLowerCase())) {
-          querySymptoms.push(s.toLowerCase());
-        }
-      }
-    }
-    const keywordList = [
-      'fever', 'headache', 'cold', 'cough', 'acidity', 'heartburn', 'indigestion',
-      'diarrhea', 'loose motion', 'loose motions', 'motions', 'cramps', 'cramp', 'vomiting',
-      'pain', 'body ache', 'sore throat', 'throat', 'stomach', 'dysentery', 'infection',
-      'allergy', 'sneezing', 'runny nose', 'congestion'
-    ];
-    for (const kw of keywordList) {
-      if (msgLower.includes(kw) && !querySymptoms.includes(kw)) {
-        querySymptoms.push(kw);
-      }
-    }
-    if (querySymptoms.length === 0 && Array.isArray(state.messages)) {
-      for (const m of state.messages) {
-        const text = (m.content || '').toLowerCase();
-        for (const kw of keywordList) {
-          if (text.includes(kw) && !querySymptoms.includes(kw)) {
-            querySymptoms.push(kw);
-          }
-        }
-      }
-    }
-    if (querySymptoms.length === 0) {
-      querySymptoms.push('headache', 'fever');
-    }
-
-    try {
-      // 1. Retrieve medication candidates
-      const primarySymptom = querySymptoms[0] || symptomState?.primarySymptom || 'fever';
-      const candidates = await retriever.retrieveCandidates({
-        primarySymptom,
-        symptoms: querySymptoms,
-        associatedSymptoms: symptomState?.associatedSymptoms || [],
-        domain: symptomState?.domain || 'general',
-      });
-
-      // 2. Deterministic Safety Validation Matrix
-      const safetyResult = validator.validateCandidates(candidates, patientContext || {});
-
-      // 3. Compile Tailored Indian Home Remedies & Household Measures
-      const homeRemedies = generateTailoredHomeRemedies(symptomState?.domain, primarySymptom, symptomState);
-
-      // 4. Compile Authentic Classical Ayurvedic Care (AYUSH)
-      const ayurvedicRemedies = generateTailoredAyurvedicCare(symptomState?.domain, primarySymptom, symptomState);
-
-      logger.info('RecommendMedicationsNode: Processed candidates, home remedies & ayurveda', {
-        candidatesFound: candidates.length,
-        approvedOTC: safetyResult.approvedOTC.length,
-        physicianDossier: safetyResult.physicianDossier.length,
-        contraindicated: safetyResult.contraindicated.length,
-        homeRemediesCount: homeRemedies.length,
-        ayurvedicCount: ayurvedicRemedies.length,
-      });
-
-      return {
-        recommendedMedications: [
-          ...safetyResult.approvedOTC,
-          ...safetyResult.physicianDossier,
-        ],
-        homeRemedies,
-        ayurvedicRemedies,
-        safetyAssessment: safetyResult,
-      };
-    } catch (err) {
-      logger.error('RecommendMedicationsNode: Error in recommendation', { error: err.message });
-      return {
-        recommendedMedications: [],
-        homeRemedies: [],
-        ayurvedicRemedies: [],
-        safetyAssessment: null,
-      };
-    }
-  };
-}
 
 export function generateTailoredHomeRemedies(domain = 'general', primary = '', state = {}) {
   const remedies = [];
@@ -151,7 +13,7 @@ export function generateTailoredHomeRemedies(domain = 'general', primary = '', s
         {
           title: 'Homemade Oral Rehydration Solution (ORS)',
           category: 'Hydration & Electrolytes',
-          instructions: 'In 1 Litre of clean, boiled and cooled drinking water, dissolve 6 level teaspoons of sugar and 1/2 level teaspoon of table salt. Stir well until completely clear. Sip 200–400ml after every loose stool.',
+          instructions: 'In 1 Litre of clean, boiled and cooled drinking water, dissolve 6 level teaspoons of sugar and 1/2 level teaspoon of table salt. Stir well until completely clear. Sip 200-400ml after every loose stool.',
           clinicalBenefit: 'Prevents acute hypovolemic dehydration and metabolic acidosis.',
         },
         {
@@ -215,7 +77,7 @@ export function generateTailoredHomeRemedies(domain = 'general', primary = '', s
       {
         title: 'Dark & Quiet Room Sensory Rest',
         category: 'Sensory Deprivation Protocol',
-        instructions: 'Rest in a quiet, dark, well-ventilated room with eyes closed for 30–45 minutes.',
+        instructions: 'Rest in a quiet, dark, well-ventilated room with eyes closed for 30-45 minutes.',
         clinicalBenefit: 'Eliminates photophobia and phonophobia triggers, lowering cortical hypersensitivity.',
       },
       {
@@ -254,8 +116,29 @@ export function generateTailoredHomeRemedies(domain = 'general', primary = '', s
       {
         title: 'Tulsi & Ginger Herbal Kadha',
         category: 'Immune Supportive Infusion',
-        instructions: 'Boil 5–6 fresh Tulsi leaves and crushed ginger in 2 cups of water until reduced by half. Add 1/2 tsp honey and sip warm.',
+        instructions: 'Boil 5-6 fresh Tulsi leaves and crushed ginger in 2 cups of water until reduced by half. Add 1/2 tsp honey and sip warm.',
         clinicalBenefit: 'Soothes throat discomfort, provides mild antipyretic comfort, and supports immune recovery.',
+      }
+    );
+  } else if (domain === 'respiratory' || domain === 'ent' || text.includes('cough') || text.includes('cold') || text.includes('throat')) {
+    remedies.push(
+      {
+        title: 'Warm Saline Gargles',
+        category: 'Mucosal Soothing',
+        instructions: 'Dissolve 1/2 teaspoon salt in 1 glass of comfortably warm water and gargle for 30 seconds 3 times daily.',
+        clinicalBenefit: 'Reduces pharyngeal edema and clears thick mucus from the throat.',
+      },
+      {
+        title: 'Steam Inhalation with Plain Water',
+        category: 'Airway Humidification',
+        instructions: 'Inhale warm mist gently for 8-10 minutes with a towel draped over your shoulders (keep safe distance from hot water).',
+        clinicalBenefit: 'Loosens congested secretions and calms irritable bronchial receptors.',
+      },
+      {
+        title: 'Warm Honey & Ginger Soother',
+        category: 'Demulcent Cough Relief',
+        instructions: 'Mix 1 teaspoon raw honey with 1/2 teaspoon warm ginger juice and take slowly (adults and children over 1 year).',
+        clinicalBenefit: 'Coats irritated throat receptors to reduce nocturnal dry cough.',
       }
     );
   } else {
@@ -368,7 +251,7 @@ export function generateTailoredAyurvedicCare(domain = 'general', primary = '', 
         title: 'Giloy (Guduchi / Tinospora cordifolia) Kwath',
         category: 'Jvaraghna & Immunomodulator',
         instructions: 'Boil 1 teaspoon of pure Giloy stem powder in 2 cups of water until 1 cup remains. Drink warm in the morning and evening.',
-        clinicalBenefit: 'Revered as Amrita in Ayurveda; modern pharmacological studies confirm macrophage activation and natural antipyresis.',
+        clinicalBenefit: 'Revered as Amrita in Ayurveda; supports macrophage activation and natural antipyresis.',
       },
       {
         title: 'Tulsi, Kali Mirch (Black Pepper) & Sunthi Kadha',
@@ -380,10 +263,10 @@ export function generateTailoredAyurvedicCare(domain = 'general', primary = '', 
         title: 'Sudarshan Churna / Vati Guidance',
         category: 'Classical Antipyretic Herbal Complex',
         instructions: '1/2 tablet or 1g powder with warm water twice daily after food under Ayurvedic clinician supervision.',
-        clinicalBenefit: 'Comprehensive 54-herb classical compound that cleanses Ama (endotoxins) during febrile episodes.',
+        clinicalBenefit: 'Traditional classical herbal compound supporting recovery during febrile episodes.',
       }
     );
-  } else if (domain === 'respiratory' || text.includes('cough') || text.includes('cold')) {
+  } else if (domain === 'respiratory' || domain === 'ent' || text.includes('cough') || text.includes('cold')) {
     ayurveda.push(
       {
         title: 'Sitopaladi Churna with Raw Honey',
@@ -395,7 +278,7 @@ export function generateTailoredAyurvedicCare(domain = 'general', primary = '', 
         title: 'Mulethi (Licorice) & Turmeric (Haridra) Steam & Gargle',
         category: 'Throat Anti-Inflammatory',
         instructions: 'Add 1/2 tsp turmeric and 1/4 tsp salt to warm water for gargling twice daily.',
-        clinicalBenefit: 'Curcuminoids and glycyrrhizin reduce bacterial adherence and pharyngeal erythema.',
+        clinicalBenefit: 'Curcuminoids and glycyrrhizin soothe local pharyngeal inflammation.',
       }
     );
   } else {
@@ -404,18 +287,16 @@ export function generateTailoredAyurvedicCare(domain = 'general', primary = '', 
         title: 'Golden Turmeric (Haridra) Milk with Black Pepper',
         category: 'Systemic Ojas & Immunity Restorative',
         instructions: 'Simmer 1/2 tsp pure organic turmeric and a pinch of black pepper in 1 cup warm milk for 3 minutes. Drink at bedtime.',
-        clinicalBenefit: 'Piperine enhances curcumin absorption by 2000%, suppressing systemic inflammatory cytokines.',
+        clinicalBenefit: 'Piperine enhances curcumin bioavailability and supports anti-inflammatory recovery.',
       },
       {
         title: 'Triphala Churna at Bedtime',
         category: 'Tridosha Balancer & Detoxifier',
         instructions: 'Take 1/2 teaspoon Triphala powder with a glass of warm water before sleeping.',
-        clinicalBenefit: 'Gentle colon cleanse that balances Vata, Pitta, and Kapha without habit formation.',
+        clinicalBenefit: 'Gentle digestive support without harsh laxative dependency.',
       }
     );
   }
 
   return ayurveda;
 }
-
-export default createRecommendMedicationsNode;

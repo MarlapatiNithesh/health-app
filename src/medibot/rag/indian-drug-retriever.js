@@ -420,7 +420,8 @@ export class IndianDrugRetriever {
 
     const queryText = [primarySymptom, ...(Array.isArray(symptoms) ? symptoms : [symptoms])].filter(Boolean).join(' ');
 
-    // ── 1. HYBRID DATABASE RETRIEVAL (PostgreSQL + Hugging Face Vectors) ─────
+    // ── 1. HYBRID DATABASE RETRIEVAL (PostgreSQL + In-Memory Formulary Merge) ─
+    const dbMeds = [];
     if (this.pool && queryText) {
       try {
         let queryVector = null;
@@ -430,44 +431,46 @@ export class IndianDrugRetriever {
           queryVector = Array.from(out.data);
         }
 
-        let dbMeds = [];
-
         if (queryVector) {
-          // Combined semantic cosine search + GIN keyword search
-          const sql = `
-            WITH ranked_meds AS (
-              SELECT 
-                generic_name, brand_names, jan_aushadhi_code, jan_aushadhi_name, jan_aushadhi_mrp_inr,
-                cdsco_schedule, therapeutic_class, indications, dosage_guidelines_adult,
-                contraindications, common_adverse_effects, pregnancy_category, red_flag_warnings,
-                line_of_treatment, timing_sig,
-                cosine_similarity(clinical_embedding, $1::double precision[]) as similarity
-              FROM indian_medicines
-              WHERE clinical_embedding IS NOT NULL
-            ),
-            keyword_meds AS (
-              SELECT 
-                generic_name, brand_names, jan_aushadhi_code, jan_aushadhi_name, jan_aushadhi_mrp_inr,
-                cdsco_schedule, therapeutic_class, indications, dosage_guidelines_adult,
-                contraindications, common_adverse_effects, pregnancy_category, red_flag_warnings,
-                line_of_treatment, timing_sig,
-                0.60 as similarity
-              FROM indian_medicines
-              WHERE indications && $2::text[]
-            )
-            SELECT DISTINCT ON (generic_name) *
-            FROM (
-              SELECT * FROM ranked_meds WHERE similarity > 0.28
-              UNION ALL
-              SELECT * FROM keyword_meds
-            ) combined
-            ORDER BY generic_name, similarity DESC
-            LIMIT 10;
-          `;
-          const res = await this.pool.query(sql, [queryVector, queryTerms]);
-          dbMeds = res.rows;
-        } else {
-          // Keyword-only SQL fallback
+          try {
+            const sql = `
+              WITH ranked_meds AS (
+                SELECT 
+                  generic_name, brand_names, jan_aushadhi_code, jan_aushadhi_name, jan_aushadhi_mrp_inr,
+                  cdsco_schedule, therapeutic_class, indications, dosage_guidelines_adult,
+                  contraindications, common_adverse_effects, pregnancy_category, red_flag_warnings,
+                  line_of_treatment, timing_sig,
+                  cosine_similarity(clinical_embedding::double precision[], $1::double precision[]) AS similarity
+                FROM indian_medicines
+                WHERE clinical_embedding IS NOT NULL
+              ),
+              keyword_meds AS (
+                SELECT 
+                  generic_name, brand_names, jan_aushadhi_code, jan_aushadhi_name, jan_aushadhi_mrp_inr,
+                  cdsco_schedule, therapeutic_class, indications, dosage_guidelines_adult,
+                  contraindications, common_adverse_effects, pregnancy_category, red_flag_warnings,
+                  line_of_treatment, timing_sig,
+                  0.60 AS similarity
+                FROM indian_medicines
+                WHERE indications && $2::text[]
+              )
+              SELECT DISTINCT ON (generic_name) *
+              FROM (
+                SELECT * FROM ranked_meds WHERE similarity > 0.28
+                UNION ALL
+                SELECT * FROM keyword_meds
+              ) combined
+              ORDER BY generic_name, similarity DESC
+              LIMIT 10;
+            `;
+            const res = await this.pool.query(sql, [queryVector, queryTerms]);
+            dbMeds.push(...res.rows);
+          } catch {
+            // Fall through to keyword-only query if vector cast isn't applicable
+          }
+        }
+
+        if (dbMeds.length === 0) {
           const sql = `
             SELECT 
               generic_name, brand_names, jan_aushadhi_code, jan_aushadhi_name, jan_aushadhi_mrp_inr,
@@ -479,47 +482,79 @@ export class IndianDrugRetriever {
             LIMIT 10;
           `;
           const res = await this.pool.query(sql, [queryTerms]);
-          dbMeds = res.rows;
-        }
-
-        if (dbMeds.length > 0) {
-          logger.info('IndianDrugRetriever: Retrieved candidates from PostgreSQL', { count: dbMeds.length });
-          return dbMeds.map((row) => ({
-            generic_name: row.generic_name,
-            brand_names: row.brand_names || [],
-            jan_aushadhi_code: row.jan_aushadhi_code,
-            jan_aushadhi_name: row.jan_aushadhi_name,
-            jan_aushadhi_mrp_inr: parseFloat(row.jan_aushadhi_mrp_inr || 10),
-            cdsco_schedule: row.cdsco_schedule,
-            therapeutic_class: row.therapeutic_class,
-            indications: row.indications || [],
-            dosage_guidelines_adult: row.dosage_guidelines_adult,
-            contraindications: row.contraindications || [],
-            common_adverse_effects: row.common_adverse_effects || [],
-            pregnancy_category: row.pregnancy_category,
-            red_flag_warnings: row.red_flag_warnings,
-            line_of_treatment: row.line_of_treatment,
-            timing_sig: row.timing_sig,
-          }));
+          dbMeds.push(...res.rows);
         }
       } catch (dbErr) {
-        logger.warn('IndianDrugRetriever: Database query error, using in-memory fallback', { error: dbErr.message });
+        logger.warn('IndianDrugRetriever: Database query error, using in-memory formulary', { error: dbErr.message });
       }
     }
 
-    // ── 2. IN-MEMORY FALLBACK (Ensures Offline / Test Resilience) ──────────────
-    const matches = IN_MEMORY_FORMULARY.filter((drug) => {
+    // Merge PostgreSQL formulary hits with matching in-memory formulary entries (deduped by generic_name)
+    const memoryMatches = IN_MEMORY_FORMULARY.filter((drug) => {
       const indications = drug.indications.map((i) => i.toLowerCase());
       return queryTerms.some((term) =>
         indications.some((ind) => ind.includes(term) || term.includes(ind))
       );
     });
 
-    if (matches.length > 0) {
-      return matches;
+    const merged = [];
+    const seen = new Set();
+    for (const row of [...dbMeds, ...memoryMatches]) {
+      const key = String(row.generic_name || '').toLowerCase().trim();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      merged.push({
+        generic_name: row.generic_name,
+        brand_names: row.brand_names || [],
+        jan_aushadhi_code: row.jan_aushadhi_code,
+        jan_aushadhi_name: row.jan_aushadhi_name,
+        jan_aushadhi_mrp_inr: parseFloat(row.jan_aushadhi_mrp_inr || 10),
+        cdsco_schedule: row.cdsco_schedule,
+        therapeutic_class: row.therapeutic_class,
+        indications: row.indications || [],
+        dosage_guidelines_adult: row.dosage_guidelines_adult,
+        contraindications: row.contraindications || [],
+        common_adverse_effects: row.common_adverse_effects || [],
+        pregnancy_category: row.pregnancy_category,
+        red_flag_warnings: row.red_flag_warnings,
+        line_of_treatment: row.line_of_treatment,
+        timing_sig: row.timing_sig,
+      });
+    }
+
+    if (merged.length > 0) {
+      logger.debug('IndianDrugRetriever: Retrieved candidates', { dbCount: dbMeds.length, totalMerged: merged.length });
+      return merged;
     }
 
     // Default supportive baseline for unspecified complaints
     return IN_MEMORY_FORMULARY.filter((d) => d.generic_name === 'Paracetamol' || d.generic_name === 'Oral Rehydration Salts (ORS)');
+  }
+
+  /**
+   * Look up matching clinical disease protocol from PostgreSQL when available.
+   */
+  async retrieveDiseaseProtocol({ domain = 'general', symptoms = [], primarySymptom = '' } = {}) {
+    if (!this.pool) return null;
+    const terms = [primarySymptom, domain, ...(Array.isArray(symptoms) ? symptoms : [])]
+      .filter(Boolean)
+      .map((s) => String(s).toLowerCase());
+    if (!terms.length) return null;
+    try {
+      const { rows } = await this.pool.query(
+        `SELECT disease_code AS "diseaseCode", disease_name AS "diseaseName", domain,
+                cardinal_symptoms AS "cardinalSymptoms", first_line_drugs AS "firstLineDrugs",
+                second_line_drugs AS "secondLineDrugs", physician_dossier_drugs AS "physicianDossierDrugs",
+                home_care AS "homeCare", ayurvedic_care AS "ayurvedicCare", clinical_summary AS "clinicalSummary"
+           FROM clinical_disease_protocols
+          WHERE cardinal_symptoms && $1::text[]
+             OR lower(domain) = lower($2)
+          LIMIT 1`,
+        [terms, String(domain)]
+      );
+      return rows[0] || null;
+    } catch {
+      return null;
+    }
   }
 }

@@ -1,7 +1,7 @@
 import { withTransaction } from '../../database/pool.js';
 import { ensurePatientRow } from '../clinical/ensure-patient.js';
 import { globalCache } from '../../cache/cache-manager.js';
-import { DocumentMapper } from '../../mappers/index.js';
+import { DocumentMapper } from './document.mapper.js';
 
 /** Converts a float array or a string literal to a pgvector-compatible string. */
 const toVectorLiteral = (v) => (Array.isArray(v) ? `[${v.join(',')}]` : String(v));

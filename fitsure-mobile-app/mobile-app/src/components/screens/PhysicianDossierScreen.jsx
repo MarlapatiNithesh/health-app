@@ -1,6 +1,14 @@
 import React, { useState } from 'react';
+import { useAuth } from '../../context/AuthContext';
 
 export default function PhysicianDossierScreen({ onOpenScreen, onOpenSos }) {
+  const { member } = useAuth();
+  const displayName = member?.fullName || member?.name || 'Member';
+  const initials = displayName.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('') || 'FS';
+  const memberCode = `FIT-${String(member?.id || '').replace(/-/g, '').slice(0, 8).toUpperCase() || 'ACTIVE'}`;
+  const bmi = member?.heightCm && member?.weightKg
+    ? (Number(member.weightKg) / ((Number(member.heightCm) / 100) ** 2)).toFixed(1)
+    : null;
   const [viewMode, setViewMode] = useState('clinical');
   const [toastText, setToastText] = useState('');
 
@@ -72,23 +80,23 @@ export default function PhysicianDossierScreen({ onOpenScreen, onOpenSos }) {
         <div className="relative bg-white rounded-3xl p-4 border border-[#e4f4d2] shadow-xs overflow-hidden">
           <div className="flex items-start gap-3.5 relative">
             <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-[#84cc16] to-[#bef264] flex items-center justify-center text-slate-950 font-bold text-xl shadow-xs shrink-0">
-              SR
+              {initials}
             </div>
             <div className="flex flex-col min-w-0 flex-1">
               <div className="flex items-center justify-between gap-1">
-                <h2 className="text-[18px] font-black text-slate-900 truncate">Sajibur Rahman</h2>
+                <h2 className="text-[18px] font-black text-slate-900 truncate">{displayName}</h2>
                 <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
-                  MRN #8420-SR
+                  {memberCode}
                 </span>
               </div>
               <div className="flex items-center gap-2 mt-1">
-                <span className="text-[12px] text-slate-600 font-medium">34 yrs · Male</span>
-                <span className="w-1 h-1 rounded-full bg-slate-300"></span>
-                <span className="text-[12px] font-bold text-[#365314] bg-[#ecfccb] px-1.5 py-0.2 rounded">
-                  Blood A+
-                </span>
-                <span className="w-1 h-1 rounded-full bg-slate-300"></span>
-                <span className="text-[12px] text-slate-600 font-medium">BMI 24.1</span>
+                {member?.gender && <span className="text-[12px] text-slate-600 font-medium capitalize">{String(member.gender).replace(/_/g, ' ')}</span>}
+                {member?.bloodGroup && (
+                  <span className="text-[12px] font-bold text-[#365314] bg-[#ecfccb] px-1.5 py-0.2 rounded">
+                    Blood {member.bloodGroup}
+                  </span>
+                )}
+                {bmi && <span className="text-[12px] text-slate-600 font-medium">BMI {bmi}</span>}
               </div>
               <div className="flex items-center gap-1.5 mt-2 pt-2 border-t border-slate-100">
                 <span className="material-symbols-outlined text-[#65a30d] text-[16px]">stethoscope</span>

@@ -1,7 +1,7 @@
 import { withTransaction } from '../../database/pool.js';
 import { ensurePatientRow } from '../clinical/ensure-patient.js';
 import { globalCache } from '../../cache/cache-manager.js';
-import { EncounterMapper } from '../../mappers/index.js';
+import { EncounterMapper } from './encounter.mapper.js';
 
 export class EncounterRepository {
   constructor(pool) {

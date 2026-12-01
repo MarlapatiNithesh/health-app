@@ -1,6 +1,12 @@
 import React, { useState } from 'react';
+import { useAuth } from '../../context/AuthContext';
 
 export default function ClinicalSecurityScreen({ onOpenScreen, onOpenLogout }) {
+  const { member } = useAuth();
+  const displayName = member?.fullName || member?.name || 'Member';
+  const displayEmail = member?.email || '';
+  const initials = displayName.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('') || 'FS';
+  const memberCode = `FIT-${String(member?.id || '').replace(/-/g, '').slice(0, 8).toUpperCase() || 'ACTIVE'}`;
   const [biometricLogin, setBiometricLogin] = useState(true);
   const [dataEncryption, setDataEncryption] = useState(true);
   const [emergencyBypass, setEmergencyBypass] = useState(true);
@@ -64,19 +70,19 @@ export default function ClinicalSecurityScreen({ onOpenScreen, onOpenLogout }) {
         <div className="relative bg-white/95 backdrop-blur-md rounded-[28px] p-4 border border-slate-200 shadow-xs">
           <div className="flex items-center gap-3.5">
             <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-lime-400 to-emerald-500 text-slate-950 font-black text-xl flex items-center justify-center ring-2 ring-[#97E432] shrink-0">
-              SR
+              {initials}
             </div>
             <div className="flex flex-col min-w-0 flex-1">
               <div className="flex items-center justify-between gap-1">
-                <h2 className="text-[17px] font-bold text-slate-900 truncate">Sajibur Rahman</h2>
+                <h2 className="text-[17px] font-bold text-slate-900 truncate">{displayName}</h2>
                 <span className="px-2 py-0.5 rounded-full bg-[#ecfccb] text-[#1a2e05] font-bold text-[10px] border border-[#bef264]">
-                  Pro Clinical
+                  Active Profile
                 </span>
               </div>
-              <p className="text-[12px] text-slate-500 font-medium truncate mt-0.5">sajibur.rahman@example.com</p>
+              {displayEmail && <p className="text-[12px] text-slate-500 font-medium truncate mt-0.5">{displayEmail}</p>}
               <div className="flex items-center gap-2 mt-1">
                 <span className="text-[10px] font-semibold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-md border border-slate-200">
-                  ID: FIT-8849-SOC2
+                  ID: {memberCode}
                 </span>
               </div>
             </div>

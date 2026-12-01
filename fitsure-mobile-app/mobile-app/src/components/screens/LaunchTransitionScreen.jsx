@@ -1,6 +1,11 @@
 import React from 'react';
+import { useAuth } from '../../context/AuthContext';
 
 export default function LaunchTransitionScreen({ onLaunchDashboard, onOpenScreen }) {
+  const { member } = useAuth();
+  const displayName = member?.fullName || member?.name || 'Member';
+  const initials = displayName.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('') || 'FS';
+  const memberCode = `FIT-${String(member?.id || '').replace(/-/g, '').slice(0, 8).toUpperCase() || 'SYNC'}`;
   const handleLaunch = () => {
     if (onLaunchDashboard) {
       onLaunchDashboard();
@@ -53,23 +58,23 @@ export default function LaunchTransitionScreen({ onLaunchDashboard, onOpenScreen
           <div className="flex items-center space-x-3 min-w-0">
             <div className="relative flex-shrink-0">
               <div className="w-10 h-10 rounded-full bg-lime-100 text-lime-900 font-bold flex items-center justify-center ring-2 ring-[#ecfccb] shadow-xs text-sm">
-                SR
+                {initials}
               </div>
               <div className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 bg-[#84cc16] rounded-full flex items-center justify-center ring-2 ring-white">
                 <span className="material-symbols-outlined text-[9px] text-white font-bold">check</span>
               </div>
             </div>
             <div className="min-w-0">
-              <div className="text-[14px] font-bold text-slate-900 truncate">Sajibur Rahman</div>
+              <div className="text-[14px] font-bold text-slate-900 truncate">{displayName}</div>
               <div className="text-[11px] text-slate-500 flex items-center space-x-1.5 truncate">
                 <span>Biometric Baseline Synced</span>
                 <span className="inline-block w-1 h-1 rounded-full bg-[#84cc16]"></span>
-                <span className="text-[#365314] font-semibold">100% Calibrated</span>
+                <span className="text-[#365314] font-semibold">Ready</span>
               </div>
             </div>
           </div>
           <div className="px-2.5 py-1 bg-[#f7fee7] border border-[#d9f99d] rounded-full flex-shrink-0">
-            <span className="text-[11px] text-[#365314] font-semibold tracking-tight">ID #8420-SR</span>
+            <span className="text-[11px] text-[#365314] font-semibold tracking-tight">{memberCode}</span>
           </div>
         </div>
 

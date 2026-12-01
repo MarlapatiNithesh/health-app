@@ -181,6 +181,15 @@ describe('app screens: the fields each screen reads exist in the live API', () =
     const detail = (await env.api('GET', `/medibot/encounters/${first.encounterId}`, fresh.token)).body;
     expectFields(detail, ['id', 'riskLevel', 'messages'], 'an opened chat');
     expectFields(detail.messages[0], ['role', 'content'], 'a chat message');
+    const consulted = await env.api('POST', '/medibot/chat', fresh.token, { encounterId: first.encounterId, message: 'Please recommend medicines and home remedies' });
+    assert.equal(consulted.status, 200);
+    assert.equal(consulted.body.isComplete, true);
+    assert.ok(Array.isArray(consulted.body.homeRemedies) && consulted.body.homeRemedies.length > 0);
+    assert.ok(Array.isArray(consulted.body.ayurvedicRemedies) && consulted.body.ayurvedicRemedies.length > 0);
+    assert.ok(consulted.body.safetyAssessment && Array.isArray(consulted.body.safetyAssessment.approvedOTC));
+    const fb = await env.api('POST', '/medibot/chat/feedback', fresh.token, { encounterId: first.encounterId, messageId: consulted.body.messageId, rating: 'thumbs_up' });
+    assert.equal(fb.status, 201);
+    assert.equal(fb.body.recorded, true);
   });
 
   it('Guardians (list, status, alerts, adding, triggers)', async () => {

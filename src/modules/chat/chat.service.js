@@ -6,7 +6,7 @@ import { ResponseSafetyValidator } from './response-safety.service.js';
 import { IndianDrugRetriever } from '../../medibot/rag/indian-drug-retriever.js';
 import { MedicineSafetyValidator } from '../../medibot/services/medicine-safety-validator.js';
 import { ClinicalDomainEngine, CLINICAL_DOMAINS } from '../../medibot/clinical/clinical-domain-engine.js';
-import { generateTailoredHomeRemedies, generateTailoredAyurvedicCare } from '../../medibot/graph/nodes/recommend-medications.node.js';
+import { generateTailoredHomeRemedies, generateTailoredAyurvedicCare } from '../../medibot/clinical/home-remedies.js';
 
 // ── Emergency red-flag patterns ────────────────────────────────────────────────
 const RED_FLAG_ITEMS = [
@@ -29,8 +29,6 @@ const INTENT_MAP = [
   { intent: 'document_question', regex: /\b(?:document|file|report|test|lab|result|scan|x-ray|mri|upload|pdf)\b/i },
   { intent: 'general_health_question', regex: /\b(?:diet|exercise|healthy|nutrition|workout|wellness)\b/i },
 ];
-
-const PLACEHOLDER_VECTOR = new Float32Array(768).fill(0.01);
 
 // Maximum prior encounters to show in session memory
 const MAX_PRIOR_ENCOUNTERS = 4;
@@ -218,12 +216,16 @@ export class ChatService {
         if (norm && norm !== 'default') {
           updatedSymptomState.primarySymptom = norm;
         } else {
-          if (/stomach|abdomen|belly/i.test(message)) updatedSymptomState.primarySymptom = 'stomach pain';
-          else if (/headache|head pain/i.test(message)) updatedSymptomState.primarySymptom = 'headache';
-          else if (/fever|chills/i.test(message)) updatedSymptomState.primarySymptom = 'fever';
-          else if (/cough/i.test(message)) updatedSymptomState.primarySymptom = 'cough';
-          else if (/rash|itch/i.test(message)) updatedSymptomState.primarySymptom = 'skin rash';
-          else if (/back pain/i.test(message)) updatedSymptomState.primarySymptom = 'back pain';
+          if (/stomach|abdomen|belly|acidity|gas|diarrh|loose motion|vomit/i.test(message)) updatedSymptomState.primarySymptom = 'stomach pain';
+          else if (/headache|head pain|migraine/i.test(message)) updatedSymptomState.primarySymptom = 'headache';
+          else if (/fever|chills|temperature/i.test(message)) updatedSymptomState.primarySymptom = 'fever';
+          else if (/cough|cold|phlegm|wheez|sore throat|throat/i.test(message)) updatedSymptomState.primarySymptom = 'cough';
+          else if (/rash|itch|hives|eczema|skin/i.test(message)) updatedSymptomState.primarySymptom = 'skin rash';
+          else if (/back pain|joint|knee|neck pain|shoulder/i.test(message)) updatedSymptomState.primarySymptom = 'back pain';
+          else if (/urine|urinary|burning.*pee|dysuria/i.test(message)) updatedSymptomState.primarySymptom = 'urinary discomfort';
+          else if (/earache|ear pain|sinus|blocked nose/i.test(message)) updatedSymptomState.primarySymptom = 'ear or sinus discomfort';
+          else if (/eye|blurred|red eye/i.test(message)) updatedSymptomState.primarySymptom = 'eye discomfort';
+          else if (/dizz|vertigo|spinning/i.test(message)) updatedSymptomState.primarySymptom = 'dizziness';
           else if (/chest/i.test(message)) updatedSymptomState.primarySymptom = 'chest discomfort';
           else updatedSymptomState.primarySymptom = 'general symptoms';
         }
@@ -283,6 +285,9 @@ export class ChatService {
       if (!updatedSymptomState.duration) {
         const durMatch = DURATION_REGEX.exec(message);
         if (durMatch) updatedSymptomState.duration = `${durMatch[1]} ${durMatch[2]}`;
+        else if (/\b(since morning|since this morning)\b/i.test(message)) updatedSymptomState.duration = 'since morning';
+        else if (/\b(few hours|a few hours|couple hours)\b/i.test(message)) updatedSymptomState.duration = 'a few hours';
+        else if (/\b(all day|today)\b/i.test(message)) updatedSymptomState.duration = '1 day';
       }
 
       // Calculate completeness score
@@ -425,21 +430,24 @@ Acknowledge what they reported with warm bedside empathy in 1 short sentence, th
       updatedSymptomState.nextQuestionEnvelope = null;
       await this.encounterRepo.upsertSymptomState(encounterId, patientId, updatedSymptomState).catch(() => {});
 
-      // 1. Retrieve Candidate Medicines from Indian Drug Formulary (PostgreSQL)
+      // 1. Retrieve Candidate Medicines & matching Disease Protocol from Indian Drug Formulary (PostgreSQL)
       const primarySymptom = updatedSymptomState.primarySymptom || 'fever';
-      const candidateList = await this.indianDrugRetriever.retrieveCandidates({
-        primarySymptom,
-        symptoms: [primarySymptom, ...(updatedSymptomState.associatedSymptoms || [])],
-      }).catch((err) => {
-        logger.warn('IndianDrugRetriever error, falling back', { error: err.message });
-        return [];
-      });
+      const domain = updatedSymptomState.domain || ClinicalDomainEngine.detectDomain(primarySymptom);
+      const symptomsList = [primarySymptom, ...(updatedSymptomState.associatedSymptoms || [])];
+      const [candidateList, diseaseProtocol] = await Promise.all([
+        this.indianDrugRetriever.retrieveCandidates({ primarySymptom, symptoms: symptomsList, domain }).catch((err) => {
+          logger.warn('IndianDrugRetriever error, falling back', { error: err.message });
+          return [];
+        }),
+        this.indianDrugRetriever.retrieveDiseaseProtocol({ primarySymptom, symptoms: symptomsList, domain }).catch(() => null),
+      ]);
 
-      // 2. Deterministic Safety Validation (Allergies, DDIs, Organ Impairment, Schedule H)
-      const safetyAssessment = this.medicineSafetyValidator.validateCandidates(candidateList, patientContext);
+      // 2. Deterministic Safety Validation (Allergies, Live + Built-in DDIs, Organ Impairment, Schedule H)
+      const safetyAssessment = this.medicineSafetyValidator.validateCandidatesWithDb
+        ? await this.medicineSafetyValidator.validateCandidatesWithDb(candidateList, patientContext)
+        : this.medicineSafetyValidator.validateCandidates(candidateList, patientContext);
 
       // 3. Tailored Home Remedies & Ayurvedic Care
-      const domain = updatedSymptomState.domain || ClinicalDomainEngine.detectDomain(primarySymptom);
       const homeRemedies = generateTailoredHomeRemedies(domain, primarySymptom, updatedSymptomState);
       const ayurvedicRemedies = generateTailoredAyurvedicCare(domain, primarySymptom, updatedSymptomState);
 
@@ -452,6 +460,7 @@ Acknowledge what they reported with warm bedside empathy in 1 short sentence, th
         safetyAssessment,
         homeRemedies,
         ayurvedicRemedies,
+        diseaseProtocol,
       });
 
       const assistantMsg = await this.encounterRepo.appendMessage(encounterId, patientId, {
@@ -543,11 +552,13 @@ Acknowledge what they reported with warm bedside empathy in 1 short sentence, th
 
     let finalContent = llmResult.content;
 
-    // ── Step 11.5: The Clinical Critic (Multi-Agent Review) ─────────────────
-    if (this.llmService.clinicalReviewAgent) {
+    // ── Step 11.5: The Clinical Critic (only when allergies exist & draft suggests a medication) ─
+    const hasAllergies = Array.isArray(patientContext.allergies) && patientContext.allergies.length > 0;
+    const mentionsMedicine = /\b(tablet|capsule|syrup|mg|dose|take|paracetamol|ibuprofen|aspirin|antibiotic|cetirizine|pantoprazole|antacid)\b/i.test(finalContent || '');
+    if (this.llmService.clinicalReviewAgent && hasAllergies && mentionsMedicine) {
       onProgress?.('Attending Physician Agent is reviewing the draft against your allergy list...');
       
-      const allergiesText = (patientContext.allergies || []).map(a => a.substance || a.name).join(', ') || 'None';
+      const allergiesText = patientContext.allergies.map(a => a.substance || a.name).join(', ');
       const criticResult = await this.llmService.clinicalReviewAgent(finalContent, allergiesText);
       
       if (criticResult && criticResult.approved === false) {
@@ -646,13 +657,15 @@ Acknowledge what they reported with warm bedside empathy in 1 short sentence, th
 
   async queryRAG(patientId, queryText) {
     try {
-      let queryVector = PLACEHOLDER_VECTOR;
-      if (typeof this.geminiClient?.embedContent === 'function' && queryText) {
-        queryVector = await this.geminiClient.embedContent(queryText).catch(() => PLACEHOLDER_VECTOR);
+      let queryVector = null;
+      if (this.geminiClient?.apiKey && typeof this.geminiClient?.embedContent === 'function' && queryText) {
+        queryVector = await this.geminiClient.embedContent(queryText).catch(() => null);
       }
 
       const [results, patientContext] = await Promise.all([
-        this.documentRepo.searchEmbeddings(patientId, queryVector, 5),
+        Array.isArray(queryVector) && queryVector.length > 0
+          ? this.documentRepo.searchEmbeddings(patientId, queryVector, 5)
+          : [],
         this.clinicalRepo?.getPatientContext ? this.clinicalRepo.getPatientContext(patientId) : null,
       ]);
 
@@ -688,6 +701,7 @@ Acknowledge what they reported with warm bedside empathy in 1 short sentence, th
     safetyAssessment,
     homeRemedies,
     ayurvedicRemedies,
+    diseaseProtocol = null,
   }) {
     const lines = [];
 
@@ -695,6 +709,9 @@ Acknowledge what they reported with warm bedside empathy in 1 short sentence, th
 
     // 1. Clinical Impression & Differentials
     lines.push('### 🩺 Clinical Impression & Differential Considerations');
+    if (diseaseProtocol?.clinicalSummary) {
+      lines.push(`**Matched Clinical Protocol (${diseaseProtocol.diseaseName})**: ${diseaseProtocol.clinicalSummary}`);
+    }
     if (domain === CLINICAL_DOMAINS.GI || /stomach|diarrh|loose|motion|acid/i.test(primarySymptom)) {
       if (symptomState.hasDiarrhea || /diarrh|loose|watery/i.test(primarySymptom)) {
         lines.push('Based on your reported stool characteristics, frequency, and absence of acute peritoneal signs, your presentation most closely aligns with **Acute Secretory / Viral Gastroenteritis** or mild infectious enteritis. The primary immediate clinical priority is maintaining electrolyte and fluid homeostasis to prevent dehydration.');
@@ -715,6 +732,26 @@ Acknowledge what they reported with warm bedside empathy in 1 short sentence, th
       lines.push('Your presentation aligns with **Acute Febrile Illness (Likely Viral Pyrexia)**, presenting with systemic body aches and temperature elevation without localized focal infection.');
       lines.push('- **Viral Syndrome**: Acute viral illness resolving with rest, hydration, and safe antipyretic care.');
       lines.push('- **Endemic Fevers (Screening Recommended)**: Consider Dengue/Malaria testing if high fevers with chills or severe thrombocytopenia-related symptoms persist.');
+    } else if (domain === CLINICAL_DOMAINS.RESPIRATORY || /cough|cold|breath|sputum/i.test(primarySymptom)) {
+      lines.push('Your symptoms align with an **Acute Upper Respiratory Tract Infection (URTI) or Post-Viral Bronchial Irritation** with airway mucosal hypersensitivity.');
+      lines.push('- **Viral Nasopharyngitis / Tracheobronchitis**: Self-limiting viral irritation, often causing cough, throat tickle, or nasal drainage.');
+      lines.push('- **Allergic Airway Reactivity**: Triggered by dust, weather shifts, or allergens without high fever.');
+    } else if (domain === CLINICAL_DOMAINS.ENT || /throat|ear|sinus/i.test(primarySymptom)) {
+      lines.push('Your presentation suggests **Acute Pharyngitis, Rhinosinusitis, or Eustachian Tube Congestion** involving localized mucosal inflammation.');
+      lines.push('- **Viral Pharyngitis / Rhinosinusitis**: Mild sore throat, nasal congestion, or sinus pressure that improves with warm saline care.');
+    } else if (domain === CLINICAL_DOMAINS.DERMATOLOGY || domain === CLINICAL_DOMAINS.ALLERGY || /rash|itch|hives|skin/i.test(primarySymptom)) {
+      lines.push('Your symptoms suggest **Acute Contact Dermatitis, Urticaria (Hives), or Localized Cutaneous Allergy** without airway compromise.');
+      lines.push('- **Acute Histamine-Mediated Rash**: Itchy wheals or erythematous patches often triggered by food, medication, heat, or topical irritants.');
+    } else if (domain === CLINICAL_DOMAINS.MSK || /back|joint|knee|neck|muscle/i.test(primarySymptom)) {
+      lines.push('Your presentation aligns with **Acute Mechanical Musculoskeletal Strain or Myofascial Inflammation** without neurological root compression.');
+      lines.push('- **Paraspinal / Joint Strain**: Localized soreness aggravated by posture or repetitive movement and eased by gentle rest and topical therapy.');
+    } else if (domain === CLINICAL_DOMAINS.URINARY || /urin|dysuria/i.test(primarySymptom)) {
+      lines.push('Your symptoms suggest **Uncomplicated Lower Urinary Tract Irritation (Acute Cystitis Pattern)** or concentrated urine dehydration irritation.');
+      lines.push('- **Lower Urinary Tract Infection**: Frequency and burning urination requiring adequate hydration and urinalysis confirmation by a physician.');
+    } else if (domain === CLINICAL_DOMAINS.EYE || /eye|vision/i.test(primarySymptom)) {
+      lines.push('Your symptoms align with **Mild Allergic or Viral Conjunctival Irritation / Dry Eye Strain**, in the absence of severe photophobia or vision loss.');
+    } else if (domain === CLINICAL_DOMAINS.METABOLIC) {
+      lines.push('Your presentation reflects **Metabolic / Systemic Fatigue or Glycemic Fluctuation**, requiring hydration, balanced nutrition, and vital/glucose monitoring.');
     } else {
       lines.push(`Your presentation aligns with a mild, self-limiting acute ${primarySymptom} presentation. No critical red-flag features are currently triggered.`);
     }
@@ -752,6 +789,20 @@ Acknowledge what they reported with warm bedside empathy in 1 short sentence, th
       lines.push('- Fever persisting continuously for more than 3 consecutive days');
       lines.push('- Petechial skin rash (small purple/red spots), bleeding from gums or nose');
       lines.push('- Confusion, extreme drowsiness, or shortness of breath');
+    } else if (domain === CLINICAL_DOMAINS.RESPIRATORY || domain === CLINICAL_DOMAINS.ENT || /cough|cold|throat/i.test(primarySymptom)) {
+      lines.push('- Shortness of breath at rest, audible stridor, or oxygen saturation (SpO2) dropping below 94%');
+      lines.push('- Chest pain with breathing, coughing up blood-streaked sputum, or inability to swallow liquids');
+    } else if (domain === CLINICAL_DOMAINS.DERMATOLOGY || domain === CLINICAL_DOMAINS.ALLERGY) {
+      lines.push('- Swelling of the lips, tongue, face, or throat, or sudden difficulty breathing (anaphylaxis)');
+      lines.push('- Rapidly spreading blistering rash, painful skin peeling, or high fever');
+    } else if (domain === CLINICAL_DOMAINS.MSK) {
+      lines.push('- New numbness, tingling, or progressive weakness in the legs or feet');
+      lines.push('- Loss of bowel or bladder control (saddle numbness), or pain after a major fall');
+    } else if (domain === CLINICAL_DOMAINS.URINARY) {
+      lines.push('- High fever with chills or severe flank/lower-back pain (concern for kidney involvement)');
+      lines.push('- Visible blood in urine or complete inability to pass urine');
+    } else if (domain === CLINICAL_DOMAINS.EYE) {
+      lines.push('- Sudden loss or blurring of vision, severe deep eye pain, or halos around lights');
     } else {
       lines.push('- Sudden severe unrelenting pain or difficulty breathing');
       lines.push('- Loss of consciousness or sudden weakness');
@@ -812,12 +863,13 @@ Acknowledge what they reported with warm bedside empathy in 1 short sentence, th
   }
 
   async #searchGuidelinesRAG(queryText) {
-    if (typeof this.documentRepo?.searchGuidelineEmbeddings !== 'function') return [];
+    if (typeof this.documentRepo?.searchGuidelineEmbeddings !== 'function' || !queryText) return [];
     try {
-      let queryVector = PLACEHOLDER_VECTOR;
-      if (typeof this.geminiClient?.embedContent === 'function' && queryText) {
-        queryVector = await this.geminiClient.embedContent(queryText).catch(() => PLACEHOLDER_VECTOR);
+      let queryVector = null;
+      if (this.geminiClient?.apiKey && typeof this.geminiClient?.embedContent === 'function') {
+        queryVector = await this.geminiClient.embedContent(queryText).catch(() => null);
       }
+      if (!Array.isArray(queryVector) || queryVector.length === 0) return [];
       return await this.documentRepo.searchGuidelineEmbeddings(queryVector, 3);
     } catch (err) {
       logger.debug('Guideline embedding search bypassed', { error: err.message });
@@ -825,65 +877,19 @@ Acknowledge what they reported with warm bedside empathy in 1 short sentence, th
     }
   }
 
-  // ── Private: structured symptom extraction ──────────────────────────────────
-
-  async #extractAndMergeSymptoms(encounterId, patientId, text, existingState) {
-    try {
-      // Use LLM JSON extraction if API key available, else fall back to regex
-      let extracted = {};
-
-      if (this.llmService?.generateJsonExtraction) {
-        extracted = await this.llmService.generateJsonExtraction(text, existingState);
-      }
-
-      // Regex fallback for severity and duration (always run as safety net)
-      const SEVERITY_REGEX = /\b([0-9]|10)\s*(?:\/10|out of 10)\b|\bseverity (?:is )?([0-9]|10)\b/i;
-      const DURATION_REGEX = /\b(\d+)\s*(days?|weeks?|months?|hours?|minutes?)\b/i;
-
-      if (!extracted.severity) {
-        const sevMatch = SEVERITY_REGEX.exec(text);
-        if (sevMatch) extracted.severity = parseInt(sevMatch[1] || sevMatch[2], 10);
-      }
-      if (!extracted.duration) {
-        const durMatch = DURATION_REGEX.exec(text);
-        if (durMatch) extracted.duration = `${durMatch[1]} ${durMatch[2]}`;
-      }
-
-      // Merge new extraction over existing state
-      const merged = {};
-      // Start with existing
-      Object.assign(merged, existingState);
-      // Apply new extractions (only non-empty values)
-      for (const [key, val] of Object.entries(extracted)) {
-        if (val !== null && val !== undefined && val !== '') {
-          merged[key] = val;
-        }
-      }
-
-      if (Object.keys(extracted).length > 0) {
-        await this.encounterRepo.upsertSymptomState(encounterId, patientId, merged)
-          .catch((err) => logger.debug('ChatService: symptom state upsert failed', { error: err.message }));
-        logger.debug('ChatService: symptom state updated', { extracted: Object.keys(extracted), merged: Object.keys(merged) });
-      }
-
-      return merged;
-    } catch (err) {
-      logger.warn('ChatService.#extractAndMergeSymptoms failed', { error: err.message });
-      return existingState;
-    }
-  }
-
   // ── Private: dual vector + document RAG ────────────────────────────────────
 
   async #retrieveDualSearchEvidence(patientId, queryText) {
     let vectorChunks = [];
-    if (typeof this.documentRepo?.searchEmbeddings === 'function') {
+    if (typeof this.documentRepo?.searchEmbeddings === 'function' && queryText) {
       try {
-        let queryVector = PLACEHOLDER_VECTOR;
-        if (typeof this.geminiClient?.embedContent === 'function' && queryText) {
-          queryVector = await this.geminiClient.embedContent(queryText).catch(() => PLACEHOLDER_VECTOR);
+        let queryVector = null;
+        if (this.geminiClient?.apiKey && typeof this.geminiClient?.embedContent === 'function') {
+          queryVector = await this.geminiClient.embedContent(queryText).catch(() => null);
         }
-        vectorChunks = await this.documentRepo.searchEmbeddings(patientId, queryVector, 8);
+        if (Array.isArray(queryVector) && queryVector.length > 0) {
+          vectorChunks = await this.documentRepo.searchEmbeddings(patientId, queryVector, 8);
+        }
       } catch (err) {
         logger.debug('Vector embedding search bypassed', { error: err.message });
       }
@@ -1253,94 +1259,6 @@ Respond in structured JSON format with this schema:
         options: ['Fever / Chills', 'Nausea / Sick stomach', 'Dizziness / Lightheaded', 'Shortness of breath', 'None of these'],
       },
     ];
-  }
-
-  // ── Helper: Build Fallback Dynamic Interactive Component ──────────────────
-  #buildInteractiveQuestionForField(field, symptomState = {}) {
-    const symptom = symptomState?.primarySymptom || 'your symptom';
-    switch (field) {
-      case 'severity':
-        return {
-          id: `q-severity-${Date.now()}`,
-          type: 'scale',
-          field: 'severity',
-          question: `On a scale of 1 to 10, how severe is ${symptom} right now?`,
-          scale: { min: 1, max: 10, minLabel: '1 (Mild)', maxLabel: '10 (Severe / Unbearable)' },
-          options: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
-        };
-      case 'onset':
-        return {
-          id: `q-onset-${Date.now()}`,
-          type: 'single_choice',
-          field: 'onset',
-          question: `Did ${symptom} start suddenly or develop gradually?`,
-          options: ['Suddenly (within minutes)', 'Gradually (over hours or days)'],
-        };
-      case 'duration':
-        return {
-          id: `q-duration-${Date.now()}`,
-          type: 'single_choice',
-          field: 'duration',
-          question: `How long have you had ${symptom}?`,
-          options: ['Less than 2 hours', 'A few hours (today)', '1 to 2 days', '3 to 7 days', 'More than a week'],
-        };
-      case 'character':
-        return {
-          id: `q-character-${Date.now()}`,
-          type: 'single_choice',
-          field: 'character',
-          question: 'How would you describe the feeling or sensation?',
-          options: ['Sharp / Stabbing', 'Dull ache / Throbbing', 'Burning / Tingling', 'Tightness / Pressure', 'Cramping / Spasm'],
-        };
-      case 'radiation':
-        return {
-          id: `q-radiation-${Date.now()}`,
-          type: 'yes_no',
-          field: 'radiation',
-          question: 'Does the discomfort spread or radiate to any other part of your body?',
-          options: ['Yes', 'No'],
-        };
-      case 'associatedSymptoms':
-        return {
-          id: `q-associated-${Date.now()}`,
-          type: 'multi_choice',
-          field: 'associatedSymptoms',
-          question: 'Are you experiencing any other symptoms alongside this?',
-          options: ['Fever or chills', 'Nausea or vomiting', 'Shortness of breath', 'Dizziness or lightheadedness', 'Sweating or clamminess', 'None of these'],
-        };
-      case 'aggravatingFactors':
-        return {
-          id: `q-aggravating-${Date.now()}`,
-          type: 'multi_choice',
-          field: 'aggravatingFactors',
-          question: 'Does anything make it feel worse?',
-          options: ['Physical movement / walking', 'Deep breathing / coughing', 'Eating or drinking', 'Lying flat / bending', 'Stress', 'Nothing specific'],
-        };
-      case 'relievingFactors':
-        return {
-          id: `q-relieving-${Date.now()}`,
-          type: 'multi_choice',
-          field: 'relievingFactors',
-          question: 'Does anything make it feel better or provide relief?',
-          options: ['Resting / sitting still', 'Pain medication / antacids', 'Certain posture / position', 'Warm compress or cold pack', 'Nothing helps'],
-        };
-      case 'location':
-        return {
-          id: `q-location-${Date.now()}`,
-          type: 'text',
-          field: 'location',
-          question: 'Where exactly in your body do you feel this?',
-          placeholder: 'e.g. Left chest, lower right abdomen, right temple...',
-        };
-      default:
-        return {
-          id: `q-${field}-${Date.now()}`,
-          type: 'text',
-          field,
-          question: `Could you tell me more about ${field}?`,
-          placeholder: 'Type your answer here...',
-        };
-    }
   }
 }
 

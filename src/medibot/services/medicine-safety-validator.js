@@ -68,6 +68,31 @@ const KNOWN_DDI_MATRIX = [
 export class MedicineSafetyValidator {
   constructor({ pool = null } = {}) {
     this.pool = pool;
+    this.dbDdiCache = null;
+  }
+
+  async loadDbDdiRules() {
+    if (this.dbDdiCache) return this.dbDdiCache;
+    if (!this.pool) return [];
+    try {
+      const { rows } = await this.pool.query(
+        'SELECT drug_a_generic AS "drugA", drug_b_generic AS "drugB", severity, clinical_effect AS reason FROM drug_drug_interactions'
+      );
+      this.dbDdiCache = rows.map((r) => ({
+        drugA: String(r.drugA || '').toLowerCase(),
+        drugB: String(r.drugB || '').toLowerCase(),
+        severity: String(r.severity || 'moderate').toLowerCase(),
+        reason: r.reason || 'Documented clinical drug interaction.',
+      }));
+      return this.dbDdiCache;
+    } catch {
+      return [];
+    }
+  }
+
+  async validateCandidatesWithDb(candidateMeds = [], patientProfile = {}) {
+    const dbRules = await this.loadDbDdiRules();
+    return this.validateCandidates(candidateMeds, patientProfile, dbRules);
   }
 
   /**
@@ -76,7 +101,8 @@ export class MedicineSafetyValidator {
    * @param {Object} patientProfile - { allergies: [], activeMedications: [], activeConditions: [], age, isPregnant }
    * @returns {Object} { approvedOTC: [], physicianDossier: [], contraindicated: [] }
    */
-  validateCandidates(candidateMeds = [], patientProfile = {}) {
+  validateCandidates(candidateMeds = [], patientProfile = {}, extraDdiRules = []) {
+    const ddiRules = [...KNOWN_DDI_MATRIX, ...extraDdiRules];
     const approvedOTC = [];
     const physicianDossier = [];
     const contraindicated = [];
@@ -111,7 +137,7 @@ export class MedicineSafetyValidator {
       // 2. Drug-Drug Interaction Check
       for (const active of activeMeds) {
         if (!active) continue;
-        for (const ddi of KNOWN_DDI_MATRIX) {
+        for (const ddi of ddiRules) {
           const matchA = generic.includes(ddi.drugA) && active.includes(ddi.drugB);
           const matchB = generic.includes(ddi.drugB) && active.includes(ddi.drugA);
           if (matchA || matchB) {

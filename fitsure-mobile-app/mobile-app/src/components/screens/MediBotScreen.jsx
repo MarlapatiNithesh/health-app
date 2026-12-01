@@ -128,6 +128,8 @@ export function MediBotScreen({ openSosModal }) {
   const [encounterId, setEncounterId] = useState(() => { try { return localStorage.getItem(KEY) || null; } catch { return null; } });
   const [messages, setMessages] = useState([]);
   const [question, setQuestion] = useState(null);
+  const [selectedChips, setSelectedChips] = useState([]);
+  const [feedbackByMsg, setFeedbackByMsg] = useState({});
   const [input, setInput] = useState('');
   const [file, setFile] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -139,23 +141,47 @@ export function MediBotScreen({ openSosModal }) {
   const remember = (id) => { setEncounterId(id); try { id ? localStorage.setItem(KEY, id) : localStorage.removeItem(KEY); } catch { /* ignore */ } };
   const toMessages = (enc) => (enc?.messages ?? [])
     .filter((m) => m.role === 'user' || m.role === 'assistant')
-    .map((m) => ({ id: m.id, role: m.role, text: m.content, file: m.meta?.attachment?.name ?? null }));
+    .map((m) => ({
+      id: m.id,
+      role: m.role,
+      text: m.content,
+      file: m.meta?.attachment?.name ?? null,
+      isComplete: Boolean(m.meta?.isComplete || m.meta?.assessmentComplete),
+      meta: m.meta || null,
+    }));
 
   const open = async (id) => {
-    setHistory(null); setError(''); setQuestion(null);
-    try { setMessages(toMessages(await api.getEncounter(id))); remember(id); } catch { remember(null); setMessages([]); }
+    setHistory(null); setError(''); setQuestion(null); setSelectedChips([]);
+    try {
+      const enc = await api.getEncounter(id);
+      const list = toMessages(enc);
+      setMessages(list);
+      const lastBot = [...list].reverse().find((m) => m.role === 'assistant');
+      if (lastBot && !lastBot.isComplete) {
+        setQuestion(lastBot.meta?.interactiveQuestions?.[0] ?? lastBot.meta?.interactiveQuestion ?? null);
+      }
+      remember(id);
+    } catch { remember(null); setMessages([]); }
   };
   useEffect(() => { if (encounterId && messages.length === 0) open(encounterId); /* eslint-disable-next-line */ }, []);
   useEffect(() => { bottom.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }); }, [messages, busy, question]);
 
-  const newChat = () => { remember(null); setMessages([]); setQuestion(null); setFile(null); setInput(''); setError(''); setHistory(null); };
+  const newChat = () => { remember(null); setMessages([]); setQuestion(null); setSelectedChips([]); setFile(null); setInput(''); setError(''); setHistory(null); };
   const showHistory = async () => { setHistory([]); try { setHistory((await api.listEncounters())?.encounters ?? []); } catch { setHistory([]); } };
   const push = (m) => setMessages((prev) => [...prev, m]);
+
+  const sendFeedback = async (msgId, rating) => {
+    if (!msgId || feedbackByMsg[msgId] === rating) return;
+    setFeedbackByMsg((prev) => ({ ...prev, [msgId]: rating }));
+    try {
+      await api.submitChatFeedback({ messageId: msgId, encounterId, rating });
+    } catch { /* non-blocking feedback */ }
+  };
 
   const send = async (custom) => {
     const text = (custom ?? input).trim();
     if ((!text && !file) || busy) return;
-    setError(''); setQuestion(null);
+    setError(''); setQuestion(null); setSelectedChips([]);
     const sharing = file;
     push({ id: `u-${Date.now()}`, role: 'user', text: text || 'Please explain this file.', file: sharing?.name ?? null });
     setInput(''); setFile(null); setBusy(true); setProgress('');
@@ -172,7 +198,13 @@ export function MediBotScreen({ openSosModal }) {
             onProgress: (m) => setProgress(String(m || '')),
             onComplete: (data) => {
               if (data?.encounterId) remember(data.encounterId);
-              push({ id: data?.messageId ?? `b-${Date.now()}`, role: 'assistant', text: data?.content ?? data?.message ?? '', risk: data?.riskLevel });
+              push({
+                id: data?.messageId ?? `b-${Date.now()}`,
+                role: 'assistant',
+                text: data?.content ?? data?.message ?? '',
+                risk: data?.riskLevel,
+                isComplete: Boolean(data?.isComplete),
+              });
               setQuestion(data?.interactiveQuestions?.[0] ?? data?.interactiveQuestion ?? null);
               resolve();
             },
@@ -338,6 +370,26 @@ export function MediBotScreen({ openSosModal }) {
                           <Words text={parsed.sections.physicianDossier} />
                         </CollapsibleCard>
                       )}
+
+                      <div className="flex items-center gap-2 pt-1">
+                        <span className="text-[10px] text-neutral-400">Helpful?</span>
+                        <button
+                          type="button"
+                          onClick={() => sendFeedback(m.id, 'thumbs_up')}
+                          aria-label="Helpful"
+                          className={`px-2 py-0.5 rounded-full border text-[11px] cursor-pointer ${feedbackByMsg[m.id] === 'thumbs_up' ? 'bg-emerald-100 border-emerald-400 text-emerald-900 font-bold' : 'bg-white border-slate-200 text-neutral-600'}`}
+                        >
+                          👍
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => sendFeedback(m.id, 'thumbs_down')}
+                          aria-label="Needs improvement"
+                          className={`px-2 py-0.5 rounded-full border text-[11px] cursor-pointer ${feedbackByMsg[m.id] === 'thumbs_down' ? 'bg-red-100 border-red-400 text-red-900 font-bold' : 'bg-white border-slate-200 text-neutral-600'}`}
+                        >
+                          👎
+                        </button>
+                      </div>
                     </div>
                   ) : (
                     <Words text={m.text} />
@@ -349,14 +401,50 @@ export function MediBotScreen({ openSosModal }) {
             {busy && <p className="text-[11px] text-neutral-400 animate-pulse">{progress || 'Thinking…'}</p>}
 
             {/* the question MediBot asked back, as buttons */}
-            {question && !busy && (
-              <div className="space-y-1.5">
-                <p className="text-xs font-bold text-neutral-900">{question.question || question.title}</p>
-                <div className="flex flex-wrap gap-1.5">
-                  {(question.options ?? []).map((o) => <button key={String(o)} type="button" onClick={() => send(String(o))} className="px-3.5 py-1.5 rounded-full bg-white border border-slate-300 text-xs font-semibold text-neutral-800 cursor-pointer">{String(o)}</button>)}
+            {question && !busy && (() => {
+              const isMulti = Boolean(question.allow_multiple || question.type === 'multi_choice' || question.question_type === 'multi_choice');
+              const opts = question.options ?? [];
+              return (
+                <div className="space-y-1.5">
+                  <p className="text-xs font-bold text-neutral-900">{question.question || question.title}</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {opts.map((o) => {
+                      const label = String(o);
+                      const active = isMulti && selectedChips.includes(label);
+                      return (
+                        <button
+                          key={label}
+                          type="button"
+                          onClick={() => {
+                            if (!isMulti) {
+                              send(label);
+                              return;
+                            }
+                            if (/^none\b/i.test(label)) {
+                              send(label);
+                              return;
+                            }
+                            setSelectedChips((prev) => (prev.includes(label) ? prev.filter((x) => x !== label) : [...prev, label]));
+                          }}
+                          className={`px-3.5 py-1.5 rounded-full border text-xs font-semibold cursor-pointer ${active ? 'bg-[#97E432] border-[#7cc81f] text-neutral-950' : 'bg-white border-slate-300 text-neutral-800'}`}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {isMulti && selectedChips.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => send(selectedChips.join(', '))}
+                      className="px-4 py-1.5 rounded-full bg-neutral-900 text-white text-xs font-bold cursor-pointer"
+                    >
+                      Continue ({selectedChips.length})
+                    </button>
+                  )}
                 </div>
-              </div>
-            )}
+              );
+            })()}
 
             {/* what to ask next */}
             {showFollowUps && (

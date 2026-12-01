@@ -1,5 +1,8 @@
 import { ApplicationError } from '../../errors/application-error.js';
-import { ClinicalRecordMapper, PatientMapper, HealthEventMapper, ClinicalTriageMapper } from '../../mappers/index.js';
+import { PatientMapper } from './patient.mapper.js';
+import { ClinicalRecordMapper } from './clinical-record.mapper.js';
+import { HealthEventMapper } from './health-event.mapper.js';
+import { ClinicalTriageMapper } from './clinical-triage.mapper.js';
 
 const asDetails = (value) => (value && typeof value === 'object' && !Array.isArray(value) ? value : undefined);
 

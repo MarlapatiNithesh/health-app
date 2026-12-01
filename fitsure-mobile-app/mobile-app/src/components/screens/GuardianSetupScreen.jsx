@@ -146,7 +146,7 @@ export default function GuardianSetupScreen({ onOpenScreen, onOpenSos }) {
             <span className="text-[10px] font-semibold text-slate-400">Simulation</span>
           </div>
           <p className="text-[12px] text-slate-600 leading-snug">
-            Sajibur's <strong>2:00 PM Atorvastatin 20mg</strong> was missed by 35m. Vitals: HR 78 bpm, BP 120/80.
+            Example alert: if a scheduled medication dose is overdue by 60 minutes, your linked guardian receives your medicine name and recent vitals.
           </p>
           <div className="pt-1 flex items-center gap-2">
             <button

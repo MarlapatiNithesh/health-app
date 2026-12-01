@@ -1,6 +1,6 @@
 import { ApplicationError } from '../../errors/application-error.js';
 import { globalCache } from '../../cache/cache-manager.js';
-import { EncounterMapper } from '../../mappers/index.js';
+import { EncounterMapper } from './encounter.mapper.js';
 
 const CONCERN_WORDS = { low: 'Nothing worrying', medium: 'Worth watching', high: 'See a doctor soon' };
 const STATE_WORDS = { in_progress: 'Not finished', complete: 'Finished', high_risk: 'Needs a doctor', abandoned: 'Stopped' };

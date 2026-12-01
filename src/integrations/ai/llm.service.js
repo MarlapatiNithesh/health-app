@@ -150,7 +150,7 @@ export class LLMService {
 
         if (response.ok) {
           const data = await response.json();
-          const responseText = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
+          const responseText = this.#extractCandidateText(data);
           if (responseText) {
             return {
               content: responseText,
@@ -256,7 +256,7 @@ export class LLMService {
         continue; // Loop: LLM sees all results and responds or calls more tools
       }
 
-      const text = candidate?.content?.parts?.[0]?.text || '';
+      const text = this.#extractCandidateText(data);
       return {
         content: text,
         modelName: this.defaultModel,
@@ -305,7 +305,7 @@ export class LLMService {
 
       if (response.ok) {
         const data = await response.json();
-        const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+        const rawText = this.#extractCandidateText(data) || '{}';
         const parsed = this.#tryParseJson(rawText);
         if (parsed !== null) {
           logger.debug('LLMService.generateJsonExtraction: JSON mode success', {
@@ -331,7 +331,7 @@ export class LLMService {
 
       if (response.ok) {
         const data = await response.json();
-        const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+        const rawText = this.#extractCandidateText(data) || '{}';
         const parsed = this.#tryParseJson(rawText);
         if (parsed !== null) {
           logger.debug('LLMService.generateJsonExtraction: text fallback success', { fields: Object.keys(parsed) });
@@ -390,7 +390,7 @@ Do not diagnose. Write in third person (e.g. "Patient reported...").`,
 
       if (response.ok) {
         const data = await response.json();
-        return data.candidates?.[0]?.content?.parts?.[0]?.text || 'Summary unavailable.';
+        return this.#extractCandidateText(data) || 'Summary unavailable.';
       }
     } catch (err) {
       logger.warn('LLMService.generateSummary failed', { error: err.message });
@@ -459,7 +459,7 @@ Respond in valid JSON only.`;
       const response = await this.#callGemini(this.endpointUrl, requestBody);
       if (response.ok) {
         const data = await response.json();
-        const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+        const rawText = this.#extractCandidateText(data) || '{}';
         const parsed = this.#tryParseJson(rawText);
         if (parsed) return parsed;
       }
@@ -470,6 +470,16 @@ Respond in valid JSON only.`;
   }
 
   // ── Private helpers ────────────────────────────────────────────────────────
+
+  #extractCandidateText(data) {
+    const parts = data?.candidates?.[0]?.content?.parts;
+    if (!Array.isArray(parts)) return '';
+    return parts
+      .filter((p) => p && typeof p.text === 'string' && !p.thought)
+      .map((p) => p.text)
+      .join('')
+      .trim();
+  }
 
   #buildContents(messages) {
     const filtered = (messages || []).filter(
