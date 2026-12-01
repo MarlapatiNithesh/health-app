@@ -75,6 +75,7 @@ import { WellnessService } from '../modules/wellness/wellness.service.js';
 import { NotificationRepository } from '../modules/notification/notification.repository.js';
 import { NotificationService } from '../modules/notification/notification.service.js';
 import { NotificationController } from '../modules/notification/notification.controller.js';
+import { DailyChronoService } from '../modules/notification/daily-chrono.service.js';
 
 /**
  * The composition root: creates every repository, service and controller once and wires them together.
@@ -163,7 +164,7 @@ export function buildContainer(config) {
   });
   const medicationService = new MedicationService({
     medicationRepo, memberRepo, caregiverRepo, appointmentService, clinicalService: medibot.resolve('clinicalService'),
-    settingsService, notificationRepo, now: config.now,
+    settingsService, notificationRepo, taskRepo, nutritionRepo, now: config.now,
     packLookup: (name, dose, form) => medicineVision.packSize({ name, dose, form }).then((r) => (r.known && r.packSize ? { count: Math.round(r.packSize) } : null)).catch(() => null),
   });
   const caregiverService = new CaregiverService({ caregiverRepo });
@@ -179,7 +180,7 @@ export function buildContainer(config) {
     emergencyRepo, settingsService, caregiverRepo, medicationRepo, recordsRepo, vitalsRepo, emailService, notificationRepo, notificationService, now: config.now,
   });
   const nutritionService = new NutritionService({
-    nutritionRepo, vitalsRepo, settingsService, recognizeText: config.recognizeText ?? recognizeImageText,
+    nutritionRepo, vitalsRepo, taskRepo, settingsService, recognizeText: config.recognizeText ?? recognizeImageText,
     lookupProduct: config.lookupProduct, foodVision: config.foodVision ?? new FoodVisionClient(),
     foodDatabase: config.foodDatabase ?? new UsdaFoodDatabase(), notificationRepo, notificationService, now: config.now,
   });
@@ -288,7 +289,8 @@ export function buildContainer(config) {
     }
   };
   guardianService.notifier.afterEnrol = (memberId) => guardianAlerts.checkMember(memberId);
-  const doseEscalation = new DoseEscalationService({ medicationRepo, caregiverRepo, notificationRepo, emailService, now: config.now });
+  const doseEscalation = new DoseEscalationService({ medicationRepo, taskRepo, caregiverRepo, notificationRepo, emailService, now: config.now });
+  const dailyChrono = new DailyChronoService({ pool, medicationRepo, taskRepo, vitalsRepo, nutritionRepo, notificationRepo, now: config.now });
   notificationService.onEvaluateTelemetry = (memberId) => guardianService.getWatching(memberId);
   notificationService.getDietDay = (memberId) => nutritionService.getDay(memberId);
   healthService.notificationDispatchService = notificationService;
@@ -345,5 +347,6 @@ export function buildContainer(config) {
     notificationService,
     guardianAlerts,
     doseEscalation,
+    dailyChrono,
   };
 }

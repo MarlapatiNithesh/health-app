@@ -23,10 +23,14 @@ export class ClinicalTriageMapper {
     homeRemedies = [],
     ayurvedicRemedies = [],
   }) {
-    const activeQuestion = interactiveQuestion || nextQuestionEnvelope || (interactiveQuestions?.[0] ?? null);
-    const activeQuestions = Array.isArray(interactiveQuestions) && interactiveQuestions.length > 0
+    const rawActive = interactiveQuestion || nextQuestionEnvelope || (interactiveQuestions?.[0] ?? null);
+    const activeQuestion = rawActive && !rawActive.type
+      ? { ...rawActive, type: rawActive.question_type || 'single_choice' }
+      : rawActive;
+    const rawList = Array.isArray(interactiveQuestions) && interactiveQuestions.length > 0
       ? interactiveQuestions
       : (activeQuestion ? [activeQuestion] : []);
+    const activeQuestions = rawList.map((q) => (q && !q.type ? { ...q, type: q.question_type || 'single_choice' } : q));
 
     const dto = {
       encounterId,

@@ -8,9 +8,11 @@ export function MobileShell({
   setCurrentTab,
   openSosModal,
   openNotificationsModal,
-  unreadNotifications = 0,
+  unreadNotifications,
+  unreadNotifCount,
   children,
 }) {
+  const badgeCount = Number(unreadNotifCount ?? unreadNotifications ?? 0);
   const { member } = useAuth();
   const [isSimulatorFrame, setIsSimulatorFrame] = useState(true);
   const avatarSrc = typeof member?.avatarUrl === 'string'
@@ -106,9 +108,9 @@ export function MobileShell({
               title="FitSure Notifications & Voice Alerts"
             >
               <span className="material-symbols-outlined text-[18px]">notifications</span>
-              {unreadNotifications > 0 && (
+              {badgeCount > 0 && (
                 <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-red-600 text-white text-[9px] font-black flex items-center justify-center border border-white">
-                  {unreadNotifications > 9 ? '9+' : unreadNotifications}
+                  {badgeCount > 9 ? '9+' : badgeCount}
                 </span>
               )}
             </button>

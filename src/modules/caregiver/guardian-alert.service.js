@@ -50,7 +50,7 @@ export class GuardianAlertService {
 
   async #checkMember(memberId) {
     const status = await this.guardians.getStatus(memberId);
-    const breaches = status.breached.filter((b) => b.key !== 'missed_medication');
+    const breaches = status.breached.filter((b) => b.key !== 'missed_medication' && b.key !== 'missed_meal');
     if (breaches.length === 0) return 0;
 
     const [guardians, member] = await Promise.all([this.repo.listGuardians(memberId), this.members.getMemberName(memberId)]);

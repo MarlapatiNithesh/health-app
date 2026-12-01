@@ -1,5 +1,5 @@
 import { ApplicationError } from '../../errors/application-error.js';
-import { ML_PER_GLASS } from '../../constants/vitals.js';
+import { DEFAULT_MISSED_MEAL, DEFAULT_SLEEP_SCHEDULE, ML_PER_GLASS } from '../../constants/vitals.js';
 import { medicationDto } from '../../domain/medication.js';
 import { localDate } from '../../util/time.js';
 
@@ -57,16 +57,22 @@ export class AlarmService {
     const hydration = { ...DEFAULT_HYDRATION, ...(stored?.hydration ?? {}) };
     const caregiver = contacts;
 
+    const sleepSchedule = { ...DEFAULT_SLEEP_SCHEDULE, fastingStartsAt, ...(stored?.sleepSchedule ?? {}) };
+    const preReminderMinutes = stored?.preReminderMinutes ?? 15;
+    const missedMealTrigger = stored?.guardianTriggers?.missed_meal;
+
     return {
       smartChimes: stored?.smartChimes ?? true,
       nextUp,
       medicationAlarms,
       mealWindows: Object.fromEntries(Object.entries(mealWindows).map(([k, w]) => [k, { ...w, isDefault: !savedWindows[k] }])),
       fasting: {
-        startsAt: fastingStartsAt,
-        startsInMinutes: (toMinutes(fastingStartsAt) - nowMin + 1440) % 1440,
-        isDefault: !savedFasting,
+        startsAt: sleepSchedule.fastingStartsAt || fastingStartsAt,
+        startsInMinutes: (toMinutes(sleepSchedule.fastingStartsAt || fastingStartsAt) - nowMin + 1440) % 1440,
+        isDefault: !savedFasting && !stored?.sleepSchedule?.fastingStartsAt,
       },
+      sleepSchedule: { ...sleepSchedule, isDefault: !stored?.sleepSchedule || Object.keys(stored.sleepSchedule).length === 0 },
+      preReminderMinutes,
       hydration: {
         ...hydration, glassesToday: Math.round(((totals.hydration ?? 0) / ML_PER_GLASS) * 10) / 10,
         targetGlasses: nutritionTarget ?? 8, isDefault: !stored?.hydration,
@@ -76,6 +82,10 @@ export class AlarmService {
         enabled: settings.missedDose.enabled && settings.missedDose.notifyCaregiverAfterMinutes != null,
         afterMinutes: settings.missedDose.notifyCaregiverAfterMinutes,
         caregiver: caregiver && { id: caregiver.id, name: caregiver.name },
+      },
+      missedMealEscalation: {
+        enabled: missedMealTrigger?.enabled ?? DEFAULT_MISSED_MEAL.enabled,
+        afterMinutes: missedMealTrigger?.threshold ?? DEFAULT_MISSED_MEAL.notifyGuardianAfterMinutes,
       },
       timeZone,
     };
@@ -122,6 +132,28 @@ export class AlarmService {
       const merged = { ...DEFAULT_GLUCOSE_ALARM, ...(stored.glucoseAlarm ?? {}), ...body.glucoseAlarm };
       if (merged.lowBelow >= merged.highAbove) throw invalid('glucoseAlarm.lowBelow', 'Must be lower than the high limit');
       sections.glucoseAlarm = { ...(stored.glucoseAlarm ?? {}), ...body.glucoseAlarm };
+    }
+
+    if (body.sleepSchedule) {
+      sections.sleepSchedule = { ...(stored.sleepSchedule ?? {}), ...body.sleepSchedule };
+      if (body.sleepSchedule.fastingStartsAt) {
+        sections.mealWindows = { ...(sections.mealWindows ?? stored.mealWindows ?? {}), fastingStartsAt: body.sleepSchedule.fastingStartsAt };
+      }
+    }
+
+    if (body.preReminderMinutes !== undefined) {
+      sections.preReminderMinutes = body.preReminderMinutes;
+    }
+
+    if (body.missedMealEscalation) {
+      const existingTriggers = stored.guardianTriggers ?? {};
+      sections.guardianTriggers = {
+        ...existingTriggers,
+        missed_meal: {
+          enabled: body.missedMealEscalation.enabled ?? existingTriggers.missed_meal?.enabled ?? true,
+          threshold: body.missedMealEscalation.afterMinutes ?? existingTriggers.missed_meal?.threshold ?? DEFAULT_MISSED_MEAL.notifyGuardianAfterMinutes,
+        },
+      };
     }
 
     if (Object.keys(sections).length) await this.repo.saveAlarmSettings(memberId, sections);

@@ -25,4 +25,16 @@ export const alarmSettingsBody = z.object({
   escalation: z.object({
     enabled: z.boolean(), afterMinutes: z.number().int().min(5).max(240), caregiverContactId: z.string().uuid().nullable(),
   }).partial().strict(),
+  sleepSchedule: z.object({
+    enabled: z.boolean(),
+    fastingStartsAt: clockTime,
+    bedtime: clockTime,
+    wakeTime: clockTime,
+    quietHoursEnabled: z.boolean(),
+  }).partial().strict(),
+  preReminderMinutes: z.number().int().min(0).max(60),
+  missedMealEscalation: z.object({
+    enabled: z.boolean(),
+    afterMinutes: z.number().int().min(15).max(240),
+  }).partial().strict(),
 }).partial().strict().refine((body) => Object.keys(body).length > 0, 'Send at least one setting');

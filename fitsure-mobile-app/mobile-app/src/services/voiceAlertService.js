@@ -1,10 +1,7 @@
 /**
- * FitSure AI Voice Alert & Speech Assistant Service
- * Provides clear, gentle voice notifications & two-way voice control in the user's easy language:
- * 1. Earcon audio chimes (Web Audio API)
- * 2. Native Android/iOS TextToSpeech bridge (with browser SpeechSynthesis fallback)
- * 3. Easy multi-language medicine, alert, and emergency announcements
- * 4. Voice command recognition (Taken / Snooze / Skip / SOS / Read)
+ * FitSure AI Bilingual & Multi-Language Voice Alert & Speech Action Service
+ * Combines 9-language Indian TTS + Native Android hardware TextToSpeech bridge +
+ * bilingual English/Hindi two-way voice confirmation ("Taken" / "ले लिया" / "Not Taken").
  */
 import { isNative, toNative } from '../native/nativeBridge';
 
@@ -159,6 +156,16 @@ function pickBestWebVoice(voices = [], meta) {
   return best;
 }
 
+const SETTINGS_KEY = 'fitsure:voice_settings';
+export const VOICE_SETTINGS_EVENT = 'fitsure:voice-settings-changed';
+
+const DEFAULT_SETTINGS = {
+  enabled: true,
+  autoPlayOnPush: true,
+  autoListen: true,
+  language: 'en', // 'en' | 'hi'
+};
+
 class VoiceAlertService {
   constructor() {
     this.audioCtx = null;
@@ -175,8 +182,59 @@ class VoiceAlertService {
     }
   }
 
+  getSettings() {
+    const fallbackLang = this.getLanguage();
+    const fallbackEnabled = this.isVoiceEnabled();
+    if (typeof window === 'undefined') return { ...DEFAULT_SETTINGS, language: fallbackLang, enabled: fallbackEnabled };
+    try {
+      const raw = window.localStorage.getItem(SETTINGS_KEY);
+      if (!raw) return { ...DEFAULT_SETTINGS, language: fallbackLang, enabled: fallbackEnabled };
+      const parsed = JSON.parse(raw);
+      const nextLang = parsed?.language && LANG_MAP[parsed.language] ? parsed.language : fallbackLang;
+      return {
+        ...DEFAULT_SETTINGS,
+        enabled: fallbackEnabled,
+        ...parsed,
+        language: nextLang,
+      };
+    } catch {
+      return { ...DEFAULT_SETTINGS, language: fallbackLang, enabled: fallbackEnabled };
+    }
+  }
+
+  saveSettings(patch = {}) {
+    const current = this.getSettings();
+    const nextLangRaw = patch?.language ?? current.language;
+    const nextLang = LANG_MAP[nextLangRaw] ? nextLangRaw : 'en';
+    const next = {
+      ...current,
+      ...patch,
+      language: nextLang,
+    };
+    const meta = this.getLanguageMeta(next.language);
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
+        window.localStorage.setItem(LANG_KEY, next.language);
+        window.localStorage.setItem(ENABLED_KEY, String(Boolean(next.enabled)));
+        if (isNative) toNative('SAVE_VOICE_SETTINGS', { enabled: Boolean(next.enabled), languageTag: meta.tag });
+        if (!next.enabled) this.stopSpeaking();
+        window.dispatchEvent(new CustomEvent(VOICE_SETTINGS_EVENT, { detail: next }));
+        window.dispatchEvent(new CustomEvent('fitsure:voice-settings', { detail: { language: next.language, enabled: Boolean(next.enabled) } }));
+      } catch {
+        // ignore storage quota errors
+      }
+    }
+    return next;
+  }
+
   getLanguage() {
     try {
+      const raw = window.localStorage.getItem(SETTINGS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed?.language && LANG_MAP[parsed.language]) return parsed.language;
+      }
       const saved = localStorage.getItem(LANG_KEY);
       if (saved && LANG_MAP[saved]) return saved;
     } catch {}
@@ -184,12 +242,7 @@ class VoiceAlertService {
   }
 
   setLanguage(code) {
-    const clean = LANG_MAP[code] ? code : 'en';
-    const meta = this.getLanguageMeta(clean);
-    try { localStorage.setItem(LANG_KEY, clean); } catch {}
-    if (isNative) toNative('SAVE_VOICE_SETTINGS', { enabled: this.isVoiceEnabled(), languageTag: meta.tag });
-    try { window.dispatchEvent(new CustomEvent('fitsure:voice-settings', { detail: { language: clean, enabled: this.isVoiceEnabled() } })); } catch {}
-    return clean;
+    return this.saveSettings({ language: code }).language;
   }
 
   getLanguageMeta(code = this.getLanguage()) {
@@ -198,6 +251,11 @@ class VoiceAlertService {
 
   isVoiceEnabled() {
     try {
+      const raw = window.localStorage.getItem(SETTINGS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (typeof parsed?.enabled === 'boolean') return parsed.enabled;
+      }
       const v = localStorage.getItem(ENABLED_KEY);
       return v === null ? true : v === 'true';
     } catch {
@@ -206,13 +264,7 @@ class VoiceAlertService {
   }
 
   setVoiceEnabled(enabled) {
-    const flag = Boolean(enabled);
-    const meta = this.getLanguageMeta();
-    try { localStorage.setItem(ENABLED_KEY, String(flag)); } catch {}
-    if (isNative) toNative('SAVE_VOICE_SETTINGS', { enabled: flag, languageTag: meta.tag });
-    if (!flag) this.stopSpeaking();
-    try { window.dispatchEvent(new CustomEvent('fitsure:voice-settings', { detail: { language: this.getLanguage(), enabled: flag } })); } catch {}
-    return flag;
+    return this.saveSettings({ enabled: Boolean(enabled) }).enabled;
   }
 
   getTemplate(code = this.getLanguage()) {
@@ -247,7 +299,7 @@ class VoiceAlertService {
     return t.general(title, body);
   }
 
-  // ── 1. Web Audio Earcons ──────────────────────────────────────────────────
+  // ── 1. Web Audio Earcons (Zero asset dependency) ───────────────────────────
 
   getAudioContext() {
     if (!this.audioCtx && typeof window !== 'undefined') {
@@ -309,9 +361,65 @@ class VoiceAlertService {
     }
   }
 
-  // ── 2. Text-to-Speech (Native Android TTS + Browser Web Speech) ───────────
+  // ── 2. Bilingual Prompt Builder & Speech Synthesis (Native + Browser TTS) ─
 
-  speak(text, { languageCode = this.getLanguage(), rate = 0.92, pitch = 1.0, delayMs = 0, onEnd = null } = {}) {
+  buildPrompt({ type = 'medicine', title = '', subtitle = '', lang } = {}) {
+    const activeLang = lang || this.getSettings().language;
+    const cleanTitle = stripEmojiAndTags(String(title || '').replace(/^Time for\s+/i, '').trim());
+    const cleanSub = stripEmojiAndTags(subtitle || '');
+
+    if (activeLang === 'hi') {
+      if (type === 'meal') {
+        return `भोजन का समय हो गया है: ${cleanTitle}। ${cleanSub || 'कृपया संतुलित भोजन और पानी लें'}। हो जाने पर 'हो गया' या 'Done' बोलें।`;
+      }
+      if (type === 'emergency') {
+        return `आपातकालीन स्वास्थ्य चेतावनी: ${cleanTitle}। ${cleanSub || ''}। मदद के लिए 'मदद' बोलें या एस ओ एस बटन दबाएँ।`;
+      }
+      return `आपकी दवाई ${cleanTitle} लेने का समय हो गया है। ${cleanSub || 'कृपया पानी के साथ लें'}। दवाई लेने के बाद 'ले लिया' या 'Taken' बोलें, या 'Snooze' बोलें।`;
+    }
+    if (TEMPLATES[activeLang] && activeLang !== 'en') {
+      const t = TEMPLATES[activeLang];
+      if (type === 'emergency') return t.emergency(cleanTitle, cleanSub);
+      if (type === 'meal') return t.general(cleanTitle, cleanSub);
+      return t.medicine(cleanTitle, cleanSub);
+    }
+    if (type === 'meal') {
+      return `Time for your meal: ${cleanTitle}. ${cleanSub || 'Remember your water and balanced nutrition'}. Say 'Done' or 'Snooze'.`;
+    }
+    if (type === 'emergency') {
+      return `Emergency alert: ${cleanTitle}. ${cleanSub || ''}. Say 'Help' or tap SOS to dispatch your guardian circle immediately.`;
+    }
+    return `Time for your ${cleanTitle}. ${cleanSub || 'Please take with water'}. Say 'Taken' to mark as taken, or say 'Snooze'.`;
+  }
+
+  buildReplySpeech(command, { title = '', lang } = {}) {
+    const activeLang = lang || this.getSettings().language;
+    const cleanTitle = stripEmojiAndTags(String(title || '').replace(/^Time for\s+/i, '').trim());
+
+    if (activeLang === 'hi') {
+      if (command === 'TAKE') return `धन्यवाद। ${cleanTitle} दर्ज कर लिया गया है।`;
+      if (command === 'NOT_TAKEN') return `ठीक है, दवाई अभी नहीं ली गई है। मैं 15 मिनट बाद फिर याद दिलाऊँगी।`;
+      if (command === 'SNOOZE') return `ठीक है, मैं 15 मिनट बाद फिर याद दिलाऊँगी।`;
+      if (command === 'SKIP') return `दवाई आज के लिए छोड़ दी गई है।`;
+      if (command === 'SOS') return `आपातकालीन सहायता सक्रिय। आपके अभिभावकों को तुरंत सूचित किया जा रहा है।`;
+      return '';
+    }
+    if (TEMPLATES[activeLang] && activeLang !== 'en') {
+      const t = TEMPLATES[activeLang];
+      if (command === 'TAKE') return t.takenConfirm(cleanTitle);
+      if (command === 'NOT_TAKEN' || command === 'SNOOZE') return t.snoozeConfirm();
+      if (command === 'SKIP') return t.skipConfirm();
+      if (command === 'SOS') return t.sosConfirm();
+    }
+    if (command === 'TAKE') return `Marked ${cleanTitle} as taken. Great job!`;
+    if (command === 'NOT_TAKEN') return `Okay, not marked as taken. I will remind you again in 15 minutes.`;
+    if (command === 'SNOOZE') return `Okay, I will remind you again in 15 minutes.`;
+    if (command === 'SKIP') return `Dose marked as skipped for today.`;
+    if (command === 'SOS') return `Emergency protocol activated. Alerting your designated guardians now.`;
+    return '';
+  }
+
+  speak(text, { lang, languageCode, rate = 0.92, pitch = 1.02, delayMs = 0, onEnd = null } = {}) {
     const cleanText = stripEmojiAndTags(text);
     if (!cleanText) {
       onEnd?.();
@@ -321,10 +429,10 @@ class VoiceAlertService {
       clearTimeout(this.speakDelayTimer);
       this.speakDelayTimer = null;
     }
-    const meta = this.getLanguageMeta(languageCode);
+    const resolvedLang = lang || languageCode || this.getSettings().language;
+    const meta = this.getLanguageMeta(resolvedLang);
 
     const dispatchSpeech = () => {
-      // On Pixel/Android native shell, speak via native Android TextToSpeech for crisp hardware audio
       if (isNative) {
         toNative('SPEAK_TEXT', { text: cleanText, languageTag: meta.tag, rate });
         if (onEnd) {
@@ -339,6 +447,7 @@ class VoiceAlertService {
         return;
       }
 
+      let fallbackTimer = null;
       try {
         this.speechSynthesis.cancel();
         const utterance = new window.SpeechSynthesisUtterance(cleanText);
@@ -352,12 +461,26 @@ class VoiceAlertService {
         if (bestVoice) utterance.voice = bestVoice;
 
         if (onEnd) {
-          utterance.onend = onEnd;
-          utterance.onerror = onEnd;
+          let called = false;
+          const done = () => {
+            if (called) return;
+            called = true;
+            if (fallbackTimer) clearTimeout(fallbackTimer);
+            onEnd();
+          };
+          utterance.onend = done;
+          utterance.onerror = done;
+          const maxWaitMs = Math.min(11000, Math.max(2500, cleanText.length * 100));
+          fallbackTimer = setTimeout(done, maxWaitMs);
         }
+
         this.speechSynthesis.speak(utterance);
+        if (this.speechSynthesis.paused) {
+          this.speechSynthesis.resume();
+        }
       } catch (e) {
         console.warn('Speech synthesis failed:', e);
+        if (fallbackTimer) clearTimeout(fallbackTimer);
         onEnd?.();
       }
     };
@@ -405,44 +528,55 @@ class VoiceAlertService {
     return Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
   }
 
-  startListening({ onTranscript, onCommand, onTimeout, onError, timeoutSeconds = 8, languageCode = this.getLanguage() }) {
+  startListening({ lang, languageCode, onTranscript, onCommand, onTimeout, onError, timeoutSeconds = 8 }) {
     if (!this.isSpeechRecognitionSupported()) {
       onError?.(new Error('Voice microphone is not supported in this view.'));
       return;
     }
 
     this.stopListening();
+    const activeLang = lang || languageCode || this.getSettings().language;
+
+    let settled = false;
 
     try {
       const SpeechRecognitionClass = window.SpeechRecognition || window.webkitSpeechRecognition;
       this.recognition = new SpeechRecognitionClass();
       this.recognition.continuous = false;
       this.recognition.interimResults = true;
-      this.recognition.lang = this.getLanguageMeta(languageCode).tag;
+      this.recognition.lang = this.getLanguageMeta(activeLang).tag;
 
       this.isListening = true;
 
       this.listenTimer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
         this.stopListening();
         onTimeout?.();
       }, timeoutSeconds * 1000);
 
       this.recognition.onresult = (event) => {
+        if (settled) return;
         let transcript = '';
-        for (let i = event.resultIndex; i < event.results.length; i += 1) {
-          transcript += event.results[i][0].transcript;
+        for (let i = 0; i < event.results.length; i += 1) {
+          transcript += `${event.results[i][0].transcript} `;
         }
         const cleaned = transcript.trim().toLowerCase();
         onTranscript?.(cleaned);
 
         const command = this.parseCommand(cleaned);
         if (command) {
+          settled = true;
           this.stopListening();
           onCommand?.(command, cleaned);
         }
       };
 
       this.recognition.onerror = (err) => {
+        console.debug('Speech recognition error:', err);
+        if (settled) return;
+        settled = true;
+        this.stopListening();
         onError?.(err);
       };
 
@@ -452,7 +586,12 @@ class VoiceAlertService {
 
       this.recognition.start();
     } catch (err) {
-      onError?.(err);
+      console.warn('Speech recognition start failed:', err);
+      if (!settled) {
+        settled = true;
+        this.stopListening();
+        onError?.(err);
+      }
     }
   }
 
@@ -461,30 +600,66 @@ class VoiceAlertService {
       clearTimeout(this.listenTimer);
       this.listenTimer = null;
     }
-    if (this.recognition && this.isListening) {
-      try { this.recognition.stop(); } catch {}
+    if (this.recognition) {
+      try {
+        if (this.isListening) this.recognition.stop();
+      } catch {}
       this.recognition = null;
     }
     this.isListening = false;
   }
 
+  // ── 4. Bilingual & Multi-Language Voice Command Classifier ──────────────
+
   parseCommand(text = '') {
     const t = String(text || '').toLowerCase().trim();
-    if (/\b(taken|take|took|done|yes|already taken|had it|finished|marked|haan|ha|le li|kha li|eduthen|teesukunnanu)\b/i.test(t)) {
-      return 'TAKE';
-    }
-    if (/\b(snooze|later|remind me later|10 minutes|15 minutes|wait|baad|later|appuram)\b/i.test(t)) {
-      return 'SNOOZE';
-    }
-    if (/\b(skip|not today|skip it|cancel|stopped|chhodo)\b/i.test(t)) {
+    if (!t) return null;
+
+    // 1. Skip / Refuse explicitly
+    if (
+      /\b(skip|not today|skip it|cancel|stopped)\b/i.test(t) ||
+      /(छोड़ो|स्किप|नहीं लेना|chhodo)/i.test(t)
+    ) {
       return 'SKIP';
     }
-    if (/\b(help|emergency|call guardian|doctor|sos|call family|chest pain|bachao|madad)\b/i.test(t)) {
+
+    // 2. Not Taken / Not Yet / No (MUST be checked BEFORE TAKE!)
+    if (
+      /\b(not taken|not take|not done|didn't take|did not take|haven't taken|have not taken|not yet|don't mark|dont mark|no|nope)\b/i.test(t) ||
+      /(नहीं लिया|नहीं ली|नही लिया|नही ली|अभी नहीं|अभी नही|नहीं खाया|नहीं खाई|नहीं हुआ|नहीं|नही|nahi liya|nahi li|abhi nahi|nahi)/i.test(t)
+    ) {
+      return 'NOT_TAKEN';
+    }
+
+    // 3. Snooze / Later
+    if (
+      /\b(snooze|later|remind me later|10 minutes|15 minutes|wait|after some time|remind later|baad|appuram)\b/i.test(t) ||
+      /(बाद में|रुको|थोड़ी देर|स्नूज़|baad mein|ruko|thodi der)/i.test(t)
+    ) {
+      return 'SNOOZE';
+    }
+
+    // 4. Emergency / Guardian SOS
+    if (
+      /\b(help|emergency|call guardian|doctor|sos|call family|chest pain)\b/i.test(t) ||
+      /(मदद|बचाओ|आपातकालीन|डॉक्टर|madad|bachao)/i.test(t)
+    ) {
       return 'SOS';
     }
+
+    // 5. Read / Tell alerts
     if (/\b(read|speak|tell me|alerts|notifications|what is due|kya lena|padho)\b/i.test(t)) {
       return 'READ';
     }
+
+    // 6. Mark as Taken (English + Hindi / Hinglish + regional phrases)
+    if (
+      /\b(taken|take|took|took it|done|yes|already taken|had it|finished|marked|ok|okay|eduthen|teesukunnanu)\b/i.test(t) ||
+      /(ले लिया|ले ली|लिया|ली है|खा लिया|खाई|हो गया|हाँ|हां|ठीक है|दवाई ले ली|le liya|le li|le li|kha liya|kha li|ho gaya|haan)/i.test(t)
+    ) {
+      return 'TAKE';
+    }
+
     return null;
   }
 }

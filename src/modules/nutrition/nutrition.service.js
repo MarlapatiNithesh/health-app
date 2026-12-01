@@ -27,11 +27,12 @@ export async function lookupOpenFoodFacts(code, fetchImpl = fetch) {
 
 export class NutritionService {
   constructor({
-    nutritionRepo, vitalsRepo, settingsService, recognizeText, lookupProduct = lookupOpenFoodFacts,
+    nutritionRepo, vitalsRepo, taskRepo = null, settingsService, recognizeText, lookupProduct = lookupOpenFoodFacts,
     foodVision = null, foodDatabase = null, notificationRepo = null, notificationService = null, now = () => new Date(),
   }) {
     this.repo = nutritionRepo;
     this.vitalsRepo = vitalsRepo;
+    this.taskRepo = taskRepo;
     this.settings = settingsService;
     this.recognizeText = recognizeText;
     this.lookupProduct = lookupProduct;
@@ -143,6 +144,9 @@ export class NutritionService {
     const meal = await this.repo.createMeal(memberId, {
       ...body, loggedAt, forDate, mealType: body.mealType ?? mealTypeForTime(hour, minute),
     });
+    if (this.taskRepo) {
+      await this.taskRepo.markMealCompletedForDate(memberId, forDate, meal.mealType, loggedAt).catch(() => {});
+    }
     const day = await this.getDay(memberId, forDate);
     const allergyWarnings = await this.#allergyWarnings(memberId, body, '', { allergies: day.allergies });
     const dietWarnings = evaluateFoodForMember(body, day.dietPlan);

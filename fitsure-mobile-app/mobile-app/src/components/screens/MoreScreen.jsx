@@ -4,6 +4,7 @@ import { api } from '../../services/api';
 import { useLiveData } from '../../hooks/useLiveData';
 import { useDialog } from '../common/AppDialog';
 import { pickMedia } from '../../native/nativeMedia';
+import { voiceAlertService, VOICE_SETTINGS_EVENT } from '../../services/voiceAlertService';
 
 const bmiNote = (b) => (b == null ? '' : b < 18.5 ? 'Below healthy range' : b < 25 ? 'Healthy range' : b < 30 ? 'Above healthy range' : 'Well above healthy range');
 const initials = (n) => String(n || 'F').split(' ').map((w) => w[0]).slice(0, 2).join('').toUpperCase();
@@ -14,7 +15,7 @@ const card = 'bg-white rounded-2xl p-3.5 shadow-soft border border-neutral-100';
 const input = 'w-full rounded-xl border border-neutral-200 bg-neutral-50 px-3 py-2 text-xs font-semibold text-neutral-900 outline-none focus:border-[#97E432]';
 
 // More: my profile (photo, body), my doctors, my watch, my caregiver, my summary and sign out. Everything is the member's own saved data.
-export function MoreScreen({ openPdfModal, openLogoutModal }) {
+export function MoreScreen({ openPdfModal, openLogoutModal, onOpenScreen }) {
   const { member, updateMemberProfile, setMemberAvatar } = useAuth();
   const { confirm, notify } = useDialog();
   const { data, loading, reload } = useLiveData(async () => {
@@ -37,6 +38,37 @@ export function MoreScreen({ openPdfModal, openLogoutModal }) {
     : '';
   const [avatarBroken, setAvatarBroken] = useState(false);
   useEffect(() => { setAvatarBroken(false); }, [avatarSrc]);
+  const [voiceSettings, setVoiceSettings] = useState(() => voiceAlertService.getSettings());
+
+  useEffect(() => {
+    const sync = (e) => setVoiceSettings(e?.detail || voiceAlertService.getSettings());
+    window.addEventListener(VOICE_SETTINGS_EVENT, sync);
+    window.addEventListener('fitsure:voice-settings', sync);
+    return () => {
+      window.removeEventListener(VOICE_SETTINGS_EVENT, sync);
+      window.removeEventListener('fitsure:voice-settings', sync);
+    };
+  }, []);
+
+  const updateVoiceSetting = (patch) => {
+    const next = voiceAlertService.saveSettings(patch);
+    setVoiceSettings(next);
+  };
+
+  const triggerTestPushAndVoice = () => {
+    const isHi = voiceSettings.language === 'hi';
+    const testNotif = {
+      id: `test-push-${Date.now()}`,
+      category: 'medication_reminder',
+      priority: 'high',
+      title: isHi ? 'Metformin 500mg लेने का समय' : 'Time for Metformin 500mg',
+      body: isHi ? 'नाश्ते के बाद पानी के साथ 1 गोली लें' : 'Take 1 tablet after breakfast with water',
+      actionLabel: isHi ? 'दवाई ले ली' : 'Mark as taken',
+      createdAt: new Date().toISOString(),
+    };
+    window.dispatchEvent(new CustomEvent('newLiveNotification', { detail: testNotif }));
+    window.dispatchEvent(new CustomEvent('fitsure:trigger-voice-alert', { detail: testNotif }));
+  };
 
   const hub = data?.hub;
   const id = hub?.identity;
@@ -261,6 +293,105 @@ export function MoreScreen({ openPdfModal, openLogoutModal }) {
           <button type="button" onClick={toggleLow} className="w-full flex items-center justify-between rounded-xl border border-neutral-100 px-3 py-2 cursor-pointer text-left">
             <span className="text-[11px] font-semibold text-neutral-800">Tell them when my medicine is running low</span>
             <span className={`w-9 h-5 rounded-full p-0.5 transition ${lowOn ? 'bg-[#97E432]' : 'bg-neutral-300'}`}><span className={`block w-4 h-4 rounded-full bg-white transition ${lowOn ? 'translate-x-4' : ''}`} /></span>
+          </button>
+        )}
+      </div>
+
+      {/* Voice & Push Notification Settings */}
+      <div className={`${card} space-y-2.5`}>
+        <div className="flex items-center justify-between">
+          <div>
+            <h4 className="text-xs font-bold text-neutral-900">Voice &amp; Push Notifications</h4>
+            <p className="text-[10px] text-neutral-500">Spoken medicine alerts on homepage &amp; voice replies</p>
+          </div>
+          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-limeSoft text-emerald-900">
+            {voiceSettings.language === 'hi' ? 'हिंदी' : 'English'}
+          </span>
+        </div>
+
+        {/* Language Selector: English / Hindi */}
+        <div>
+          <p className="text-[10px] font-semibold text-neutral-500 mb-1">Voice Language</p>
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => updateVoiceSetting({ language: 'en' })}
+              className={chip(voiceSettings.language === 'en')}
+            >
+              English (India)
+            </button>
+            <button
+              type="button"
+              onClick={() => updateVoiceSetting({ language: 'hi' })}
+              className={chip(voiceSettings.language === 'hi')}
+            >
+              हिंदी (Hindi)
+            </button>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => updateVoiceSetting({ enabled: !voiceSettings.enabled })}
+          className="w-full flex items-center justify-between rounded-xl border border-neutral-100 px-3 py-2 cursor-pointer text-left"
+        >
+          <div>
+            <span className="text-[11px] font-semibold text-neutral-800 block">Spoken voice notifications</span>
+            <span className="text-[10px] text-neutral-400">Chime + voice instructions when alerts arrive</span>
+          </div>
+          <span className={`w-9 h-5 rounded-full p-0.5 transition shrink-0 ${voiceSettings.enabled ? 'bg-[#97E432]' : 'bg-neutral-300'}`}>
+            <span className={`block w-4 h-4 rounded-full bg-white transition ${voiceSettings.enabled ? 'translate-x-4' : ''}`} />
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => updateVoiceSetting({ autoPlayOnPush: !voiceSettings.autoPlayOnPush })}
+          className="w-full flex items-center justify-between rounded-xl border border-neutral-100 px-3 py-2 cursor-pointer text-left"
+        >
+          <div>
+            <span className="text-[11px] font-semibold text-neutral-800 block">Auto-pop on homepage</span>
+            <span className="text-[10px] text-neutral-400">Pop live banner &amp; voice prompt automatically</span>
+          </div>
+          <span className={`w-9 h-5 rounded-full p-0.5 transition shrink-0 ${voiceSettings.autoPlayOnPush ? 'bg-[#97E432]' : 'bg-neutral-300'}`}>
+            <span className={`block w-4 h-4 rounded-full bg-white transition ${voiceSettings.autoPlayOnPush ? 'translate-x-4' : ''}`} />
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => updateVoiceSetting({ autoListen: !voiceSettings.autoListen })}
+          className="w-full flex items-center justify-between rounded-xl border border-neutral-100 px-3 py-2 cursor-pointer text-left"
+        >
+          <div>
+            <span className="text-[11px] font-semibold text-neutral-800 block">Auto-listen for reply (8s)</span>
+            <span className="text-[10px] text-neutral-400">Say &ldquo;Taken&rdquo; / &ldquo;ले लिया&rdquo; or &ldquo;Snooze&rdquo;</span>
+          </div>
+          <span className={`w-9 h-5 rounded-full p-0.5 transition shrink-0 ${voiceSettings.autoListen ? 'bg-[#97E432]' : 'bg-neutral-300'}`}>
+            <span className={`block w-4 h-4 rounded-full bg-white transition ${voiceSettings.autoListen ? 'translate-x-4' : ''}`} />
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={triggerTestPushAndVoice}
+          className="w-full py-2 rounded-xl bg-limeSoft border border-limeBright/40 text-emerald-950 font-bold text-xs flex items-center justify-center gap-1.5 hover:bg-lime-100 active:scale-95 transition cursor-pointer"
+        >
+          <span className="material-symbols-outlined text-[16px]">volume_up</span>
+          <span>{voiceSettings.language === 'hi' ? 'पुश + आवाज़ अलर्ट टेस्ट करें' : 'Test Push + Voice Notification'}</span>
+        </button>
+
+        {typeof onOpenScreen === 'function' && (
+          <button
+            type="button"
+            onClick={() => onOpenScreen('clinical_alarms')}
+            className="w-full py-2 rounded-xl bg-neutral-50 border border-neutral-200 text-neutral-800 font-bold text-xs flex items-center justify-between px-3 hover:bg-neutral-100 active:scale-98 transition cursor-pointer"
+          >
+            <span className="flex items-center gap-1.5">
+              <span className="material-symbols-outlined text-[16px] text-emerald-700">schedule</span>
+              <span>Meal, Sleep &amp; 1-Hr Guardian Schedule</span>
+            </span>
+            <span className="material-symbols-outlined text-[16px] text-neutral-400">chevron_right</span>
           </button>
         )}
       </div>

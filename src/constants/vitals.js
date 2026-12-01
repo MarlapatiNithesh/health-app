@@ -14,10 +14,25 @@ export const ML_PER_GLASS = 250;
 
 export const DEFAULT_MISSED_DOSE = Object.freeze({
   enabled: true,
-  repeatEveryMinutes: 10,
+  repeatEveryMinutes: 15,
   repeatForMinutes: 60,
-  notifyCaregiverAfterMinutes: 30,
+  notifyCaregiverAfterMinutes: 60,
+  preReminderMinutes: 15,
   caregiverContactId: null,
+});
+
+export const DEFAULT_MISSED_MEAL = Object.freeze({
+  enabled: true,
+  notifyGuardianAfterMinutes: 60,
+  preReminderMinutes: 15,
+});
+
+export const DEFAULT_SLEEP_SCHEDULE = Object.freeze({
+  enabled: true,
+  fastingStartsAt: '21:30',
+  bedtime: '22:30',
+  wakeTime: '07:00',
+  quietHoursEnabled: true,
 });
 
 export const DEFAULT_EMERGENCY_NUMBER = '112';

@@ -39,6 +39,11 @@ export const carePaths = {
     summary: 'Snooze a dose reminder', tags: T, errors: [404, ...consent], params: [id], body: obj({ minutes: int({ minimum: 1, maximum: 180, default: 15 }) }),
   }) },
   '/me/care/doses/{id}/skip': { post: op({ summary: 'Skip a dose', tags: T, errors: [404, ...consent], params: [id] }) },
+  '/me/care/meals/{id}/complete': { post: op({ summary: 'Mark a scheduled meal task done', tags: T, errors: [404, ...consent], params: [id] }) },
+  '/me/care/meals/{id}/snooze': { post: op({
+    summary: 'Snooze a scheduled meal reminder', tags: T, errors: [404, ...consent], params: [id], body: obj({ minutes: int({ minimum: 1, maximum: 180, default: 15 }) }),
+  }) },
+  '/me/care/meals/{id}/skip': { post: op({ summary: 'Skip a scheduled meal task', tags: T, errors: [404, ...consent], params: [id] }) },
   '/me/care/history': { get: op({
     summary: 'Medicine history: every dose by day, with plain status words', tags: T, errors: [422, ...consent],
     description: 'Newest day first. A dose from an earlier day that was never taken is shown as missed. Includes a summary of doses taken and missed.',

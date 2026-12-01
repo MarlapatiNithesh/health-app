@@ -201,7 +201,7 @@ export class MedicationRepository {
               metadata = COALESCE(metadata, '{}'::jsonb) || '{"suppressReason":"dose_resolved"}'::jsonb,
               updated_at = now()
         WHERE member_id = $1 AND source_type = 'care_task' AND source_ref_id = $2
-          AND status IN ('pending', 'scheduled', 'deferred')`,
+          AND status NOT IN ('dismissed', 'suppressed')`,
       [memberId, doseId],
     );
     await client.query(

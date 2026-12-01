@@ -98,4 +98,172 @@ export class TaskRepository {
     );
     return rows[0] ?? null;
   }
+
+  /* ── Scheduled meal tasks ──────────────────────────────────────── */
+
+  async ensureMealTasks(memberId, forDate, timeZone, mealWindows, client = this.pool) {
+    const entries = Object.entries(mealWindows || {}).filter(([, w]) => w?.start && w?.end);
+    for (const [mealType, win] of entries) {
+      const label = `${mealType[0].toUpperCase()}${mealType.slice(1)}`;
+      const sourceKey = `meal:${mealType}:${forDate}`;
+      await client.query(
+        `INSERT INTO care_tasks
+           (member_id, kind, title, subtitle, status, priority, for_date, due_at, action_label, source_key, metadata)
+         VALUES (
+           $1, 'meal', $2, $3, 'pending', 'normal', $4::date,
+           ($4::date + $5::time) AT TIME ZONE $6::text,
+           'Mark Meal Done', $7, $8::jsonb
+         )
+         ON CONFLICT (member_id, source_key) WHERE source_key IS NOT NULL DO NOTHING`,
+        [
+          memberId,
+          label,
+          win.note || `Scheduled ${win.start} – ${win.end}`,
+          forDate,
+          win.start,
+          timeZone || 'UTC',
+          sourceKey,
+          JSON.stringify({
+            taskKind: 'meal',
+            mealType,
+            start: win.start,
+            end: win.end,
+            reminderMinutesBefore: win.reminderMinutesBefore ?? 15,
+          }),
+        ],
+      );
+    }
+
+    // Auto-complete any pending meal tasks today whose mealType was already logged in meal_logs
+    const { rows: doneRows } = await client.query(
+      `UPDATE care_tasks ct
+          SET status = 'done',
+              completed_at = COALESCE(ct.completed_at, now()),
+              metadata = ct.metadata - 'snoozedUntil',
+              updated_at = now()
+        WHERE ct.member_id = $1
+          AND ct.kind = 'meal'
+          AND ct.for_date = $2::date
+          AND ct.status = 'pending'
+          AND EXISTS (
+            SELECT 1 FROM meal_logs ml
+             WHERE ml.member_id = ct.member_id
+               AND ml.for_date = ct.for_date
+               AND lower(ml.meal_type) = lower(ct.metadata ->> 'mealType')
+          )
+        RETURNING ct.id`,
+      [memberId, forDate],
+    );
+    for (const row of doneRows) {
+      await this.suppressTaskReminders(memberId, row.id, client);
+    }
+  }
+
+  async listPendingMealsForDate(memberId, forDate, client = this.pool) {
+    const { rows } = await client.query(
+      `SELECT ${TASK_SELECT} FROM care_tasks
+        WHERE member_id = $1 AND kind = 'meal' AND for_date = $2::date AND status = 'pending'
+        ORDER BY due_at ASC`,
+      [memberId, forDate],
+    );
+    return rows;
+  }
+
+  async listOverdueMealTasks(now, { maxAgeMinutes = 360, limit = 500 } = {}, client = this.pool) {
+    const { rows } = await client.query(
+      `SELECT ct.id, ct.member_id AS "memberId", ct.title, ct.subtitle, ct.for_date::text AS "forDate",
+              ct.due_at AS "dueAt", ct.metadata,
+              m.timezone, m.full_name AS "fullName",
+              a.guardian_triggers AS "guardianTriggers",
+              EXISTS (
+                SELECT 1 FROM meal_logs ml
+                 WHERE ml.member_id = ct.member_id
+                   AND ml.for_date = ct.for_date
+                   AND lower(ml.meal_type) = lower(ct.metadata ->> 'mealType')
+              ) AS "alreadyLogged"
+         FROM care_tasks ct
+         JOIN members m ON m.id = ct.member_id
+         LEFT JOIN alarm_settings a ON a.member_id = ct.member_id
+        WHERE ct.kind = 'meal' AND ct.status = 'pending'
+          AND ct.due_at <= $1::timestamptz
+          AND ct.due_at > $1::timestamptz - make_interval(mins => $2::int)
+          AND m.status = 'active'
+        ORDER BY ct.due_at ASC
+        LIMIT $3`,
+      [now, maxAgeMinutes, limit],
+    );
+    return rows;
+  }
+
+  async completeMealTask(memberId, taskId, completedAt = new Date(), client = this.pool) {
+    const { rows } = await client.query(
+      `UPDATE care_tasks
+          SET status = 'done',
+              completed_at = COALESCE(completed_at, $3::timestamptz),
+              metadata = metadata - 'snoozedUntil',
+              updated_at = now()
+        WHERE member_id = $1 AND id = $2 AND kind = 'meal'
+        RETURNING ${TASK_SELECT}`,
+      [memberId, taskId, completedAt],
+    );
+    if (rows[0]) await this.suppressTaskReminders(memberId, taskId, client);
+    return rows[0] ?? null;
+  }
+
+  async snoozeMealTask(memberId, taskId, until, client = this.pool) {
+    const { rows } = await client.query(
+      `UPDATE care_tasks
+          SET metadata = metadata || jsonb_build_object('snoozedUntil', $3::timestamptz),
+              updated_at = now()
+        WHERE member_id = $1 AND id = $2 AND kind = 'meal' AND status = 'pending'
+        RETURNING ${TASK_SELECT}`,
+      [memberId, taskId, until],
+    );
+    if (rows[0]) await this.suppressTaskReminders(memberId, taskId, client);
+    return rows[0] ?? null;
+  }
+
+  async skipMealTask(memberId, taskId, client = this.pool) {
+    const { rows } = await client.query(
+      `UPDATE care_tasks
+          SET status = 'skipped', completed_at = NULL, metadata = metadata - 'snoozedUntil', updated_at = now()
+        WHERE member_id = $1 AND id = $2 AND kind = 'meal' AND status = 'pending'
+        RETURNING ${TASK_SELECT}`,
+      [memberId, taskId],
+    );
+    if (rows[0]) await this.suppressTaskReminders(memberId, taskId, client);
+    return rows[0] ?? null;
+  }
+
+  async markMealCompletedForDate(memberId, forDate, mealType, completedAt = new Date(), client = this.pool) {
+    if (!mealType) return null;
+    const { rows } = await client.query(
+      `UPDATE care_tasks
+          SET status = 'done',
+              completed_at = COALESCE(completed_at, $4::timestamptz),
+              metadata = metadata - 'snoozedUntil',
+              updated_at = now()
+        WHERE member_id = $1 AND kind = 'meal' AND for_date = $2::date
+          AND lower(metadata ->> 'mealType') = lower($3)
+          AND status = 'pending'
+        RETURNING ${TASK_SELECT}`,
+      [memberId, forDate, mealType, completedAt],
+    );
+    for (const row of rows) {
+      await this.suppressTaskReminders(memberId, row.id, client);
+    }
+    return rows[0] ?? null;
+  }
+
+  async suppressTaskReminders(memberId, taskId, client = this.pool) {
+    await client.query(
+      `UPDATE notifications
+          SET status = 'suppressed',
+              metadata = COALESCE(metadata, '{}'::jsonb) || '{"suppressReason":"task_resolved"}'::jsonb,
+              updated_at = now()
+        WHERE member_id = $1 AND source_type = 'care_task' AND source_ref_id = $2
+          AND status NOT IN ('dismissed', 'suppressed')`,
+      [memberId, taskId],
+    );
+  }
 }

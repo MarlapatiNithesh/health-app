@@ -2,7 +2,8 @@ import { withTransaction } from '../../database/pool.js';
 
 const ALARM_SELECT = `
   smart_chimes AS "smartChimes", medication_tones AS "medicationTones", meal_windows AS "mealWindows",
-  hydration, glucose_alarm AS "glucoseAlarm", guardian_triggers AS "guardianTriggers"
+  hydration, glucose_alarm AS "glucoseAlarm", guardian_triggers AS "guardianTriggers",
+  sleep_schedule AS "sleepSchedule", pre_reminder_minutes AS "preReminderMinutes"
 `;
 
 
@@ -30,6 +31,8 @@ export class AlarmRepository {
     if (sections.hydration !== undefined) add('hydration', JSON.stringify(sections.hydration), '::jsonb');
     if (sections.glucoseAlarm !== undefined) add('glucose_alarm', JSON.stringify(sections.glucoseAlarm), '::jsonb');
     if (sections.guardianTriggers !== undefined) add('guardian_triggers', JSON.stringify(sections.guardianTriggers), '::jsonb');
+    if (sections.sleepSchedule !== undefined) add('sleep_schedule', JSON.stringify(sections.sleepSchedule), '::jsonb');
+    if (sections.preReminderMinutes !== undefined) add('pre_reminder_minutes', sections.preReminderMinutes);
     await client.query(
       `INSERT INTO alarm_settings (${columns.join(', ')}) VALUES (${casts.join(', ')})
        ON CONFLICT (member_id) DO UPDATE SET ${updates.length ? `${updates.join(', ')}, ` : ''}updated_at = now()`,

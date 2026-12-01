@@ -284,7 +284,14 @@ export class NotificationRepository {
       conditions.push(`n.status = $${idx++}`);
       params.push(status);
     } else {
-      conditions.push(`n.status NOT IN ('suppressed', 'failed')`);
+      conditions.push(`n.status NOT IN ('dismissed', 'suppressed', 'failed')`);
+      conditions.push(`(n.scheduled_at IS NULL OR n.scheduled_at <= now())`);
+      conditions.push(`NOT EXISTS (
+        SELECT 1 FROM care_tasks ct
+        WHERE n.source_type = 'care_task'
+          AND ct.id::text = n.source_ref_id
+          AND ct.status IN ('done', 'skipped')
+      )`);
     }
     if (category) {
       conditions.push(`n.category = $${idx++}`);

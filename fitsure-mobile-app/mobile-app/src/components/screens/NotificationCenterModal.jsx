@@ -1,20 +1,21 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Bell, X, Zap, Droplets, Compass, Pill, Moon, CheckCircle2, RefreshCw, Sparkles, ShieldAlert, Check, Info, Volume2, VolumeX, Mic, Square } from 'lucide-react';
-import { api } from '../../services/api';
-import { voiceAlertService, VOICE_LANGUAGES } from '../../services/voiceAlertService';
+import { api, DATA_CHANGED_EVENT } from '../../services/api';
+import { voiceAlertService, VOICE_LANGUAGES, VOICE_SETTINGS_EVENT } from '../../services/voiceAlertService';
 import { GuardianOrderPortalModal } from './GuardianOrderPortalModal';
 
 function cleanBrandText(text = '') {
   return String(text || '').replace(/MediBot\s*Care/gi, 'FitSure Care').replace(/MediBot/gi, 'FitSure');
 }
 
-export function NotificationCenterModal({ isOpen, onClose, onOpenSos, onUnreadCountChange }) {
+export function NotificationCenterModal({ isOpen, onClose, onOpenSos, onUnreadCountChange, onVoiceTrigger }) {
   const [activeTab, setActiveTab] = useState('all'); // 'all', 'stream1', 'stream2', 'stream3', 'stream4'
   const [notifications, setNotifications] = useState([]);
   const [dueDoses, setDueDoses] = useState([]);
   const [loading, setLoading] = useState(false);
   const [syncingLive, setSyncingLive] = useState(false);
   const [feedbackToast, setFeedbackToast] = useState(null);
+  const [voiceSettings, setVoiceSettings] = useState(() => voiceAlertService.getSettings());
 
   // Voice Assistant Preferences & State
   const [voiceEnabled, setVoiceEnabled] = useState(() => voiceAlertService.isVoiceEnabled());
@@ -41,6 +42,21 @@ export function NotificationCenterModal({ isOpen, onClose, onOpenSos, onUnreadCo
     setFeedbackToast(msg);
     setTimeout(() => setFeedbackToast(null), 3500);
   };
+
+  useEffect(() => {
+    const sync = (e) => {
+      const next = e?.detail || voiceAlertService.getSettings();
+      setVoiceSettings(next);
+      setVoiceEnabled(Boolean(next.enabled));
+      if (next.language) setVoiceLang(next.language);
+    };
+    window.addEventListener(VOICE_SETTINGS_EVENT, sync);
+    window.addEventListener('fitsure:voice-settings', sync);
+    return () => {
+      window.removeEventListener(VOICE_SETTINGS_EVENT, sync);
+      window.removeEventListener('fitsure:voice-settings', sync);
+    };
+  }, []);
 
   const loadNotifications = useCallback(async () => {
     try {
@@ -81,14 +97,29 @@ export function NotificationCenterModal({ isOpen, onClose, onOpenSos, onUnreadCo
   }, [onUnreadCountChange]);
 
   useEffect(() => {
-    if (isOpen) {
-      loadNotifications();
-    } else {
+    if (!isOpen) {
       voiceAlertService.stopSpeaking();
       voiceAlertService.stopListening();
       setListeningVoice(false);
       setSpeakingId(null);
+      return;
     }
+    loadNotifications();
+    const s = voiceAlertService.getSettings();
+    setVoiceSettings(s);
+    setVoiceEnabled(Boolean(s.enabled));
+    setVoiceLang(s.language || 'en');
+    const refresh = () => loadNotifications();
+    window.addEventListener('fitsure:notifications-updated', refresh);
+    window.addEventListener('fitsure:notifications-changed', refresh);
+    window.addEventListener('fitsure:care-updated', refresh);
+    window.addEventListener(DATA_CHANGED_EVENT, refresh);
+    return () => {
+      window.removeEventListener('fitsure:notifications-updated', refresh);
+      window.removeEventListener('fitsure:notifications-changed', refresh);
+      window.removeEventListener('fitsure:care-updated', refresh);
+      window.removeEventListener(DATA_CHANGED_EVENT, refresh);
+    };
   }, [isOpen, loadNotifications]);
 
   // Vagal breathing cycle timer
@@ -275,7 +306,24 @@ export function NotificationCenterModal({ isOpen, onClose, onOpenSos, onUnreadCo
         return;
       }
 
-      // If this notification corresponds to a medication reminder, try logging any matching due dose too
+      // If this notification corresponds to a medication or meal care task:
+      if (notif.sourceType === 'care_task' && notif.sourceRefId && /take|taken|mark|done|ले लिया|खा लिया/i.test(label || '')) {
+        const isMeal = notif.metadata?.taskKind === 'meal' || notif.category === 'nutrition_reminder';
+        if (isMeal) {
+          await api.completeCareMeal(notif.sourceRefId);
+        } else {
+          await api.takeCareDose(notif.sourceRefId);
+        }
+        await api.recordNotificationEngagement(notif.id, 'dismissed').catch(() => {});
+        setNotifications((prev) => prev.filter((n) => n.id !== notif.id && n.sourceRefId !== notif.sourceRefId));
+        window.dispatchEvent(new CustomEvent('fitsure:dismiss-heads-up', { detail: { id: notif.id, sourceRefId: notif.sourceRefId } }));
+        window.dispatchEvent(new CustomEvent('fitsure:notifications-updated'));
+        window.dispatchEvent(new Event('fitsure:care-updated'));
+        showToast(isMeal ? '✓ Meal logged & reminder cleared!' : '✓ Medicine marked as taken!');
+        await loadNotifications();
+        return;
+      }
+
       const medName = String(notif.metadata?.medication || '').toLowerCase();
       if (medName && /TAKEN/i.test(label)) {
         const matchingDose = dueDoses.find((d) => String(d.name || d.title || '').toLowerCase().includes(medName));
@@ -286,11 +334,14 @@ export function NotificationCenterModal({ isOpen, onClose, onOpenSos, onUnreadCo
       }
 
       const res = await api.executeNotificationAction(notif.id, label);
-      showToast(cleanBrandText(res?.feedbackToast || `Action "${label}" logged`));
+      setNotifications((prev) => prev.filter((n) => n.id !== notif.id));
+      window.dispatchEvent(new CustomEvent('fitsure:dismiss-heads-up', { detail: { id: notif.id, sourceRefId: notif.sourceRefId } }));
+      window.dispatchEvent(new CustomEvent('fitsure:notifications-updated'));
+      showToast(cleanBrandText(res?.feedbackToast || `✓ Action "${label}" logged`));
       await loadNotifications();
     } catch (err) {
       console.error('Action failed:', err);
-      showToast(`Action logged: ${label}`);
+      showToast(`Action completed: ${label}`);
     }
   };
 
@@ -300,7 +351,8 @@ export function NotificationCenterModal({ isOpen, onClose, onOpenSos, onUnreadCo
       await api.syncLiveNotifications().catch(() => null);
       await loadNotifications();
       showToast('Notifications refreshed with your latest vitals & medicines.');
-    } catch {
+    } catch (err) {
+      console.warn('Sync live failed:', err);
       await loadNotifications();
     } finally {
       setSyncingLive(false);
@@ -315,6 +367,7 @@ export function NotificationCenterModal({ isOpen, onClose, onOpenSos, onUnreadCo
         onUnreadCountChange?.(next.filter((n) => n.status !== 'read' && n.status !== 'dismissed').length + dueDoses.length);
         return next;
       });
+      window.dispatchEvent(new CustomEvent('fitsure:notifications-updated'));
     } catch (err) {
       console.warn('Mark read failed:', err);
     }
@@ -328,6 +381,7 @@ export function NotificationCenterModal({ isOpen, onClose, onOpenSos, onUnreadCo
         onUnreadCountChange?.(next.filter((n) => n.status !== 'read' && n.status !== 'dismissed').length + dueDoses.length);
         return next;
       });
+      window.dispatchEvent(new CustomEvent('fitsure:notifications-updated'));
     } catch (err) {
       console.warn('Dismiss failed:', err);
     }
@@ -341,10 +395,18 @@ export function NotificationCenterModal({ isOpen, onClose, onOpenSos, onUnreadCo
       )));
       onUnreadCountChange?.(dueDoses.length);
       window.dispatchEvent(new Event('fitsure:notifications-changed'));
+      window.dispatchEvent(new CustomEvent('fitsure:notifications-updated'));
       showToast('All notifications marked as read.');
     } catch (err) {
       console.warn('Mark all read failed:', err);
     }
+  };
+
+  const toggleLanguage = (lang) => {
+    const next = voiceAlertService.saveSettings({ language: lang });
+    setVoiceSettings(next);
+    setVoiceLang(next.language || 'en');
+    showToast(lang === 'hi' ? 'आवाज़ की भाषा: हिंदी चुनी गई' : 'Voice language set to English');
   };
 
   if (!isOpen) return null;
@@ -402,7 +464,7 @@ export function NotificationCenterModal({ isOpen, onClose, onOpenSos, onUnreadCo
                 )}
               </div>
               <p className="text-[10px] text-neutral-500 font-medium truncate">
-                Medicine reminders, urgent alerts & AI voice assistant
+                Live Alerts · Medicine, Meals &amp; Bilingual AI Voice
               </p>
             </div>
           </div>
@@ -419,27 +481,29 @@ export function NotificationCenterModal({ isOpen, onClose, onOpenSos, onUnreadCo
               </button>
             )}
             <button
+              type="button"
               onClick={handleSyncLive}
               disabled={syncingLive}
-              className="px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition flex items-center gap-1 bg-neutral-100 hover:bg-neutral-200 text-neutral-800 cursor-pointer"
-              title="Refresh notifications"
+              className="px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition flex items-center gap-1 bg-limeSoft hover:bg-lime-100 text-emerald-900 border border-limeBright/40 cursor-pointer"
+              title="Sync live telemetry and prescriptions"
             >
               <RefreshCw size={12} className={syncingLive ? 'animate-spin' : ''} />
-              <span>{syncingLive ? 'Syncing' : 'Refresh'}</span>
+              <span>{syncingLive ? 'Syncing…' : 'Sync'}</span>
             </button>
             <button
+              type="button"
               onClick={onClose}
               aria-label="Close notifications"
-              className="w-8 h-8 rounded-full bg-neutral-100 hover:bg-neutral-200 text-neutral-700 flex items-center justify-center cursor-pointer"
+              className="w-8 h-8 rounded-full bg-neutral-100 hover:bg-neutral-200 text-neutral-600 hover:text-neutral-900 flex items-center justify-center transition cursor-pointer"
             >
               <X size={16} />
             </button>
           </div>
         </div>
 
-        {/* AI Voice Assistant Bar */}
+        {/* AI Voice & Bilingual Control Bar */}
         <div className="px-4 py-2.5 bg-white border-b border-neutral-100 space-y-2 shrink-0">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-1.5 min-w-0">
               <button
                 type="button"
@@ -451,14 +515,35 @@ export function NotificationCenterModal({ isOpen, onClose, onOpenSos, onUnreadCo
                 }`}
               >
                 {voiceEnabled ? <Volume2 size={13} /> : <VolumeX size={13} />}
-                <span>{voiceEnabled ? 'AI Voice ON' : 'Voice Muted'}</span>
+                <span>{voiceEnabled ? 'Voice ON' : 'Muted'}</span>
               </button>
+
+              <div className="flex items-center bg-neutral-100 rounded-full p-0.5 text-[10px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => toggleLanguage('en')}
+                  className={`px-2 py-0.5 rounded-full cursor-pointer transition ${
+                    voiceLang === 'en' ? 'bg-white text-neutral-900 shadow-xs' : 'text-neutral-500'
+                  }`}
+                >
+                  EN
+                </button>
+                <button
+                  type="button"
+                  onClick={() => toggleLanguage('hi')}
+                  className={`px-2 py-0.5 rounded-full cursor-pointer transition ${
+                    voiceLang === 'hi' ? 'bg-white text-neutral-900 shadow-xs' : 'text-neutral-500'
+                  }`}
+                >
+                  हिंदी
+                </button>
+              </div>
 
               <select
                 aria-label="Voice language"
                 value={voiceLang}
                 onChange={(e) => handleChangeLang(e.target.value)}
-                className="px-2 py-1 rounded-xl bg-neutral-50 border border-neutral-200 text-[11px] font-bold text-neutral-800 cursor-pointer"
+                className="px-1.5 py-1 rounded-xl bg-neutral-50 border border-neutral-200 text-[10px] font-bold text-neutral-800 cursor-pointer"
               >
                 {VOICE_LANGUAGES.map((l) => (
                   <option key={l.code} value={l.code}>
@@ -475,7 +560,7 @@ export function NotificationCenterModal({ isOpen, onClose, onOpenSos, onUnreadCo
                 className="px-2.5 py-1 rounded-xl bg-[#97E432] text-neutral-950 font-bold text-[11px] flex items-center gap-1 cursor-pointer shadow-xs"
               >
                 {speakingId === '__all__' ? <Square size={11} /> : <Volume2 size={12} />}
-                <span>{speakingId === '__all__' ? 'Stop' : 'Read Aloud'}</span>
+                <span>{speakingId === '__all__' ? 'Stop' : 'Read'}</span>
               </button>
               <button
                 type="button"
@@ -493,7 +578,7 @@ export function NotificationCenterModal({ isOpen, onClose, onOpenSos, onUnreadCo
           </div>
           {(listeningVoice || voiceTranscript) && (
             <p className="text-[10px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1 font-semibold">
-              {listeningVoice ? 'Say "Taken", "Snooze", "Read", or "Help / SOS"…' : `Heard: "${voiceTranscript}"`}
+              {listeningVoice ? 'Say "Taken", "Not taken", "Snooze", "Read", or "Help / SOS"…' : `Heard: "${voiceTranscript}"`}
             </p>
           )}
         </div>
@@ -504,7 +589,7 @@ export function NotificationCenterModal({ isOpen, onClose, onOpenSos, onUnreadCo
             { id: 'all', label: `All (${notifications.length + dueDoses.length})` },
             { id: 'stream3', label: 'Medicines' },
             { id: 'stream1', label: 'Urgent' },
-            { id: 'stream2', label: 'Daily Goals' },
+            { id: 'stream2', label: 'Daily Care' },
             { id: 'stream4', label: 'Sleep' },
           ].map((tab) => (
             <button
@@ -523,7 +608,7 @@ export function NotificationCenterModal({ isOpen, onClose, onOpenSos, onUnreadCo
 
         {/* Notifications Feed */}
         <div className="flex-1 overflow-y-auto p-3.5 space-y-3 no-scrollbar">
-          {/* Live Due Care Plan Doses (so user always sees and hears real due medicines) */}
+          {/* Live Due Care Plan Doses */}
           {(activeTab === 'all' || activeTab === 'stream3') && dueDoses.map((dose) => {
             const doseName = dose.name || dose.title || 'Medicine';
             const doseNote = dose.note || dose.instructions || '';
@@ -575,14 +660,14 @@ export function NotificationCenterModal({ isOpen, onClose, onOpenSos, onUnreadCo
               <div className="w-7 h-7 border-2 border-[#97E432] border-t-neutral-900 rounded-full animate-spin" />
               <p className="text-xs font-semibold">Loading your alerts…</p>
             </div>
-          ) : filteredNotifications.length === 0 && (activeTab !== 'all' && activeTab !== 'stream3' || dueDoses.length === 0) ? (
+          ) : filteredNotifications.length === 0 && ((activeTab !== 'all' && activeTab !== 'stream3') || dueDoses.length === 0) ? (
             <div className="py-14 flex flex-col items-center justify-center text-center px-4">
               <div className="w-12 h-12 rounded-2xl bg-white border border-neutral-200 flex items-center justify-center text-neutral-400 mb-3 shadow-xs">
                 <Bell size={22} />
               </div>
-              <h4 className="text-sm font-bold text-neutral-900">All caught up</h4>
-              <p className="text-xs text-neutral-500 mt-1 max-w-xs">
-                Medicine reminders, hydration nudges, and vital alerts appear here automatically as your records update.
+              <h4 className="text-sm font-bold text-neutral-900">All Caught Up</h4>
+              <p className="text-xs text-neutral-500 mt-1 max-w-xs leading-relaxed">
+                Medicine reminders, meal cues, and emergency alerts appear here automatically with voice guidance.
               </p>
             </div>
           ) : (
@@ -590,28 +675,44 @@ export function NotificationCenterModal({ isOpen, onClose, onOpenSos, onUnreadCo
               const isCritical = notif.priority === 'critical' || notif.category === 'emergency_protocol' || notif.category === 'safety_alert';
               const isChrono = notif.category === 'chrono_regimen' || notif.category === 'medication_reminder' || notif.metadata?.stream === 'stream3_chrono_regimen';
               const isSleepGuard = notif.category === 'sleep_guard' || notif.metadata?.stream === 'stream4_sleep_guard';
+              const isCircadian = notif.category === 'circadian_goal' || notif.category === 'goal_achievement' || notif.category === 'hydration_reminder' || notif.category === 'nutrition_reminder' || notif.metadata?.stream === 'stream2_circadian';
               const isRead = notif.status === 'read';
 
-              const badgeText = isCritical ? 'Urgent Alert' : isSleepGuard ? 'Sleep & Rest' : isChrono ? 'Medicine Reminder' : 'Daily Health';
-              const badgeCls = isCritical
-                ? 'bg-red-50 text-red-700 border-red-200'
-                : isSleepGuard
-                ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                : isChrono
-                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                : 'bg-sky-50 text-sky-800 border-sky-200';
-              const cardBorder = isCritical ? 'border-red-200 bg-red-50/40' : 'border-neutral-100 bg-white';
+              let cardTone = 'bg-white border-neutral-100';
+              let streamBadge = 'Care Update';
+              let badgeColor = 'bg-neutral-100 text-neutral-700 border-neutral-200';
+
+              if (isCritical) {
+                cardTone = 'bg-red-50/70 border-red-200';
+                streamBadge = 'Urgent Alert';
+                badgeColor = 'bg-red-100 text-red-800 border-red-200';
+              } else if (isSleepGuard) {
+                cardTone = 'bg-white border-slate-200';
+                streamBadge = 'Sleep Guard';
+                badgeColor = 'bg-slate-100 text-slate-700 border-slate-200';
+              } else if (isChrono) {
+                cardTone = isRead ? 'bg-white border-neutral-100' : 'bg-amber-50/70 border-amber-200';
+                streamBadge = 'Medicine Reminder';
+                badgeColor = 'bg-amber-100 text-amber-900 border-amber-200';
+              } else if (isCircadian) {
+                cardTone = 'bg-white border-neutral-100';
+                streamBadge = 'Daily Goal';
+                badgeColor = 'bg-limeSoft text-emerald-900 border-limeBright/40';
+              }
               const spokenText = voiceAlertService.formatNotificationSpeech(notif, voiceLang);
               const isSpeakingThis = speakingId === notif.id;
 
               return (
                 <div
                   key={notif.id}
-                  className={`p-3.5 rounded-2xl border shadow-soft transition ${cardBorder} ${isRead ? 'opacity-70' : ''}`}
+                  className={`relative p-3.5 rounded-2xl border shadow-soft transition-all ${cardTone} ${
+                    isRead ? 'opacity-75' : 'opacity-100'
+                  }`}
                 >
+                  {/* Top Meta Line */}
                   <div className="flex items-center justify-between gap-2 mb-1.5">
-                    <span className={`text-[10px] font-extrabold uppercase tracking-wide px-2 py-0.5 rounded-full border ${badgeCls}`}>
-                      {badgeText}
+                    <span className={`text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full border ${badgeColor}`}>
+                      {streamBadge}
                     </span>
                     <div className="flex items-center gap-1.5">
                       <button
@@ -631,31 +732,41 @@ export function NotificationCenterModal({ isOpen, onClose, onOpenSos, onUnreadCo
                     </div>
                   </div>
 
-                  <h3 className="text-xs font-black text-neutral-900">{cleanBrandText(notif.title)}</h3>
-                  <p className="text-[11px] text-neutral-600 mt-0.5 leading-relaxed">{cleanBrandText(notif.body)}</p>
+                  {/* Title & Body */}
+                  <h3 className="text-xs font-black text-neutral-900 tracking-tight">
+                    {cleanBrandText(notif.title)}
+                  </h3>
+                  <p className="text-[11px] text-neutral-600 mt-1 leading-relaxed font-medium">
+                    {cleanBrandText(notif.body)}
+                  </p>
 
                   {notif.metadata?.protocol && (
                     <div className="mt-2 p-2.5 rounded-xl bg-neutral-50 border border-neutral-200 text-[11px] text-neutral-700 flex items-start gap-1.5">
-                      <Info size={13} className="text-emerald-700 shrink-0 mt-0.5" />
-                      <span>{notif.metadata.protocol}</span>
+                      <Info size={14} className="text-emerald-700 shrink-0 mt-0.5" />
+                      <div>
+                        <span className="font-bold text-neutral-900">Care Protocol: </span>
+                        <span>{notif.metadata.protocol}</span>
+                      </div>
                     </div>
                   )}
 
                   {notif.metadata?.instructions && (
-                    <div className="mt-2 p-2 rounded-xl bg-emerald-50/70 border border-emerald-200 text-[11px] text-emerald-900 flex items-start gap-1.5">
-                      <Pill size={13} className="text-emerald-700 shrink-0 mt-0.5" />
+                    <div className="mt-2 p-2 rounded-xl bg-limeSoft/70 border border-limeBright/30 text-[11px] text-emerald-950 flex items-start gap-1.5">
+                      <Pill size={13} className="text-emerald-800 shrink-0 mt-0.5" />
                       <span>{notif.metadata.instructions}</span>
                     </div>
                   )}
 
+                  {/* Actions */}
                   <div className="mt-2.5 pt-2 border-t border-neutral-100 flex items-center justify-between gap-2">
                     {(notif.actionLabel || notif.action_label) ? (
                       <button
+                        type="button"
                         onClick={() => handleAction(notif, notif.actionLabel || notif.action_label)}
-                        className={`flex-1 py-2 px-3 rounded-xl font-extrabold text-xs transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer ${
+                        className={`flex-1 py-1.5 px-3 rounded-xl font-bold text-xs transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer shadow-xs ${
                           isCritical
-                            ? 'bg-red-600 text-white'
-                            : 'bg-[#97E432] text-neutral-950'
+                            ? 'bg-red-600 hover:bg-red-700 text-white'
+                            : 'bg-[#97E432] hover:bg-limeAccent text-neutral-950 shadow-glow-lime'
                         }`}
                       >
                         {isCritical ? <Zap size={13} /> : isChrono ? <Pill size={13} /> : <CheckCircle2 size={13} />}
@@ -666,18 +777,34 @@ export function NotificationCenterModal({ isOpen, onClose, onOpenSos, onUnreadCo
                     )}
 
                     <div className="flex items-center gap-1 shrink-0">
+                      {typeof onVoiceTrigger === 'function' && (isChrono || isCritical || notif.category === 'nutrition_reminder') && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onClose?.();
+                            onVoiceTrigger(notif);
+                          }}
+                          className="px-2.5 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 font-bold text-[11px] flex items-center gap-1 cursor-pointer"
+                          title="Speak & reply by voice"
+                        >
+                          <Volume2 size={13} />
+                          <span>Voice</span>
+                        </button>
+                      )}
                       {!isRead && (
                         <button
+                          type="button"
                           onClick={() => handleMarkRead(notif.id)}
-                          className="p-2 rounded-xl bg-neutral-100 hover:bg-neutral-200 text-neutral-600 transition cursor-pointer"
+                          className="p-1.5 rounded-xl bg-neutral-100 hover:bg-neutral-200 text-neutral-600 transition cursor-pointer"
                           title="Mark as Read"
                         >
                           <Check size={14} />
                         </button>
                       )}
                       <button
+                        type="button"
                         onClick={() => handleDismiss(notif.id)}
-                        className="p-2 rounded-xl bg-neutral-100 hover:bg-red-50 text-neutral-500 hover:text-red-600 transition cursor-pointer"
+                        className="p-1.5 rounded-xl bg-neutral-100 hover:bg-red-50 text-neutral-500 hover:text-red-600 transition cursor-pointer"
                         title="Dismiss"
                       >
                         <X size={14} />
@@ -690,11 +817,11 @@ export function NotificationCenterModal({ isOpen, onClose, onOpenSos, onUnreadCo
           )}
         </div>
 
-        {/* Clean Footer */}
+        {/* Footer */}
         <div className="px-4 py-2.5 bg-white border-t border-neutral-100 text-[10px] text-neutral-500 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-1.5">
             <span className="w-2 h-2 rounded-full bg-[#97E432]" />
-            <span className="font-semibold text-neutral-700">FitSure Health Alerts</span>
+            <span className="font-semibold text-neutral-700">Live Push + Voice Active</span>
           </div>
           <span>{voiceEnabled ? `Voice: ${voiceAlertService.getLanguageMeta(voiceLang).nativeLabel}` : 'Voice muted'}</span>
         </div>
@@ -702,77 +829,155 @@ export function NotificationCenterModal({ isOpen, onClose, onOpenSos, onUnreadCo
 
       {/* Light-themed Clinical Sub-Modals */}
       {vagalModalOpen && (
-        <div className="fixed inset-0 z-60 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in">
+        <div className="fixed inset-0 z-60 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
           <div className="max-w-xs w-full bg-white border border-neutral-200 rounded-3xl p-6 text-center text-neutral-900 relative shadow-2xl">
-            <button onClick={() => setVagalModalOpen(false)} className="absolute top-4 right-4 text-neutral-400 hover:text-neutral-900 cursor-pointer">✕</button>
-            <span className="text-[10px] font-black uppercase tracking-wider text-emerald-800 bg-emerald-50 px-3 py-1 rounded-full border border-emerald-200">
-              Breathing Reset
+            <button
+              type="button"
+              onClick={() => setVagalModalOpen(false)}
+              className="absolute top-4 right-4 text-neutral-400 hover:text-neutral-800 cursor-pointer"
+            >
+              ✕
+            </button>
+
+            <span className="text-[10px] font-black uppercase tracking-wider text-emerald-900 bg-limeSoft px-3 py-1 rounded-full border border-limeBright/40">
+              Vagal Reset Protocol
             </span>
-            <h3 className="text-base font-black text-neutral-900 mt-3">4-2-6 Calm Breathing</h3>
-            <p className="text-xs text-neutral-500 mt-1">Cycle {vagalCycle} of 4 · Sit upright and relax.</p>
+
+            <h3 className="text-base font-black text-neutral-900 mt-3">
+              Diaphragmatic Pacer (4-2-6)
+            </h3>
+            <p className="text-xs text-neutral-500 mt-1">
+              Cycle {vagalCycle} of 4 · Sit upright and relax shoulders.
+            </p>
+
             <div className="my-6 flex items-center justify-center">
-              <div className={`w-36 h-36 rounded-full flex flex-col items-center justify-center border-4 transition-all duration-1000 ${
-                vagalStep === 'inhale' ? 'border-[#97E432] bg-lime-50 scale-105' : vagalStep === 'hold' ? 'border-amber-400 bg-amber-50' : 'border-emerald-500 bg-emerald-50 scale-95'
-              }`}>
-                <span className="text-xs font-black uppercase text-neutral-700">
+              <div
+                className={`w-36 h-36 rounded-full flex flex-col items-center justify-center border-4 transition-all duration-1000 ${
+                  vagalStep === 'inhale'
+                    ? 'border-[#97E432] bg-limeSoft scale-110 shadow-md'
+                    : vagalStep === 'hold'
+                    ? 'border-amber-400 bg-amber-50 scale-105'
+                    : 'border-emerald-500 bg-emerald-50 scale-95'
+                }`}
+              >
+                <span className="text-xs font-black uppercase tracking-wider text-neutral-700">
                   {vagalStep === 'inhale' ? 'Inhale (4s)' : vagalStep === 'hold' ? 'Hold (2s)' : 'Exhale (6s)'}
                 </span>
-                <span className="text-3xl font-black text-neutral-900 mt-1">{vagalSeconds}s</span>
+                <span className="text-3xl font-black text-neutral-900 mt-1">
+                  {vagalSeconds}s
+                </span>
               </div>
             </div>
-            <div className="p-3 bg-sky-50 border border-sky-200 rounded-2xl text-xs text-sky-900 flex items-center gap-2 text-left mb-4">
-              <Droplets size={16} className="text-sky-600 shrink-0" />
-              <span>Sip cool water slowly while breathing calmly.</span>
+
+            <div className="p-3 bg-neutral-50 border border-neutral-200 rounded-2xl text-xs text-neutral-700 flex items-center gap-2 text-left mb-4">
+              <Droplets size={16} className="text-emerald-700 shrink-0" />
+              <span>Sip 200ml cool water slowly to steady your pulse.</span>
             </div>
             <button
-              onClick={() => { setVagalModalOpen(false); showToast('2-Minute calm breathing complete!'); }}
-              className="w-full py-2.5 bg-[#97E432] text-neutral-950 font-black rounded-xl text-xs cursor-pointer"
+              type="button"
+              onClick={() => {
+                setVagalModalOpen(false);
+                showToast('2-Minute Reset complete');
+              }}
+              className="w-full py-2.5 bg-[#97E432] hover:bg-limeAccent text-neutral-950 font-black rounded-xl text-xs shadow-glow-lime transition active:scale-95 cursor-pointer"
             >
-              Done
+              Complete Reset
             </button>
           </div>
         </div>
       )}
 
       {carbsModalOpen && (
-        <div className="fixed inset-0 z-60 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in">
+        <div className="fixed inset-0 z-60 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
           <div className="max-w-xs w-full bg-white border border-red-200 rounded-3xl p-6 text-center text-neutral-900 relative shadow-2xl">
-            <button onClick={() => setCarbsModalOpen(false)} className="absolute top-4 right-4 text-neutral-400 hover:text-neutral-900 cursor-pointer">✕</button>
-            <span className="text-[10px] font-black uppercase tracking-wider text-red-700 bg-red-50 px-3 py-1 rounded-full border border-red-200">
-              Low Sugar Help
+            <button
+              type="button"
+              onClick={() => setCarbsModalOpen(false)}
+              className="absolute top-4 right-4 text-neutral-400 hover:text-neutral-800 cursor-pointer"
+            >
+              ✕
+            </button>
+
+            <span className="text-[10px] font-black uppercase tracking-wider text-red-800 bg-red-100 px-3 py-1 rounded-full border border-red-200">
+              Rule of 15 Activated
             </span>
-            <h3 className="text-base font-black text-neutral-900 mt-3">Take 15g Fast Sugar</h3>
-            <p className="text-xs text-neutral-600 mt-1">Half cup juice, 1 tbsp honey, or 3 glucose tablets.</p>
+
+            <h3 className="text-base font-black text-neutral-900 mt-3">
+              Fast Carbohydrates Logged
+            </h3>
+            <p className="text-xs text-neutral-600 mt-1">
+              Take 15–20g fast carbs (half cup juice / 1 tbsp honey / glucose tablets).
+            </p>
+
             <div className="my-5 p-4 rounded-2xl bg-red-50 border border-red-200 text-center">
-              <span className="text-[10px] font-bold text-red-700 uppercase block">Re-check blood sugar in</span>
-              <span className="text-3xl font-black text-red-700 font-mono mt-1 block">
-                {Math.floor(retestSecondsRemaining / 60)}:{String(retestSecondsRemaining % 60).padStart(2, '0')}
+              <span className="text-[10px] font-bold text-red-700 uppercase tracking-wider block">
+                Re-Test Alarm In
               </span>
+              <span className="text-3xl font-black text-neutral-900 tracking-widest font-mono mt-1 block">
+                {Math.floor(retestSecondsRemaining / 60)}:
+                {String(retestSecondsRemaining % 60).padStart(2, '0')}
+              </span>
+              <p className="text-[10px] text-neutral-500 mt-1">
+                Sit comfortably and re-check blood sugar after 15 mins.
+              </p>
             </div>
             <button
-              onClick={() => { setCarbsModalOpen(false); showToast('15-minute re-check timer running.'); }}
-              className="w-full py-2.5 bg-red-600 text-white font-black rounded-xl text-xs cursor-pointer"
+              type="button"
+              onClick={() => {
+                setCarbsModalOpen(false);
+                showToast('15-Minute re-test timer active');
+              }}
+              className="w-full py-2.5 bg-red-600 hover:bg-red-700 text-white font-black rounded-xl text-xs shadow-md transition active:scale-95 cursor-pointer"
             >
-              OK
+              Acknowledge &amp; Monitor
             </button>
           </div>
         </div>
       )}
 
       {daySummaryModalOpen && (
-        <div className="fixed inset-0 z-60 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in">
+        <div className="fixed inset-0 z-60 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
           <div className="max-w-xs w-full bg-white border border-neutral-200 rounded-3xl p-6 text-center text-neutral-900 relative shadow-2xl">
-            <button onClick={() => setDaySummaryModalOpen(false)} className="absolute top-4 right-4 text-neutral-400 hover:text-neutral-900 cursor-pointer">✕</button>
-            <div className="w-12 h-12 rounded-2xl bg-indigo-50 text-indigo-700 flex items-center justify-center mx-auto mb-3 border border-indigo-200">
-              <Moon size={22} />
-            </div>
-            <h3 className="text-base font-black text-neutral-900">Rest & Recharge</h3>
-            <p className="text-xs text-neutral-600 mt-1">Step nudges pause after 9:30 PM so you sleep peacefully.</p>
             <button
+              type="button"
               onClick={() => setDaySummaryModalOpen(false)}
-              className="w-full mt-4 py-2.5 bg-[#97E432] text-neutral-950 font-black rounded-xl text-xs cursor-pointer"
+              className="absolute top-4 right-4 text-neutral-400 hover:text-neutral-800 cursor-pointer"
             >
-              Close
+              ✕
+            </button>
+
+            <div className="w-12 h-12 rounded-2xl bg-limeSoft text-emerald-900 flex items-center justify-center mx-auto mb-3 border border-limeBright/30">
+              <Moon size={24} />
+            </div>
+
+            <h3 className="text-base font-black text-neutral-900">
+              Rest &amp; Recharge Runway
+            </h3>
+            <p className="text-xs text-neutral-500 mt-1">
+              Activity prompts silenced past 9:30 PM to protect deep sleep.
+            </p>
+
+            <div className="my-5 p-3.5 bg-neutral-50 rounded-2xl border border-neutral-200 text-left space-y-2 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-neutral-500">Walking Streak:</span>
+                <span className="font-bold text-emerald-700">Protected ✓</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-neutral-500">Night Fluid Guard:</span>
+                <span className="font-bold text-neutral-800">Active</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-neutral-500">Morning Runway:</span>
+                <span className="font-bold text-neutral-800">07:15 AM</span>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setDaySummaryModalOpen(false)}
+              className="w-full py-2.5 bg-[#97E432] hover:bg-limeAccent text-neutral-950 font-black rounded-xl text-xs shadow-glow-lime transition active:scale-95 cursor-pointer"
+            >
+              Goodnight
             </button>
           </div>
         </div>
