@@ -21,6 +21,7 @@ internal object FitSurePrefs {
   private const val KEY_SHOWN_NOTIF_IDS = "shown_notif_ids_json"
   private const val KEY_SHOWN_DOSE_TARGETS = "shown_dose_targets_json"
   private const val KEY_SHOWN_SEMANTIC = "shown_semantic_json"
+  private const val KEY_RESOLVED_DOSES = "resolved_doses_json"
 
   private fun prefs(ctx: Context): SharedPreferences =
     ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
@@ -151,6 +152,35 @@ internal object FitSurePrefs {
     p.edit().putString(KEY_SHOWN_SEMANTIC, obj.toString()).apply()
   }
 
+  @Synchronized
+  fun markDoseResolved(ctx: Context, doseId: String) {
+    if (doseId.isBlank()) return
+    val p = prefs(ctx)
+    val now = System.currentTimeMillis()
+    val obj = try { org.json.JSONObject(p.getString(KEY_RESOLVED_DOSES, "{}") ?: "{}") } catch (_: Exception) { org.json.JSONObject() }
+    val clean = org.json.JSONObject()
+    val keys = obj.keys()
+    while (keys.hasNext()) {
+      val k = keys.next()
+      val ts = obj.optLong(k, 0L)
+      if (now - ts < 48 * 3600_000L) clean.put(k, ts)
+    }
+    clean.put(doseId, now)
+    p.edit().putString(KEY_RESOLVED_DOSES, clean.toString()).apply()
+  }
+
+  @Synchronized
+  fun isDoseResolved(ctx: Context, doseId: String): Boolean {
+    if (doseId.isBlank()) return false
+    val raw = prefs(ctx).getString(KEY_RESOLVED_DOSES, "{}") ?: "{}"
+    return try {
+      val ts = org.json.JSONObject(raw).optLong(doseId, 0L)
+      ts > 0L && (System.currentTimeMillis() - ts) < 48 * 3600_000L
+    } catch (_: Exception) {
+      false
+    }
+  }
+
   fun isOnline(ctx: Context): Boolean {
     return try {
       val cm = ctx.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
@@ -208,7 +238,10 @@ internal object FitSurePrefs {
 
   fun cleanSpeech(text: String): String =
     text
-      .replace(Regex("MediBot\\s*(?:Care)?[:\\-]*", RegexOption.IGNORE_CASE), "FitSure ")
+      .replace(Regex("```[\\s\\S]*?```"), " ")
+      .replace(Regex("^#{1,6}\\s*", RegexOption.MULTILINE), "")
+      .replace("**", "")
+      .replace("`", "")
       .replace(Regex("[\\uD83C-\\uDBFF\\uDC00-\\uDFFF]+"), " ")
       .replace(Regex("\\s+"), " ")
       .trim()

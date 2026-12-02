@@ -134,6 +134,13 @@ export class DailyChronoService {
       const snoozedUntil = meal.metadata?.snoozedUntil ? new Date(meal.metadata.snoozedUntil) : null;
       if (snoozedUntil && snoozedUntil > now) continue;
 
+      const mealType = meal.metadata?.mealType || 'meal';
+      const mealTitle = mealType === 'snack' ? 'Evening Snack' : meal.title;
+      const slotPlan = dp?.mealSchedule?.find((s) => s.mealType === mealType);
+      const slotCue = slotPlan?.targetCalories
+        ? ` Target ~${slotPlan.targetCalories} kcal (${slotPlan.macroTargets?.proteinG ?? 0}g protein).`
+        : '';
+
       const mealPreMins = meal.metadata?.reminderMinutesBefore ?? preMins;
       const minsUntil = (new Date(meal.dueAt).getTime() - now.getTime()) / 60_000;
       const minsOverdue = -minsUntil;
@@ -143,29 +150,38 @@ export class DailyChronoService {
           memberId: member.id,
           category: 'nutrition_reminder',
           priority: 'normal',
-          title: `Upcoming ${meal.title} in ${Math.max(1, Math.ceil(minsUntil))}m`,
-          body: `Scheduled at ${localTime(meal.dueAt, tz)}.${dietCue || ' Prepare a balanced meal.'}`,
-          sourceType: 'care_task',
-          sourceRefId: meal.id,
-          idempotencyKey: `meal:${meal.id}:pre`,
-          metadata: { phase: 'pre_reminder', taskKind: 'meal', mealType: meal.metadata?.mealType },
-        });
-        if (created) out.preReminders += 1;
-      } else if (minsOverdue >= 20 && minsOverdue <= 360) {
-        const created = await this.notificationRepo.createNotification({
-          memberId: member.id,
-          category: 'nutrition_reminder',
-          priority: 'high',
-          title: `🍽️ ${meal.title} not logged yet`,
-          body: `You haven't logged ${meal.title} (${Math.round(minsOverdue)}m past ${localTime(meal.dueAt, tz)}).${dietCue || ' Log what you ate to stay on track.'}`,
+          title: `Upcoming ${mealTitle} in ${Math.max(1, Math.ceil(minsUntil))}m`,
+          body: `Scheduled at ${localTime(meal.dueAt, tz)}.${slotCue}${dietCue || ' Prepare a balanced meal.'}`,
           actionLabel: 'Log Meal',
           deepLink: 'health://goals/nutrition',
           sourceType: 'care_task',
           sourceRefId: meal.id,
-          idempotencyKey: `meal:${meal.id}:patient_missed`,
-          metadata: { phase: 'patient_missed_meal', taskKind: 'meal', mealType: meal.metadata?.mealType },
+          idempotencyKey: `meal:${meal.id}:pre`,
+          metadata: { phase: 'pre_reminder', taskKind: 'meal', mealType },
         });
-        if (created) out.preReminders += 1;
+        if (created) {
+          out.preReminders += 1;
+          await this.notificationService?.enqueue?.(created.id).catch(() => {});
+        }
+      } else if (minsOverdue >= 30 && minsOverdue <= 240) {
+        const slot = Math.floor(minsOverdue / 30);
+        const created = await this.notificationRepo.createNotification({
+          memberId: member.id,
+          category: 'nutrition_reminder',
+          priority: 'high',
+          title: `🍽️ ${mealTitle} not logged yet${slot > 1 ? ` (Reminder #${slot})` : ''}`,
+          body: `You haven't logged ${mealTitle} (${Math.round(minsOverdue)}m past ${localTime(meal.dueAt, tz)}).${slotCue}${dietCue || ' Log what you ate to stop 30-min reminders.'}`,
+          actionLabel: 'Log Meal',
+          deepLink: 'health://goals/nutrition',
+          sourceType: 'care_task',
+          sourceRefId: meal.id,
+          idempotencyKey: `meal:${meal.id}:missed_30m:${slot}`,
+          metadata: { phase: 'patient_missed_meal', taskKind: 'meal', mealType, repeatSlot: slot },
+        });
+        if (created) {
+          out.preReminders += 1;
+          await this.notificationService?.enqueue?.(created.id).catch(() => {});
+        }
       }
     }
 

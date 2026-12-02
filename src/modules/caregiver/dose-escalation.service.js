@@ -7,17 +7,28 @@ const BATCH = 500;
 
 /**
  * Executes each member's missed-dose and missed-meal protocols:
- * - Patient reminders repeat every N minutes while pending & not snoozed.
- * - After 60 minutes (default 1 hour) past scheduled time, alerts CloseOne Guardians
- *   by email even if the patient tapped Snooze / Not Taken.
+ * - Medicine doses: 1st push at scheduled time (0m), then reminders every 30m (max 3 reminders: 30m, 60m, 90m).
+ * - Guardian SOS escalation fires only after 2 hours (120m+) overdue, never before 120m.
+ * - Marking taken/done immediately stops all pending reminders and closes the sequence.
  * Every action is idempotent (unique notification keys and atomic DB claims).
  */
 export class DoseEscalationService {
-  constructor({ medicationRepo, taskRepo = null, caregiverRepo, notificationRepo, emailService, now = () => new Date() }) {
+  constructor({
+    medicationRepo,
+    taskRepo = null,
+    caregiverRepo,
+    notificationRepo,
+    notificationService = null,
+    emergencyRepo = null,
+    emailService,
+    now = () => new Date(),
+  }) {
     this.medicationRepo = medicationRepo;
     this.taskRepo = taskRepo;
     this.caregiverRepo = caregiverRepo;
     this.notificationRepo = notificationRepo;
+    this.notificationService = notificationService;
+    this.emergencyRepo = emergencyRepo;
     this.email = emailService;
     this.now = now;
   }
@@ -81,25 +92,47 @@ export class DoseEscalationService {
   }
 
   async #remindDose(dose, protocol, minutesOverdue) {
-    if (minutesOverdue >= protocol.repeatForMinutes) return false;
-    const slot = Math.floor(minutesOverdue / protocol.repeatEveryMinutes);
-    const lastSlot = Math.floor((protocol.repeatForMinutes - 1) / protocol.repeatEveryMinutes);
-    if (slot > lastSlot) return false;
+    const intervalMins = Math.max(15, Number(protocol.repeatEveryMinutes) || 30);
+    const maxFollowups = Math.min(3, Math.max(1, Number(protocol.maxReminders) || 3));
+    const sosCutoff = Math.max(120, Number(protocol.notifyCaregiverAfterMinutes) || 120);
+    const stopAt = Math.min(sosCutoff, Number(protocol.repeatForMinutes) || sosCutoff);
+    if (minutesOverdue < 0 || minutesOverdue >= stopAt) return false;
+
+    const slot = Math.floor(minutesOverdue / intervalMins);
+    if (slot > maxFollowups) return false;
+
+    const scheduledTime = localTime(dose.dueAt, dose.timezone || 'UTC');
+    const medSubtitle = dose.subtitle ? ` (${dose.subtitle})` : '';
+    const title = slot === 0
+      ? `💊 Time for ${dose.title}`
+      : `💊 Reminder ${slot}/${maxFollowups}: Take ${dose.title}`;
+    const body = slot === 0
+      ? `Scheduled at ${scheduledTime}${medSubtitle}. Tap Mark as taken once completed.`
+      : `Take ${dose.title} (scheduled ${scheduledTime}, ${minutesOverdue}m overdue). Tap Mark as taken to stop reminders.`;
 
     const created = await this.notificationRepo.createNotification({
       memberId: dose.memberId,
       category: 'medication_reminder',
       priority: 'high',
-      title: `Time for ${dose.title}`,
-      body: slot === 0
-        ? (dose.subtitle ?? 'Your dose is due.')
-        : `Still not taken · ${minutesOverdue} minutes overdue`,
+      title,
+      body,
       sourceType: 'care_task',
       sourceRefId: dose.id,
       actionLabel: 'Mark as taken',
       idempotencyKey: `dose:${dose.id}:remind:${slot}`,
-      metadata: { taskKind: 'medication', minutesOverdue },
+      metadata: {
+        taskKind: 'medication',
+        doseId: dose.id,
+        medication: dose.title,
+        scheduledTime,
+        reminderNumber: slot,
+        maxReminders: maxFollowups,
+        minutesOverdue,
+      },
     });
+    if (created) {
+      await this.notificationService?.enqueue?.(created.id).catch(() => {});
+    }
     return Boolean(created);
   }
 
@@ -150,12 +183,21 @@ export class DoseEscalationService {
   }
 
   async #alertGuardiansForDose(dose, protocol, minutesOverdue, now) {
-    if (protocol.notifyCaregiverAfterMinutes == null || minutesOverdue < protocol.notifyCaregiverAfterMinutes) return false;
+    if (protocol.notifyCaregiverAfterMinutes == null) return false;
+    // Enforce strict 2-hour (120-minute) minimum before triggering Guardian SOS escalation
+    const thresholdMins = Math.max(120, Number(protocol.notifyCaregiverAfterMinutes) || 120);
+    if (minutesOverdue < thresholdMins) return false;
     if (!(await this.medicationRepo.claimCaregiverAlert(dose.id, now))) return false;
 
-    const recipients = await this.#resolveEmailRecipients(dose.memberId, protocol.caregiverContactId);
-    if (recipients.length === 0) {
-      logger.warn('[escalation] no guardian/caregiver with an email to alert', { memberId: dose.memberId, doseId: dose.id });
+    const [recipients, accounts] = await Promise.all([
+      this.#resolveEmailRecipients(dose.memberId, protocol.caregiverContactId),
+      this.caregiverRepo.listGuardianAccounts
+        ? this.caregiverRepo.listGuardianAccounts(dose.memberId).catch(() => [])
+        : Promise.resolve([]),
+    ]);
+    if (recipients.length === 0 && accounts.length === 0) {
+      logger.warn('[escalation] no guardian/caregiver to SOS-alert', { memberId: dose.memberId, doseId: dose.id });
+      await this.medicationRepo.releaseCaregiverAlert(dose.id);
       return false;
     }
 
@@ -181,30 +223,85 @@ export class DoseEscalationService {
       }
     }
 
-    if (anySuccess && this.notificationRepo && this.caregiverRepo.listGuardianAccounts) {
-      const accounts = await this.caregiverRepo.listGuardianAccounts(dose.memberId).catch(() => []);
+    if (this.notificationRepo && accounts.length > 0) {
       for (const acc of accounts) {
-        await this.notificationRepo.createNotification({
+        const gNotif = await this.notificationRepo.createNotification({
           memberId: acc.guardianMemberId,
-          category: 'medication_reminder',
-          priority: 'high',
-          title: `⏰ Missed Dose Alert: ${dose.fullName}`,
-          body: `${dose.fullName} missed their ${scheduledTime} dose of ${dose.title} (${minutesOverdue}m overdue).`,
-          actionLabel: 'Check In',
-          sourceType: 'guardian_missed_dose',
-          sourceRefId: dose.memberId,
-          idempotencyKey: `guardian_missed_${dose.id}_${acc.guardianMemberId}`,
-          metadata: { type: 'guardian_missed_dose', patientId: dose.memberId, patientName: dose.fullName, doseId: dose.id, medication: dose.title },
-        }).catch(() => {});
+          category: 'emergency_protocol',
+          priority: 'critical',
+          title: `🚨 SOS Missed Medicine Alert: ${dose.fullName}`,
+          body: `URGENT: ${dose.fullName} has not taken ${dose.title} (scheduled ${scheduledTime} · missed ${minutesOverdue}m). Status: Missed Dose SOS.`,
+          actionLabel: 'Call / Check In',
+          deepLink: 'medibot://emergency/sos',
+          sourceType: 'guardian_sos_missed_dose',
+          sourceRefId: dose.id,
+          idempotencyKey: `guardian_sos_${dose.id}_${acc.guardianMemberId}`,
+          metadata: {
+            type: 'guardian_sos_missed_dose',
+            patientId: dose.memberId,
+            patientName: dose.fullName,
+            doseId: dose.id,
+            medication: dose.title,
+            scheduledTime,
+            minutesOverdue,
+            status: 'missed_dose_sos',
+          },
+        }).catch(() => null);
+        if (gNotif) {
+          anySuccess = true;
+          outcomes.push({ guardianId: acc.guardianMemberId, channel: 'push', status: 'sent' });
+          await this.notificationService?.enqueue?.(gNotif.id).catch(() => {});
+        }
       }
     }
 
     if (!anySuccess) {
       await this.medicationRepo.releaseCaregiverAlert(dose.id);
-      throw lastErr || new Error('Failed to send missed-dose guardian alert');
+      if (lastErr) throw lastErr;
+      return false;
     }
 
-    await this.#logGuardianHistory(dose.memberId, 'missed_medication', `${dose.title} missed (${minutesOverdue}m overdue)`, outcomes, now);
+    // Record SOS escalation notification for patient & emergency log (idempotent per dose)
+    if (this.notificationRepo) {
+      const pNotif = await this.notificationRepo.createNotification({
+        memberId: dose.memberId,
+        category: 'emergency_protocol',
+        priority: 'critical',
+        title: `🚨 SOS Alert Sent for Missed ${dose.title}`,
+        body: `Your ${scheduledTime} dose of ${dose.title} was not marked taken for 2 hours. Emergency alert sent to your guardian.`,
+        actionLabel: 'Mark as taken',
+        sourceType: 'care_task',
+        sourceRefId: dose.id,
+        idempotencyKey: `dose:${dose.id}:patient_sos`,
+        metadata: {
+          type: 'dose_sos_escalation',
+          doseId: dose.id,
+          medication: dose.title,
+          scheduledTime,
+          minutesOverdue,
+          status: 'missed_dose_sos',
+        },
+      }).catch(() => null);
+      if (pNotif) await this.notificationService?.enqueue?.(pNotif.id).catch(() => {});
+    }
+    if (this.emergencyRepo?.createEvent) {
+      const ev = await this.emergencyRepo.createEvent(dose.memberId, {
+        kind: 'caregiver_alert',
+        symptom: 'missed_medication',
+        vitals: {
+          doseId: dose.id,
+          medication: dose.title,
+          scheduledTime,
+          minutesOverdue,
+          status: 'missed_dose_sos',
+        },
+      }).catch(() => null);
+      if (ev && this.emergencyRepo.setNotified) {
+        await this.emergencyRepo.setNotified(ev.id, outcomes).catch(() => {});
+      }
+    }
+
+    await this.#logGuardianHistory(dose.memberId, 'missed_medication', `SOS: ${dose.title} scheduled ${scheduledTime} missed (${minutesOverdue}m overdue)`, outcomes, now);
     return true;
   }
 

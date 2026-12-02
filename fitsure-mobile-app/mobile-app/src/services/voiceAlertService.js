@@ -22,6 +22,19 @@ export const VOICE_LANGUAGES = [
 
 const LANG_MAP = Object.fromEntries(VOICE_LANGUAGES.map((l) => [l.code, l]));
 
+const EXTRA_LANG_MAP = {
+  pa: { code: 'pa', tag: 'pa-IN', label: 'Punjabi', nativeLabel: 'ਪੰਜਾਬੀ' },
+  ur: { code: 'ur', tag: 'ur-IN', label: 'Urdu', nativeLabel: 'اردو' },
+  es: { code: 'es', tag: 'es-ES', label: 'Spanish', nativeLabel: 'Español' },
+  fr: { code: 'fr', tag: 'fr-FR', label: 'French', nativeLabel: 'Français' },
+  de: { code: 'de', tag: 'de-DE', label: 'German', nativeLabel: 'Deutsch' },
+  pt: { code: 'pt', tag: 'pt-PT', label: 'Portuguese', nativeLabel: 'Português' },
+  ar: { code: 'ar', tag: 'ar-SA', label: 'Arabic', nativeLabel: 'العربية' },
+  ja: { code: 'ja', tag: 'ja-JP', label: 'Japanese', nativeLabel: '日本語' },
+  ko: { code: 'ko', tag: 'ko-KR', label: 'Korean', nativeLabel: '한국어' },
+  zh: { code: 'zh', tag: 'zh-CN', label: 'Chinese', nativeLabel: '中文' },
+};
+
 const TEMPLATES = {
   en: {
     medicine: (name, note) => `FitSure reminder. Time to take this medicine: ${name}. ${note || 'Please take it with water.'}`,
@@ -246,7 +259,9 @@ class VoiceAlertService {
   }
 
   getLanguageMeta(code = this.getLanguage()) {
-    return LANG_MAP[code] || LANG_MAP.en;
+    const raw = String(code || 'en').trim().toLowerCase();
+    const base = raw.split(/[-_]/)[0];
+    return LANG_MAP[raw] || LANG_MAP[base] || EXTRA_LANG_MAP[base] || LANG_MAP.en;
   }
 
   isVoiceEnabled() {
@@ -365,7 +380,9 @@ class VoiceAlertService {
 
   buildPrompt({ type = 'medicine', title = '', subtitle = '', lang } = {}) {
     const activeLang = lang || this.getSettings().language;
-    const cleanTitle = stripEmojiAndTags(String(title || '').replace(/^Time for\s+/i, '').trim());
+    const cleanTitle = stripEmojiAndTags(
+      String(title || '').replace(/^(?:Time for|Reminder \d+\/\d+: Take)\s+/i, '').trim()
+    );
     const cleanSub = stripEmojiAndTags(subtitle || '');
 
     if (activeLang === 'hi') {
@@ -419,25 +436,45 @@ class VoiceAlertService {
     return '';
   }
 
-  speak(text, { lang, languageCode, rate = 0.92, pitch = 1.02, delayMs = 0, onEnd = null } = {}) {
+  speak(text, { lang, languageCode, languageTag, rate = 0.96, pitch = 1.02, delayMs = 0, onEnd = null } = {}) {
     const cleanText = stripEmojiAndTags(text);
     if (!cleanText) {
       onEnd?.();
       return;
     }
+    this.#clearNativeTtsWait();
+    this._speakSeq = (this._speakSeq || 0) + 1;
+    const mySeq = this._speakSeq;
     if (this.speakDelayTimer) {
       clearTimeout(this.speakDelayTimer);
       this.speakDelayTimer = null;
     }
-    const resolvedLang = lang || languageCode || this.getSettings().language;
+    const resolvedLang = lang || languageCode || languageTag || this.getSettings().language;
     const meta = this.getLanguageMeta(resolvedLang);
+    const activeTag = languageTag && languageTag !== 'auto' ? languageTag : meta.tag;
 
     const dispatchSpeech = () => {
+      if (this._speakSeq !== mySeq) return;
       if (isNative) {
-        toNative('SPEAK_TEXT', { text: cleanText, languageTag: meta.tag, rate });
+        toNative('SPEAK_TEXT', { text: cleanText, languageTag: activeTag, rate });
         if (onEnd) {
-          const estimatedMs = Math.min(9500, Math.max(1800, cleanText.length * 65));
-          setTimeout(() => onEnd(), estimatedMs);
+          let settled = false;
+          const finish = () => {
+            if (settled || this._speakSeq !== mySeq) return;
+            settled = true;
+            this.#clearNativeTtsWait();
+            onEnd();
+          };
+          const onNativeSpeech = (ev) => {
+            if (ev?.detail?.event === 'tts_done' || ev?.detail?.event === 'app_background') {
+              finish();
+            }
+          };
+          this._nativeTtsListener = onNativeSpeech;
+          window.addEventListener('nativeSpeechEvent', onNativeSpeech);
+          // Generous safety cap scaled by spoken length so long responses never cut off prematurely
+          const safetyMs = Math.min(65000, Math.max(4000, cleanText.length * 115));
+          this._nativeTtsTimer = setTimeout(finish, safetyMs);
         }
         return;
       }
@@ -510,7 +547,20 @@ class VoiceAlertService {
     return true;
   }
 
+  #clearNativeTtsWait() {
+    if (this._nativeTtsTimer) {
+      clearTimeout(this._nativeTtsTimer);
+      this._nativeTtsTimer = null;
+    }
+    if (this._nativeTtsListener && typeof window !== 'undefined') {
+      window.removeEventListener('nativeSpeechEvent', this._nativeTtsListener);
+      this._nativeTtsListener = null;
+    }
+  }
+
   stopSpeaking() {
+    this._speakSeq = (this._speakSeq || 0) + 1;
+    this.#clearNativeTtsWait();
     if (this.speakDelayTimer) {
       clearTimeout(this.speakDelayTimer);
       this.speakDelayTimer = null;
@@ -525,12 +575,177 @@ class VoiceAlertService {
 
   isSpeechRecognitionSupported() {
     if (typeof window === 'undefined') return false;
-    return Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
+    return Boolean(isNative || window.SpeechRecognition || window.webkitSpeechRecognition);
+  }
+
+  /**
+   * Conversational speech-to-text used by MediBot live voice assistant.
+   * Uses native Android SpeechRecognizer inside the Expo shell, with Web Speech API fallback.
+   */
+  startDictation({ lang, languageCode, languageTag, onPartial, onResult, onError, onEnd, timeoutSeconds = 12 } = {}) {
+    if (!this.isSpeechRecognitionSupported()) {
+      onError?.({ code: 'not_supported', message: 'Microphone speech recognition is not supported on this device.' });
+      return;
+    }
+
+    this.stopSpeaking();
+    this.stopListening();
+
+    const activeLang = lang || languageCode || this.getSettings().language;
+    const isAutoNative = isNative && (languageTag === 'auto' || lang === 'auto');
+    const activeTag = isAutoNative ? 'auto' : (languageTag || this.getLanguageMeta(activeLang).tag);
+    let settled = false;
+    this.isListening = true;
+
+    const finishTimer = () => {
+      if (this.listenTimer) {
+        clearTimeout(this.listenTimer);
+        this.listenTimer = null;
+      }
+    };
+
+    if (isNative) {
+      const cleanupNative = () => {
+        finishTimer();
+        if (this._nativeSpeechListener) {
+          window.removeEventListener('nativeSpeechEvent', this._nativeSpeechListener);
+          this._nativeSpeechListener = null;
+        }
+        this.isListening = false;
+      };
+
+      const handler = (ev) => {
+        if (settled) return;
+        const d = ev?.detail || {};
+        if (d.event === 'partial' && d.text) {
+          onPartial?.(String(d.text).trim());
+        } else if (d.event === 'result') {
+          settled = true;
+          cleanupNative();
+          const finalTxt = String(d.text || '').trim();
+          if (finalTxt) onResult?.(finalTxt, d.languageTag || activeTag);
+          else onError?.({ code: 'no_speech', message: 'Did not catch that.' });
+          onEnd?.();
+        } else if (d.event === 'error') {
+          settled = true;
+          cleanupNative();
+          onError?.({ code: d.code || 'speech_error', message: d.code === 'permission_denied' ? 'Microphone permission denied.' : 'Could not hear clearly.' });
+          onEnd?.();
+        } else if (d.event === 'app_background') {
+          settled = true;
+          cleanupNative();
+          toNative('STOP_SPEECH_RECOGNITION', {});
+          onError?.({ code: 'backgrounded', message: 'Paused while app is in background.' });
+          onEnd?.();
+        }
+      };
+
+      this._nativeSpeechListener = handler;
+      window.addEventListener('nativeSpeechEvent', handler);
+      this.listenTimer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanupNative();
+        toNative('STOP_SPEECH_RECOGNITION', {});
+        onError?.({ code: 'no_speech', message: 'Listening timed out.' });
+        onEnd?.();
+      }, timeoutSeconds * 1000);
+
+      toNative('START_SPEECH_RECOGNITION', { languageTag: activeTag });
+      return;
+    }
+
+    try {
+      const SpeechRecognitionClass = window.SpeechRecognition || window.webkitSpeechRecognition;
+      this.recognition = new SpeechRecognitionClass();
+      this.recognition.continuous = false;
+      this.recognition.interimResults = true;
+      this.recognition.lang = activeTag;
+
+      let latestTranscript = '';
+      this.listenTimer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        this.stopListening();
+        if (latestTranscript) onResult?.(latestTranscript, activeTag);
+        else onError?.({ code: 'no_speech', message: 'Listening timed out.' });
+        onEnd?.();
+      }, timeoutSeconds * 1000);
+
+      this.recognition.onresult = (event) => {
+        if (settled) return;
+        let combined = '';
+        let hasFinal = false;
+        for (let i = 0; i < event.results.length; i += 1) {
+          combined += `${event.results[i][0].transcript} `;
+          if (event.results[i].isFinal) hasFinal = true;
+        }
+        latestTranscript = combined.trim();
+        if (!latestTranscript) return;
+        onPartial?.(latestTranscript);
+        if (hasFinal) {
+          settled = true;
+          this.stopListening();
+          onResult?.(latestTranscript, activeTag);
+          onEnd?.();
+        }
+      };
+
+      this.recognition.onerror = (err) => {
+        if (settled) return;
+        settled = true;
+        this.stopListening();
+        const code = err?.error === 'not-allowed' ? 'permission_denied' : (err?.error || 'speech_error');
+        onError?.({ code, message: err?.message || 'Speech recognition error.' });
+        onEnd?.();
+      };
+
+      this.recognition.onend = () => {
+        finishTimer();
+        this.isListening = false;
+        if (!settled) {
+          settled = true;
+          if (latestTranscript) onResult?.(latestTranscript, activeTag);
+          else onError?.({ code: 'no_speech', message: 'No speech detected.' });
+          onEnd?.();
+        }
+      };
+
+      this.recognition.start();
+    } catch (err) {
+      if (!settled) {
+        settled = true;
+        this.stopListening();
+        onError?.({ code: 'speech_error', message: err?.message || 'Could not start microphone.' });
+        onEnd?.();
+      }
+    }
   }
 
   startListening({ lang, languageCode, onTranscript, onCommand, onTimeout, onError, timeoutSeconds = 8 }) {
     if (!this.isSpeechRecognitionSupported()) {
       onError?.(new Error('Voice microphone is not supported in this view.'));
+      return;
+    }
+
+    if (isNative) {
+      this.startDictation({
+        lang,
+        languageCode,
+        timeoutSeconds,
+        onPartial: (t) => onTranscript?.(t.toLowerCase()),
+        onResult: (t) => {
+          const cleaned = t.toLowerCase();
+          onTranscript?.(cleaned);
+          const command = this.parseCommand(cleaned);
+          if (command) onCommand?.(command, cleaned);
+          else onTimeout?.();
+        },
+        onError: (e) => {
+          if (e?.code === 'no_speech') onTimeout?.();
+          else onError?.(new Error(e?.message || 'Speech error'));
+        },
+      });
       return;
     }
 
@@ -599,6 +814,13 @@ class VoiceAlertService {
     if (this.listenTimer) {
       clearTimeout(this.listenTimer);
       this.listenTimer = null;
+    }
+    if (this._nativeSpeechListener && typeof window !== 'undefined') {
+      window.removeEventListener('nativeSpeechEvent', this._nativeSpeechListener);
+      this._nativeSpeechListener = null;
+    }
+    if (isNative && this.isListening) {
+      toNative('STOP_SPEECH_RECOGNITION', {});
     }
     if (this.recognition) {
       try {

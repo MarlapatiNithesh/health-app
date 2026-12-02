@@ -1,6 +1,9 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createTestEnv } from './helpers/harness.js';
+import { detectLanguage, detectMultilingualSymptom, extractCleanReplyPayload, localizedEmergencyText, toSpokenReply } from '../src/modules/chat/language.js';
+import { NotificationRepository } from '../src/modules/notification/notification.repository.js';
+import { NotificationService } from '../src/modules/notification/notification.service.js';
 
 describe('Systematic Notifications (T-15m, Meals, Sleep) & 1-Hour Guardian Escalation', () => {
   let env;
@@ -55,7 +58,7 @@ describe('Systematic Notifications (T-15m, Meals, Sleep) & 1-Hour Guardian Escal
         wakeTime: '07:00',
         quietHoursEnabled: true,
       },
-      escalation: { enabled: true, afterMinutes: 60 },
+      escalation: { enabled: true, afterMinutes: 120 },
       missedMealEscalation: { enabled: true, afterMinutes: 60 },
     });
     assert.equal(al.status, 200);
@@ -83,7 +86,7 @@ describe('Systematic Notifications (T-15m, Meals, Sleep) & 1-Hour Guardian Escal
     assert.ok(list.some((n) => n.category === 'nutrition_reminder' && /Upcoming Breakfast/i.test(n.title)), 'breakfast pre-reminder present');
   });
 
-  it('2) sends 1-hour guardian email for missed medicine EVEN IF patient snoozed 15m', async () => {
+  it('2) sends 2-hour guardian SOS email for missed medicine EVEN IF patient snoozed 15m, never before 2h', async () => {
     // At 08:50, patient taps Not Taken / Snooze 15m (until 09:05)
     env.setNow(await env.instant(0, '08:50'));
     const plan = (await env.api('GET', '/me/care/plan', user.token)).body;
@@ -91,15 +94,20 @@ describe('Systematic Notifications (T-15m, Meals, Sleep) & 1-Hour Guardian Escal
     const snooze = await env.api('POST', `/me/care/doses/${doseId}/snooze`, user.token, { minutes: 15 });
     assert.equal(snooze.status, 200);
 
-    // Move clock to 09:02 (62 minutes after 08:00 scheduled time, while still snoozed until 09:05!)
+    // At 09:02 (62m past 08:00): MUST NOT fire guardian SOS before 2-hour (120m) threshold!
     env.setNow(await env.instant(0, '09:02'));
-    const esc = await env.app.locals.doseEscalation.sweep();
-    assert.ok(esc.caregiverAlerts >= 1, '1-hour guardian alert MUST fire even while snoozed');
+    let esc = await env.app.locals.doseEscalation.sweep();
+    assert.equal(env.sent.filter((m) => m.to === guardianEmail && m.template === 'MISSED_DOSE_CAREGIVER').length, 0, 'NO guardian SOS before 2 hours');
+
+    // Move clock to 10:02 (122 minutes after 08:00 scheduled time -> 2-hour SOS triggers!)
+    env.setNow(await env.instant(0, '10:02'));
+    esc = await env.app.locals.doseEscalation.sweep();
+    assert.ok(esc.caregiverAlerts >= 1, '2-hour guardian SOS MUST fire after 120m');
 
     const doseMails = env.sent.filter((m) => m.to === guardianEmail && m.template === 'MISSED_DOSE_CAREGIVER');
     assert.equal(doseMails.length, 1);
     assert.equal(doseMails[0].params.MEDICATION_NAME, 'Metformin 500 mg');
-    assert.equal(doseMails[0].params.MINUTES_OVERDUE, 62);
+    assert.equal(doseMails[0].params.MINUTES_OVERDUE, 122);
 
     // Mark dose taken -> clears all notifications for this dose from Bell
     const take = await env.api('POST', `/me/care/doses/${doseId}/take`, user.token, {});
@@ -154,5 +162,220 @@ describe('Systematic Notifications (T-15m, Meals, Sleep) & 1-Hour Guardian Escal
     const list = await notifications();
     assert.ok(list.some((n) => n.category === 'sleep_guard' && /Fasting/i.test(n.title)), 'fasting start notification fired');
     assert.ok(list.some((n) => n.category === 'sleep_guard' && /Sleep/i.test(n.title)), 'bedtime wind-down notification fired');
+  });
+
+  it('6) tracks retryable push failures without duplicating notifications and suppresses resolved doses', async () => {
+    const repo = new NotificationRepository(env.pool);
+    let failPush = true;
+    const mockFcm = {
+      messaging: () => ({
+        send: async () => {
+          if (failPush) {
+            const err = new Error('Temporary FCM outage');
+            err.code = 'UNAVAILABLE';
+            throw err;
+          }
+          return 'fcm_msg_ok_1';
+        },
+      }),
+    };
+    const svc = new NotificationService({ notificationRepo: repo, fcmClient: mockFcm });
+
+    // Register a device token for the user
+    await repo.upsertDeviceToken(user.id, { platform: 'android', token: `tok_retry_${Date.now()}` });
+
+    const idemKey = `retry_test_${Date.now()}`;
+    const notif = await repo.createNotification({
+      memberId: user.id,
+      category: 'medication_reminder',
+      priority: 'high',
+      title: 'Retry Test Reminder',
+      body: 'Take Metformin 500mg',
+      idempotencyKey: idemKey,
+      metadata: { medication: 'Metformin 500mg' },
+    });
+    assert.ok(notif?.id);
+
+    // 1st transient push failure moves notification to 'deferred' cleanly without creating a second row
+    await svc.sendById(notif.id);
+    let row = await repo.getById(notif.id);
+    assert.equal(row.status, 'deferred');
+    assert.equal(Number(row.metadata?.retryCount), 1);
+
+    // Next attempt succeeds once FCM recovers -> marked 'sent', still single DB row
+    failPush = false;
+    await svc.sendById(notif.id);
+    row = await repo.getById(notif.id);
+    assert.equal(row.status, 'sent');
+    const { rows: countRows } = await env.pool.query(
+      'SELECT count(*)::int AS n FROM notifications WHERE member_id = $1 AND idempotency_key = $2',
+      [user.id, idemKey],
+    );
+    assert.equal(countRows[0].n, 1, 'safe retry never creates duplicate notifications');
+
+    // Re-calling sendById on already 'sent' notification is an idempotent no-op
+    await svc.sendById(notif.id);
+
+    // Exhausting maxRetries transitions permanently to 'failed'
+    const deadNotif = await repo.createNotification({
+      memberId: user.id,
+      category: 'medication_reminder',
+      priority: 'high',
+      title: 'Terminal Fail Test',
+      body: 'Take Amlodipine',
+      idempotencyKey: `terminal_${Date.now()}`,
+    });
+    for (let i = 1; i <= 3; i += 1) {
+      const r = await repo.recordRetryableFailure(deadNotif.id, 'Transient error', { maxRetries: 3, baseDelayMs: 1000 });
+      assert.equal(r.retried, true);
+    }
+    const terminal = await repo.recordRetryableFailure(deadNotif.id, 'Transient error', { maxRetries: 3, baseDelayMs: 1000 });
+    assert.equal(terminal.retried, false);
+    assert.equal(terminal.notification.status, 'failed');
+
+    // Deferred notification for an already 'done' dose is suppressed instead of pushed
+    const plan = (await env.api('GET', '/me/care/plan', user.token)).body;
+    const anyDoneDose = plan.medication.items.find((d) => d.status === 'done');
+    if (anyDoneDose) {
+      const stale = await repo.createNotification({
+        memberId: user.id,
+        category: 'medication_reminder',
+        priority: 'high',
+        title: 'Stale Taken Dose',
+        body: 'Should be suppressed',
+        sourceType: 'care_task',
+        sourceRefId: anyDoneDose.id,
+        idempotencyKey: `stale_done_${Date.now()}`,
+      });
+      await svc.sendById(stale.id);
+      assert.equal((await repo.getById(stale.id)).status, 'suppressed');
+    }
+  });
+
+  it('7) supports multilingual MediBot voice assistant, language switching, nutrition/medication grounding, and localized SOS', async () => {
+    // Auto-detection across English, Hindi (Devanagari & Hinglish), Telugu (script & Tenglish), Tamil, Kannada, Malayalam, Spanish
+    assert.equal(detectLanguage('I have a headache since morning').code, 'en');
+    assert.equal(detectLanguage('मुझे सुबह से सिरदर्द है').code, 'hi');
+    assert.equal(detectLanguage('mujhe sar dard hai aur bukhar lag raha hai').code, 'hi');
+    assert.equal(detectLanguage('నాకు ఉదయం నుండి తలనొప్పిగా ఉంది').code, 'te');
+    assert.equal(detectLanguage('naku talanoppi undi em cheyali').code, 'te');
+    assert.equal(detectLanguage('ennaku thalaivali irukku').code, 'ta');
+    assert.equal(detectLanguage('nanage talenovu ide').code, 'kn');
+    assert.equal(detectLanguage('enikku thalavedana undu').code, 'ml');
+    assert.equal(detectLanguage('Tengo dolor de cabeza desde ayer').code, 'es');
+    assert.equal(detectMultilingualSymptom('నాకు తలనొప్పిగా ఉంది'), 'headache');
+    assert.equal(toSpokenReply('### Header\n- **Drink water** 😊'), 'Header. Drink water');
+    assert.ok(/112/.test(localizedEmergencyText('chest pain', 'Urgent', 'te')));
+
+    // Raw JSON envelopes & escaped newlines are always unwrapped cleanly
+    const unwrappedPrefixed = extractCleanReplyPayload('Here is JSON:\n{"message":"Rest today.\\n- Drink water","followUp":{"field":"severity","question":"How severe?","options":["Mild","Severe"]},"isComplete":false}');
+    assert.equal(unwrappedPrefixed.message, 'Rest today.\n- Drink water');
+    assert.equal(unwrappedPrefixed.followUp?.question, 'How severe?');
+    assert.equal(unwrappedPrefixed.isComplete, false);
+    const unwrappedTruncated = extractCleanReplyPayload('{"message":"Take rest and stay hydrated.\\nAsk your doctor if it worsens.","followUp":null,"isComplete":tr');
+    assert.equal(unwrappedTruncated.message, 'Take rest and stay hydrated.\nAsk your doctor if it worsens.');
+
+    // Live MediBot endpoint multi-turn flow in Hindi -> short follow-up -> switch to Telugu -> red-flag emergency
+    const t1 = await env.api('POST', '/medibot/chat', user.token, {
+      message: 'मुझे सुबह से सिरदर्द है',
+      voiceMode: true,
+    });
+    assert.equal(t1.status, 200);
+    assert.equal(t1.body.languageCode, 'hi');
+    assert.equal(t1.body.languageTag, 'hi-IN');
+    assert.ok(t1.body.spokenReply && t1.body.spokenReply.length > 0);
+    assert.ok(t1.body.interactiveQuestion?.question, 'asks follow-up question on Turn 1');
+    const encounterId = t1.body.encounterId;
+
+    // Neutral short answer ("6") retains previous Hindi language within the same encounter
+    const t2 = await env.api('POST', '/medibot/chat', user.token, {
+      encounterId,
+      message: '6',
+      voiceMode: true,
+    });
+    assert.equal(t2.status, 200);
+    assert.equal(t2.body.languageCode, 'hi');
+    assert.ok(t2.body.interactiveQuestion?.question, 'continues contextual multi-turn symptom inquiry');
+
+    // Language switch mid-conversation to Telugu
+    const t3 = await env.api('POST', '/medibot/chat', user.token, {
+      encounterId,
+      message: 'నాకు ఇప్పుడు కొంచెం జ్వరం కూడా ఉంది',
+      voiceMode: true,
+    });
+    assert.equal(t3.status, 200);
+    assert.equal(t3.body.languageCode, 'te');
+    assert.equal(t3.body.languageTag, 'te-IN');
+
+    // Telugu chest pain triggers emergency warning safely without needing LLM roundtrip
+    const redFlag = await env.api('POST', '/medibot/chat', user.token, {
+      message: 'నాకు తీవ్రమైన ఛాతీ నొప్పి ఉంది',
+      voiceMode: true,
+    });
+    assert.equal(redFlag.status, 200);
+    assert.equal(redFlag.body.languageCode, 'te');
+    assert.equal(redFlag.body.emergency?.flag, true);
+    assert.ok(/112/.test(redFlag.body.content));
+  });
+
+  it('8) produces identical follow-up questions & selectable options for text and voice ("I have fever") across languages', async () => {
+    const typed = await env.api('POST', '/medibot/chat', user.token, {
+      message: 'I have fever',
+      voiceMode: false,
+    });
+    const spoken = await env.api('POST', '/medibot/chat', user.token, {
+      message: 'I have fever',
+      voiceMode: true,
+    });
+
+    assert.equal(typed.status, 200);
+    assert.equal(spoken.status, 200);
+    assert.equal(spoken.body.isComplete, false);
+    assert.equal(typed.body.isComplete, false);
+    assert.equal(spoken.body.interactiveQuestion?.field, typed.body.interactiveQuestion?.field);
+    assert.equal(spoken.body.interactiveQuestion?.question, typed.body.interactiveQuestion?.question);
+    assert.deepEqual(spoken.body.interactiveQuestion?.options, typed.body.interactiveQuestion?.options);
+    assert.equal(spoken.body.interactiveQuestion?.options?.length, 4);
+
+    // Follow-up spoken answer continues the same conversation seamlessly and produces next question + options
+    const turn2 = await env.api('POST', '/medibot/chat', user.token, {
+      encounterId: spoken.body.encounterId,
+      message: 'Mild fever for one day',
+      voiceMode: true,
+    });
+    assert.equal(turn2.status, 200);
+    assert.equal(turn2.body.isComplete, false);
+    assert.ok(turn2.body.interactiveQuestion?.question);
+    assert.ok(Array.isArray(turn2.body.interactiveQuestion?.options) && turn2.body.interactiveQuestion.options.length >= 2);
+    assert.notEqual(turn2.body.interactiveQuestion?.field, 'temperatureReading');
+
+    // Text/option switch back on turn 3 preserves conversation memory
+    const turn3 = await env.api('POST', '/medibot/chat', user.token, {
+      encounterId: spoken.body.encounterId,
+      message: turn2.body.interactiveQuestion.options[0],
+      voiceMode: false,
+    });
+    assert.equal(turn3.status, 200);
+    assert.equal(turn3.body.isComplete, false);
+    assert.ok(turn3.body.interactiveQuestion?.question);
+
+    // Multilingual fever start keeps selectable localized options across Hindi, Telugu, Tamil, Kannada, Malayalam
+    for (const [sample, expectedLang] of [
+      ['मुझे बुखार है', 'hi'],
+      ['నాకు జ్వరం ఉంది', 'te'],
+      ['எனக்கு காய்ச்சல் உள்ளது', 'ta'],
+      ['nanage jvara ide', 'kn'],
+      ['enikku pani undu', 'ml'],
+    ]) {
+      const res = await env.api('POST', '/medibot/chat', user.token, {
+        message: sample,
+        voiceMode: true,
+      });
+      assert.equal(res.status, 200);
+      assert.equal(res.body.languageCode, expectedLang);
+      assert.equal(res.body.isComplete, false);
+      assert.ok(res.body.interactiveQuestion?.question, `expected follow-up question for ${expectedLang}`);
+      assert.ok(Array.isArray(res.body.interactiveQuestion?.options) && res.body.interactiveQuestion.options.length >= 2, `expected selectable options for ${expectedLang}`);
+    }
   });
 });

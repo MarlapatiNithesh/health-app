@@ -174,7 +174,7 @@ export function buildContainer(config) {
   });
   const vitalsService = new VitalsService({ vitalsRepo, taskRepo, settingsService, now: config.now });
   const notificationService = config.notificationService ?? new NotificationService({
-    notificationRepo, fcmClient: config.fcmClient ?? null, apnsClient: config.apnsClient ?? null, queue: config.notificationQueue ?? null,
+    notificationRepo, fcmClient: config.fcmClient ?? null, apnsClient: config.apnsClient ?? null, queue: config.notificationQueue ?? null, now: config.now,
   });
   const emergencyService = new EmergencyService({
     emergencyRepo, settingsService, caregiverRepo, medicationRepo, recordsRepo, vitalsRepo, emailService, notificationRepo, notificationService, now: config.now,
@@ -289,7 +289,9 @@ export function buildContainer(config) {
     }
   };
   guardianService.notifier.afterEnrol = (memberId) => guardianAlerts.checkMember(memberId);
-  const doseEscalation = new DoseEscalationService({ medicationRepo, taskRepo, caregiverRepo, notificationRepo, emailService, now: config.now });
+  const doseEscalation = new DoseEscalationService({
+    medicationRepo, taskRepo, caregiverRepo, notificationRepo, notificationService, emergencyRepo, emailService, now: config.now,
+  });
   const dailyChrono = new DailyChronoService({
     pool, medicationRepo, taskRepo, vitalsRepo, nutritionRepo, notificationRepo,
     nutritionService, notificationService, now: config.now,
@@ -334,6 +336,10 @@ export function buildContainer(config) {
   };
   if (controllers.clinical) {
     controllers.clinical.onDietInputsChanged = (memberId) => notificationService.evaluateDiseaseDietAlerts(memberId);
+  }
+  if (controllers.chat?.chatService) {
+    controllers.chat.chatService.nutritionService = nutritionService;
+    controllers.chat.chatService.medicationRepo = medicationRepo;
   }
 
   return {

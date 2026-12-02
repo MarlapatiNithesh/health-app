@@ -16,7 +16,7 @@ export function HeadsUpNotificationBanner({ onOpenNotificationCenter, onActionCl
       setCurrentNotif(notif);
       setVisible(true);
 
-      const voiceText = voiceAlertService.isVoiceEnabled()
+      const voiceText = (voiceAlertService.isVoiceEnabled() && !notif.__voiceHandledByModal)
         ? voiceAlertService.formatNotificationSpeech(notif)
         : '';
       const langMeta = voiceAlertService.getLanguageMeta();

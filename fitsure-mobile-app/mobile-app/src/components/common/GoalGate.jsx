@@ -3,10 +3,11 @@ import { api } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 
 export const GOALS = [
-  { id: 'weight', icon: 'monitor_weight', title: 'Manage my weight', text: 'Eat and move so my weight comes to a healthy level.' },
+  { id: 'weight_loss', icon: 'monitor_weight', title: 'Weight loss', text: 'Calorie deficit with higher protein & fibre for steady fat loss.' },
+  { id: 'weight_gain', icon: 'fitness_center', title: 'Weight gain', text: 'Healthy calorie surplus with rich protein & balanced carbs.' },
+  { id: 'maintenance', icon: 'balance', title: 'Maintenance & balance', text: 'Steady calories and nutrients to maintain weight and energy.' },
   { id: 'metabolic', icon: 'bloodtype', title: 'Control my sugar', text: 'Keep my blood sugar steady through the day.' },
-  { id: 'cardio', icon: 'favorite', title: 'Look after my heart', text: 'Watch my heart rate and blood pressure.' },
-  { id: 'longevity', icon: 'self_improvement', title: 'Stay healthy for long', text: 'Sleep, move and eat well every day.' },
+  { id: 'cardio', icon: 'favorite', title: 'Look after my heart', text: 'Watch my heart rate, salt intake, and blood pressure.' },
 ];
 
 // Step 4 of getting started: the main health goal. Saved on the account as soon as one is chosen.

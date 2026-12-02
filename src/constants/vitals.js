@@ -14,9 +14,10 @@ export const ML_PER_GLASS = 250;
 
 export const DEFAULT_MISSED_DOSE = Object.freeze({
   enabled: true,
-  repeatEveryMinutes: 15,
-  repeatForMinutes: 60,
-  notifyCaregiverAfterMinutes: 60,
+  repeatEveryMinutes: 30,
+  repeatForMinutes: 120,
+  maxReminders: 3,
+  notifyCaregiverAfterMinutes: 120,
   preReminderMinutes: 15,
   caregiverContactId: null,
 });

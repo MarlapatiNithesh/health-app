@@ -9,6 +9,8 @@ export const baselineBody = z.object({
   allergies: z.array(text(60)).max(30).default([]),
   calorieTarget: z.number().int().min(800).max(6000).optional(),
   waterTargetGlasses: z.number().int().min(1).max(30).optional(),
+  activityLevel: z.enum(['sedentary', 'light', 'moderate', 'active', 'very_active']).optional(),
+  goal: z.enum(['weight', 'weight_loss', 'weight_gain', 'maintenance', 'metabolic', 'cardio', 'longevity', 'balanced']).optional(),
   macroTargets: z.object({
     carbsG: z.number().min(0).max(1500), proteinG: z.number().min(0).max(600),
     fatG: z.number().min(0).max(600), fiberG: z.number().min(0).max(200),

@@ -21,6 +21,7 @@ const MEMBER_SELECT = `
   wellness_updated_at    AS "wellnessUpdatedAt",
   health_baseline        AS "healthBaseline",
   identity->>'goal'      AS "goal",
+  identity->>'activityLevel' AS "activityLevel",
   last_login_at          AS "lastLoginAt",
   created_at             AS "createdAt",
   updated_at             AS "updatedAt"
@@ -54,6 +55,7 @@ export class MemberRepository {
       insuranceTier,
       healthBaseline: row.healthBaseline ?? {},
       goal: row.goal ?? null,
+      activityLevel: row.activityLevel ?? row.healthBaseline?.activityLevel ?? null,
       profile: {
         fullName: row.fullName ?? null,
         avatarUrl: row.avatarUrl ?? null,
@@ -139,10 +141,14 @@ export class MemberRepository {
                 weight_kg  = COALESCE($7, weight_kg),
                 timezone   = COALESCE($8, timezone),
                 blood_group = COALESCE($9, blood_group),
+                identity   = COALESCE(identity, '{}'::jsonb)
+                  || CASE WHEN $10::text IS NOT NULL THEN jsonb_build_object('activityLevel', $10::text) ELSE '{}'::jsonb END
+                  || CASE WHEN $11::text IS NOT NULL THEN jsonb_build_object('goal', $11::text) ELSE '{}'::jsonb END,
                 updated_at = now()
           WHERE id = $1
           RETURNING full_name AS "fullName", avatar_url AS "avatarUrl", dob::text AS dob, gender, blood_group AS "bloodGroup",
                     height_cm AS "heightCm", weight_kg AS "weightKg", timezone,
+                    identity->>'goal' AS "goal", identity->>'activityLevel' AS "activityLevel",
                     wellness_score AS "wellnessScore"`,
         [
           memberId,
@@ -154,6 +160,8 @@ export class MemberRepository {
           profileData.weightKg ?? null,
           profileData.timezone ?? null,
           profileData.bloodGroup ?? null,
+          profileData.activityLevel ?? null,
+          profileData.goal ?? null,
         ],
       );
       const updated = rows[0] ?? null;

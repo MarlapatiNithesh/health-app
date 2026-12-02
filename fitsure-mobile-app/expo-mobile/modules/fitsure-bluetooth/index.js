@@ -23,11 +23,31 @@ export async function speakText(text, languageTag = 'en-IN', rate = 0.92) {
 export async function stopSpeaking() {
   try { return native && typeof native.stopSpeaking === 'function' ? await native.stopSpeaking() : false; } catch { return false; }
 }
+export async function startSpeechRecognition(languageTag = 'en-IN') {
+  try { return native && typeof native.startSpeechRecognition === 'function' ? await native.startSpeechRecognition(String(languageTag || 'en-IN')) : 'unavailable'; } catch { return 'failed'; }
+}
+export async function stopSpeechRecognition() {
+  try { return native && typeof native.stopSpeechRecognition === 'function' ? await native.stopSpeechRecognition() : false; } catch { return false; }
+}
+export function subscribeVoiceEvents(onEvent) {
+  if (!native || typeof native.addListener !== 'function') return () => {};
+  const subs = [
+    native.addListener('onSpeechPartial', (d) => onEvent?.({ event: 'partial', ...(d || {}) })),
+    native.addListener('onSpeechResult', (d) => onEvent?.({ event: 'result', ...(d || {}) })),
+    native.addListener('onSpeechError', (d) => onEvent?.({ event: 'error', ...(d || {}) })),
+    native.addListener('onSpeechEnd', (d) => onEvent?.({ event: 'end', ...(d || {}) })),
+    native.addListener('onTtsDone', (d) => onEvent?.({ event: 'tts_done', ...(d || {}) })),
+  ];
+  return () => subs.forEach((s) => { try { s?.remove?.(); } catch {} });
+}
 export async function syncBackgroundConfig({ apiUrl, token, voiceEnabled, voiceLang }) {
   try { return native && typeof native.syncBackgroundConfig === 'function' ? await native.syncBackgroundConfig(apiUrl || null, token || null, voiceEnabled, voiceLang || null) : false; } catch { return false; }
 }
 export async function scheduleDoseAlarms(doses = []) {
   try { return native && typeof native.scheduleDoseAlarms === 'function' ? await native.scheduleDoseAlarms(JSON.stringify(doses || [])) : false; } catch { return false; }
+}
+export async function cancelDoseAlarms(doseId = '') {
+  try { return native && typeof native.cancelDoseAlarms === 'function' && doseId ? await native.cancelDoseAlarms(String(doseId)) : false; } catch { return false; }
 }
 export async function showActionableNotification({ title, body, doseId = '', notifId = '', medName = '', isCritical = false, spokenText = '' }) {
   try { return native && typeof native.showActionableNotification === 'function' ? await native.showActionableNotification(title, body, doseId, notifId, medName, Boolean(isCritical), spokenText) : false; } catch { return false; }

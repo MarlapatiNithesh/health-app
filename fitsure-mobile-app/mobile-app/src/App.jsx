@@ -50,6 +50,7 @@ import { AboutYouGate, aboutYouMissing, aboutYouSkipKey } from './components/com
 import { getHealthConsentStorageKeys, getHealthMemberId } from './utils/healthConsent';
 import { api, DATA_CHANGED_EVENT } from './services/api';
 import { voiceAlertService } from './services/voiceAlertService';
+import { toNative } from './native/nativeBridge';
 
 export default function App() {
   const { isAuthenticated, member, token } = useAuth();
@@ -150,6 +151,7 @@ export default function App() {
           await api.completeCareMeal(doseId);
         } else {
           await api.takeCareDose(doseId);
+          toNative('CANCEL_DOSE_ALARMS', { doseId });
         }
         if (!String(notif.id || '').startsWith('dose_')) {
           await api.recordNotificationEngagement(notif.id, 'dismissed').catch(() => {});
@@ -176,10 +178,12 @@ export default function App() {
       if (!isTest && (notif?.doseId || notif?.sourceType === 'care_task') && doseId) {
         if (outcome === 'TAKE') {
           await (meal ? api.completeCareMeal(doseId) : api.takeCareDose(doseId));
+          if (!meal) toNative('CANCEL_DOSE_ALARMS', { doseId });
         } else if (outcome === 'NOT_TAKEN' || outcome === 'SNOOZE') {
           await (meal ? api.snoozeCareMeal(doseId, 15) : api.snoozeCareDose(doseId, 15));
         } else if (outcome === 'SKIP') {
           await (meal ? api.skipCareMeal(doseId) : api.skipCareDose(doseId));
+          if (!meal) toNative('CANCEL_DOSE_ALARMS', { doseId });
         }
       }
       if (!isTest && notif?.id && !String(notif.id).startsWith('dose_')) {
@@ -280,34 +284,25 @@ export default function App() {
 
         const nowMs = Date.now();
         const store = loadSeenStore();
-        const semKeyForNotif = (n) => (
-          n.sourceRefId && (n.category === 'medication_reminder' || n.category === 'chrono_regimen')
-            ? `dose:${n.sourceRefId}`
-            : `cat:${n.category}:${String(n.title || '').toLowerCase()}`
-        );
-        const isSemCoolingDown = (key) => {
-          const ts = Number(store.sem[key] || 0);
-          return ts > 0 && (nowMs - ts) < 60 * 60_000;
+        const freshNotif = unreadUnique.find((n) => Boolean(n.id && !seenNotifIds.current.has(n.id)));
+        const activeDoseNotificationExists = (doseId) => unreadUnique.some((n) => n.sourceRefId === doseId);
+        const isSyntheticCoolingDown = (doseId) => {
+          const ts = Number(store.sem[`dose:${doseId}`] || 0);
+          return ts > 0 && (nowMs - ts) < 25 * 60_000;
         };
-
-        const freshNotif = unreadUnique.find((n) => {
-          if (!n.id || seenNotifIds.current.has(n.id)) return false;
-          const isCrit = n.priority === 'critical' || n.category === 'emergency_protocol';
-          return isCrit || !isSemCoolingDown(semKeyForNotif(n));
-        });
         const freshDueDose = dueMeds.find((d) => (
-          d.id && !seenNotifIds.current.has(`dose_${d.id}`) && !isSemCoolingDown(`dose:${d.id}`)
+          d.id && !activeDoseNotificationExists(d.id) && !seenNotifIds.current.has(`dose_${d.id}`) && !isSyntheticCoolingDown(d.id)
         ));
 
         for (const n of items) if (n.id) seenNotifIds.current.add(n.id);
         for (const d of dueMeds) if (d.id) seenNotifIds.current.add(`dose_${d.id}`);
         store.ids = Array.from(seenNotifIds.current);
 
-        const isVeryRecent = (iso) => iso && (nowMs - new Date(iso).getTime()) < 3 * 60_000;
+        const isVeryRecent = (iso) => iso && (nowMs - new Date(iso).getTime()) < 5 * 60_000;
         let dispatched = null;
 
-        if (freshNotif && (!firstNotifPoll.current || freshNotif.priority === 'critical' || isVeryRecent(freshNotif.createdAt || freshNotif.created_at))) {
-          store.sem[semKeyForNotif(freshNotif)] = nowMs;
+        if (freshNotif && (!firstNotifPoll.current || freshNotif.priority === 'critical' || freshNotif.priority === 'high' || isVeryRecent(freshNotif.createdAt || freshNotif.created_at))) {
+          if (freshNotif.sourceRefId) store.sem[`dose:${freshNotif.sourceRefId}`] = nowMs;
           dispatched = freshNotif;
         } else if (freshDueDose && (!firstNotifPoll.current || (freshDueDose.minutesOverdue ?? 99) <= 15)) {
           store.sem[`dose:${freshDueDose.id}`] = nowMs;
@@ -317,8 +312,8 @@ export default function App() {
             id: `dose_${freshDueDose.id}`,
             category: 'medication_reminder',
             priority: 'high',
-            title: `Medicine Due: ${medName}`,
-            body: medNote || 'Time to take your scheduled medicine with water.',
+            title: `Time for ${medName}`,
+            body: medNote ? `${medNote}. Tap Mark as taken once completed.` : `Time to take ${medName} with water.`,
             actionLabel: 'Take Now',
             doseId: freshDueDose.id,
             sourceType: 'care_task',
@@ -328,19 +323,22 @@ export default function App() {
         }
 
         if (dispatched) {
-          window.dispatchEvent(new CustomEvent('newLiveNotification', { detail: dispatched }));
-          if (typeof window !== 'undefined' && 'Notification' in window && window.Notification.permission === 'granted') {
-            try { new window.Notification(dispatched.title, { body: dispatched.body }); } catch {}
-          }
           const vs = voiceAlertService.getSettings();
           const isPreReminder = dispatched.metadata?.phase === 'pre_reminder';
           const isVoiceWorthy =
             dispatched.priority === 'critical' ||
             dispatched.priority === 'high' ||
             ['medication_reminder', 'chrono_regimen', 'emergency_protocol', 'safety_alert', 'health_alert', 'nutrition_reminder'].includes(dispatched.category);
+          const willOpenVoiceModal = Boolean(vs.enabled && vs.autoPlayOnPush && isVoiceWorthy && !isPreReminder);
+          const bannerPayload = willOpenVoiceModal ? { ...dispatched, __voiceHandledByModal: true } : dispatched;
+
+          window.dispatchEvent(new CustomEvent('newLiveNotification', { detail: bannerPayload }));
+          if (typeof window !== 'undefined' && 'Notification' in window && window.Notification.permission === 'granted') {
+            try { new window.Notification(dispatched.title, { body: dispatched.body, tag: dispatched.sourceRefId ? `dose:${dispatched.sourceRefId}` : dispatched.id }); } catch {}
+          }
           if (vs.enabled && isPreReminder) {
             voiceAlertService.playChime(voiceTypeForNotif(dispatched));
-          } else if (vs.enabled && vs.autoPlayOnPush && isVoiceWorthy) {
+          } else if (willOpenVoiceModal) {
             openVoiceForNotification(dispatched);
           }
         }

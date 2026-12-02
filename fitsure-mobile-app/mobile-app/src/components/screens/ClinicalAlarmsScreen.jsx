@@ -6,6 +6,7 @@ import { voiceAlertService, VOICE_SETTINGS_EVENT } from '../../services/voiceAle
 const DEFAULT_WINDOWS = {
   breakfast: { start: '08:00', end: '09:30' },
   lunch: { start: '12:30', end: '14:00' },
+  snack: { start: '16:30', end: '17:30' },
   dinner: { start: '19:30', end: '21:00' },
 };
 
@@ -51,6 +52,7 @@ export default function ClinicalAlarmsScreen({ onOpenScreen }) {
           setMealWindows({
             breakfast: { start: alarms.mealWindows.breakfast?.start || '08:00', end: alarms.mealWindows.breakfast?.end || '09:30' },
             lunch: { start: alarms.mealWindows.lunch?.start || '12:30', end: alarms.mealWindows.lunch?.end || '14:00' },
+            snack: { start: alarms.mealWindows.snack?.start || '16:30', end: alarms.mealWindows.snack?.end || '17:30' },
             dinner: { start: alarms.mealWindows.dinner?.start || '19:30', end: alarms.mealWindows.dinner?.end || '21:00' },
           });
         }
@@ -93,6 +95,7 @@ export default function ClinicalAlarmsScreen({ onOpenScreen }) {
         mealWindows: {
           breakfast: { ...mealWindows.breakfast, reminderMinutesBefore: preReminderMinutes },
           lunch: { ...mealWindows.lunch, reminderMinutesBefore: preReminderMinutes },
+          snack: { ...mealWindows.snack, reminderMinutesBefore: preReminderMinutes },
           dinner: { ...mealWindows.dinner, reminderMinutesBefore: preReminderMinutes },
         },
         sleepSchedule,
@@ -379,6 +382,7 @@ export default function ClinicalAlarmsScreen({ onOpenScreen }) {
             {[
               ['breakfast', 'Breakfast'],
               ['lunch', 'Lunch'],
+              ['snack', 'Evening Snack'],
               ['dinner', 'Dinner'],
             ].map(([key, label]) => (
               <div key={key} className="flex items-center justify-between gap-2 p-2.5 rounded-2xl bg-slate-50 border border-slate-100">

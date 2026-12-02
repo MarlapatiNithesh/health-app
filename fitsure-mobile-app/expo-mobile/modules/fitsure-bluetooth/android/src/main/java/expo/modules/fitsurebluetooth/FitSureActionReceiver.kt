@@ -86,7 +86,7 @@ class FitSureActionReceiver : BroadcastReceiver() {
             if (command == "SNOOZE") {
               FitSurePrefs.clearDoseSemantic(appCtx, doseId)
             } else {
-              FitSurePrefs.markSemanticShown(appCtx, "dose:$doseId")
+              FitSureAlarmReceiver.cancelDoseAlarms(appCtx, doseId)
             }
           }
           val label = when (command) {

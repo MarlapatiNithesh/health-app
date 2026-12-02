@@ -2,11 +2,83 @@
 // active conditions, and prescribed medicines (from clinical records / uploaded prescriptions).
 
 const GOAL_LABELS = {
-  weight: 'Healthy Weight Loss',
+  weight: 'Weight Loss',
+  weight_loss: 'Weight Loss',
+  weight_gain: 'Weight Gain',
+  maintenance: 'Maintenance',
   metabolic: 'Blood Sugar & Metabolic Control',
   cardio: 'Heart & Blood Pressure Care',
   longevity: 'Balanced Wellness',
+  balanced: 'Maintenance',
 };
+
+export const ACTIVITY_LEVELS = {
+  sedentary: { key: 'sedentary', factor: 1.2, label: 'Sedentary (little or no exercise)' },
+  light: { key: 'light', factor: 1.375, label: 'Lightly Active (1–3 days/week)' },
+  moderate: { key: 'moderate', factor: 1.55, label: 'Moderately Active (3–5 days/week)' },
+  active: { key: 'active', factor: 1.725, label: 'Active (6–7 days/week)' },
+  very_active: { key: 'very_active', factor: 1.9, label: 'Very Active (intense daily activity)' },
+};
+
+const ACTIVITY_ALIASES = new Map([
+  ['sedentary', 'sedentary'],
+  ['light', 'light'],
+  ['lightly active', 'light'],
+  ['lightly_active', 'light'],
+  ['moderate', 'moderate'],
+  ['moderately active', 'moderate'],
+  ['moderately_active', 'moderate'],
+  ['active', 'active'],
+  ['very_active', 'very_active'],
+  ['very active', 'very_active'],
+  ['athlete', 'very_active'],
+]);
+
+/** Maps raw enum or UI labels (e.g. 'Moderately Active') onto a canonical activity multiplier. */
+export function normalizeActivityLevel(raw) {
+  if (!raw) return ACTIVITY_LEVELS.light;
+  const cleaned = String(raw).trim().toLowerCase().replace(/\s+/g, ' ');
+  const key = ACTIVITY_ALIASES.get(cleaned) || ACTIVITY_ALIASES.get(cleaned.replace(/\s+/g, '_'));
+  return ACTIVITY_LEVELS[key] || ACTIVITY_LEVELS.light;
+}
+
+const MEAL_SPLIT = [
+  { mealType: 'breakfast', label: 'Breakfast', defaultStart: '08:00', defaultEnd: '09:30', share: 0.25 },
+  { mealType: 'lunch', label: 'Lunch', defaultStart: '12:30', defaultEnd: '14:00', share: 0.35 },
+  { mealType: 'snack', label: 'Evening Snack', defaultStart: '16:30', defaultEnd: '17:30', share: 0.15 },
+  { mealType: 'dinner', label: 'Dinner', defaultStart: '19:30', defaultEnd: '21:00', share: 0.25 },
+];
+
+/** Splits daily calorie and macro targets across Breakfast, Lunch, Evening Snack, and Dinner. */
+export function buildMealSchedule({ calorieTarget, macroTargets, mealWindows = {}, recommendedFoods = [] } = {}) {
+  if (!calorieTarget) return [];
+  let remKcal = Math.round(calorieTarget);
+  let remPro = Math.round(macroTargets?.proteinG ?? 0);
+  let remCarb = Math.round(macroTargets?.carbsG ?? 0);
+  let remFat = Math.round(macroTargets?.fatG ?? 0);
+  let remFib = Math.round(macroTargets?.fiberG ?? 0);
+
+  return MEAL_SPLIT.map((slot, idx) => {
+    const last = idx === MEAL_SPLIT.length - 1;
+    const win = mealWindows?.[slot.mealType] || {};
+    const kcal = last ? remKcal : Math.round(calorieTarget * slot.share);
+    const proteinG = last ? remPro : Math.round((macroTargets?.proteinG ?? 0) * slot.share);
+    const carbsG = last ? remCarb : Math.round((macroTargets?.carbsG ?? 0) * slot.share);
+    const fatG = last ? remFat : Math.round((macroTargets?.fatG ?? 0) * slot.share);
+    const fiberG = last ? remFib : Math.round((macroTargets?.fiberG ?? 0) * slot.share);
+    remKcal -= kcal; remPro -= proteinG; remCarb -= carbsG; remFat -= fatG; remFib -= fiberG;
+    return {
+      mealType: slot.mealType,
+      label: slot.label,
+      start: win.start || slot.defaultStart,
+      end: win.end || slot.defaultEnd,
+      reminderMinutesBefore: win.reminderMinutesBefore ?? 15,
+      targetCalories: kcal,
+      macroTargets: { proteinG, carbsG, fatG, fiberG },
+      suggestion: recommendedFoods[idx] || recommendedFoods[0] || null,
+    };
+  });
+}
 
 const ageYears = (dob, now = new Date()) => {
   if (!dob) return null;
@@ -41,7 +113,65 @@ function detectClinicalFlags(conditions = [], medications = [], goal = null) {
  * Computes personalized daily nutrition targets + condition/prescription food guidance.
  * Returns calorieTarget: null only when neither a saved target nor basic weight/height exists yet.
  */
-export function buildPersonalizedDietPlan({
+export function buildPersonalizedDietPlan(params = {}) {
+  const plan = buildCoreDietPlan(params);
+  const { member = {}, profile = null, mealWindows = {}, now = new Date() } = params;
+  const weightKg = member.weightKg != null ? Number(member.weightKg) : null;
+  const heightCm = member.heightCm != null ? Number(member.heightCm) : null;
+  const age = ageYears(member.dob, now);
+  const gender = String(member.gender || '').toLowerCase();
+  const goal = member.goal || null;
+  const activity = normalizeActivityLevel(member.activityLevel || member.healthBaseline?.activityLevel);
+
+  const bmr = weightKg
+    ? Math.round(gender === 'female' ? 10 * weightKg + 6.25 * (heightCm || 160) - 5 * (age ?? 30) - 161 : 10 * weightKg + 6.25 * (heightCm || 172) - 5 * (age ?? 30) + 5)
+    : null;
+  const tdee = bmr ? Math.round(bmr * activity.factor) : null;
+
+  let macroTargets = plan.macroTargets ? { ...plan.macroTargets } : null;
+  if (macroTargets && plan.calorieTarget && !profile?.macroTargets) {
+    if (goal === 'weight_gain') {
+      const proteinG = Math.max(Math.round((weightKg || 65) * 1.6), Math.round((plan.calorieTarget * 0.25) / 4));
+      const fatG = Math.round((plan.calorieTarget * 0.27) / 9);
+      const carbsG = Math.max(120, Math.round((plan.calorieTarget - proteinG * 4 - fatG * 9) / 4));
+      macroTargets = { ...macroTargets, proteinG, fatG, carbsG };
+    } else if (goal === 'maintenance' || goal === 'balanced') {
+      const proteinG = Math.max(Math.round((weightKg || 65) * 1.2), Math.round((plan.calorieTarget * 0.22) / 4));
+      const fatG = Math.round((plan.calorieTarget * 0.28) / 9);
+      const carbsG = Math.max(90, Math.round((plan.calorieTarget - proteinG * 4 - fatG * 9) / 4));
+      macroTargets = { ...macroTargets, proteinG, fatG, carbsG };
+    }
+    macroTargets.fiberG = Math.max(macroTargets.fiberG || 25, Math.min(45, Math.round((plan.calorieTarget / 1000) * 14)));
+  }
+
+  let waterTargetGlasses = plan.waterTargetGlasses;
+  if (!profile?.waterTargetGlasses && weightKg) {
+    const activityBonusMl = activity.key === 'very_active' ? 400 : activity.key === 'active' ? 300 : activity.key === 'moderate' ? 200 : 0;
+    const targetMl = Math.min(4000, Math.max(2000, Math.round(weightKg * 35 + activityBonusMl)));
+    waterTargetGlasses = Math.max(8, Math.min(16, Math.round(targetMl / 250)));
+  }
+  const waterTargetMl = waterTargetGlasses ? waterTargetGlasses * 250 : 2000;
+
+  return {
+    ...plan,
+    activityLevel: activity.key,
+    activityLabel: activity.label,
+    activityMultiplier: activity.factor,
+    bmr,
+    tdee,
+    macroTargets,
+    waterTargetGlasses,
+    waterTargetMl,
+    mealSchedule: buildMealSchedule({
+      calorieTarget: plan.calorieTarget,
+      macroTargets,
+      mealWindows,
+      recommendedFoods: plan.recommendedFoods,
+    }),
+  };
+}
+
+function buildCoreDietPlan({
   member = {},
   profile = null,
   conditions = [],
@@ -54,6 +184,7 @@ export function buildPersonalizedDietPlan({
   const heightCm = member.heightCm != null ? Number(member.heightCm) : null;
   const gender = String(member.gender || '').toLowerCase();
   const goal = member.goal || null;
+  const activity = normalizeActivityLevel(member.activityLevel || member.healthBaseline?.activityLevel);
   const flags = detectClinicalFlags(conditions, medications, goal);
 
   const bmi = weightKg && heightCm ? Math.round((weightKg / ((heightCm / 100) ** 2)) * 10) / 10 : null;
@@ -66,14 +197,20 @@ export function buildPersonalizedDietPlan({
     const baseBmr = gender === 'female'
       ? 10 * weightKg + 6.25 * h - 5 * a - 161
       : 10 * weightKg + 6.25 * h - 5 * a + 5;
-    const tdee = baseBmr * 1.35;
-    const factor = goal === 'weight' || (bmi != null && bmi >= 26)
+    const tdee = baseBmr * activity.factor;
+    const factor = goal === 'weight' || goal === 'weight_loss'
       ? 0.80
-      : goal === 'metabolic'
-        ? 0.90
-        : goal === 'cardio'
-          ? 0.95
-          : 1.0;
+      : goal === 'weight_gain'
+        ? 1.15
+        : goal === 'maintenance' || goal === 'balanced'
+          ? 1.0
+          : (bmi != null && bmi >= 26)
+            ? 0.80
+            : goal === 'metabolic'
+              ? 0.90
+              : goal === 'cardio'
+                ? 0.95
+                : 1.0;
     const minFloor = gender === 'female' ? 1300 : 1500;
     calorieTarget = Math.max(minFloor, Math.round((tdee * factor) / 10) * 10);
   }

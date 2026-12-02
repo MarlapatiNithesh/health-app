@@ -53,14 +53,21 @@ export class BaselineService {
   }
 
   async saveBaseline(memberId, body) {
+    const { activityLevel, goal, ...nutritionFields } = body;
     const current = await this.nutrition.getProfile(memberId);
     const profile = await this.nutrition.upsertProfile(memberId, {
-      ...body,
-      allergies: [...new Set(body.allergies)],
-      dietaryFrameworks: [...new Set(body.dietaryFrameworks)],
+      ...nutritionFields,
+      allergies: [...new Set(nutritionFields.allergies)],
+      dietaryFrameworks: [...new Set(nutritionFields.dietaryFrameworks)],
       baselineSavedAt: this.now(),
       onboardingStep: Math.max(current?.onboardingStep ?? 1, 3),
     });
+    if ((activityLevel || goal) && this.members?.updateProfile) {
+      await this.members.updateProfile(memberId, {
+        ...(activityLevel ? { activityLevel } : {}),
+        ...(goal ? { goal } : {}),
+      }).catch(() => {});
+    }
     return { baseline: profile, nextStep: STEPS[2] };
   }
 

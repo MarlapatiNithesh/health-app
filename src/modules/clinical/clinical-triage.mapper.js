@@ -1,3 +1,5 @@
+import { toSpokenText } from '../chat/language.js';
+
 export class ClinicalTriageMapper {
   static toChatResponseDto({
     encounterId,
@@ -7,6 +9,10 @@ export class ClinicalTriageMapper {
     status = 'in_progress',
     messageId,
     latencyMs = 0,
+    languageCode = 'en',
+    languageTag = 'en-IN',
+    languageName = 'English',
+    spokenReply = null,
     // ── Symptom assessment fields ─────────────────────────────────────────────
     symptomState = null,
     nextField = null,
@@ -40,6 +46,10 @@ export class ClinicalTriageMapper {
       status,
       messageId,
       latencyMs,
+      languageCode: languageCode || 'en',
+      languageTag: languageTag || 'en-IN',
+      languageName: languageName || 'English',
+      spokenReply: spokenReply || toSpokenText(content),
       interactiveQuestion: activeQuestion,
       interactiveQuestions: activeQuestions,
       followUpQuestion: activeQuestion,

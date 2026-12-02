@@ -645,16 +645,29 @@ Respond in valid JSON only.`;
   }
 
   #generateDeterministicResponse(userQuery) {
-    const lower = userQuery.toLowerCase();
+    const q = String(userQuery || '');
+    const lower = q.toLowerCase();
+    const isHi = /[\u0900-\u097F]|\b(mujhe|dard|bukhar|dawai|khansi|kya|kaise)\b/i.test(q);
+    const isTe = /[\u0C00-\u0C7F]|\b(naku|talanoppi|jwaram|mandulu|emiti|ela)\b/i.test(q);
+    const isTa = /[\u0B80-\u0BFF]|\b(ennaku|kaichal|marundhu)\b/i.test(q);
+
     if (lower.includes('chest pain') || lower.includes('shortness of breath') || lower.includes('heart attack')) {
-      return '🚨 **EMERGENCY WARNING**: Chest pain and severe shortness of breath can indicate a critical medical emergency. Please call emergency services (e.g. 911 or 112) or go to the nearest emergency room immediately.';
+      return 'EMERGENCY WARNING: Chest pain or trouble breathing can be serious. Please call emergency services (112 / 911) or go to the nearest emergency department right away.';
     }
-    if (lower.includes('medication') || lower.includes('dose') || lower.includes('prescription')) {
-      return 'I have checked your records. Always verify any changes to dosage or frequency with your prescribing physician. What specific medication would you like to review?';
+    if (lower.includes('medication') || lower.includes('dose') || lower.includes('prescription') || isHi && /दवा|दवाई|dawai/i.test(q) || isTe && /మందు|mandulu/i.test(q)) {
+      if (isHi) return 'मैं आपकी सहेजी गई दवाइयों के आधार पर सामान्य जानकारी दे सकता हूँ। कृपया अपनी दवा की खुराक बिना डॉक्टर की सलाह के न बदलें। आप किस दवाई के बारे में पूछना चाहते हैं?';
+      if (isTe) return 'మీరు సేవ్ చేసిన మందుల వివరాల ఆధారంగా నేను సహాయం చేయగలను. దయచేసి డాక్టర్ సలహా లేకుండా మోతాదు మార్చవద్దు. మీరు ఏ మందు గురించి తెలుసుకోవాలనుకుంటున్నారు?';
+      return 'I can help review the medicines saved in your FitSure profile and share general information. Always confirm any dose changes with your doctor. Which medicine would you like to check?';
     }
-    if (lower.includes('headache') || lower.includes('fever') || lower.includes('pain')) {
-      return 'I understand you are experiencing discomfort. To better understand your symptoms, how long have you had this, and on a scale from 1 to 10, how severe is the pain?';
+    if (lower.includes('headache') || lower.includes('fever') || lower.includes('pain') || isHi && /दर्द|बुखार|dard|bukhar/i.test(q) || isTe && /నొప్పి|జ్వరం|talanoppi|jwaram/i.test(q)) {
+      if (isHi) return 'समझ गया, आपको यह परेशानी हो रही है। सही सलाह देने के लिए बताइए — यह कब शुरू हुआ और अभी कितना तेज है?';
+      if (isTe) return 'అర్థమైంది, మీకు ఈ ఇబ్బంది ఉందని తెలిసింది. మెరుగైన సమాచారం ఇవ్వడానికి చెప్పండి — ఇది ఎప్పుడు మొదలైంది మరియు ఎంత తీవ్రంగా ఉంది?';
+      if (isTa) return 'புரிந்தது. உங்களுக்கு சரியான வழிகாட்டுதல் வழங்க, இது எப்போது தொடங்கியது மற்றும் எவ்வளவு கடுமையாக உள்ளது என்று சொல்லுங்கள்.';
+      return 'I understand you are uncomfortable right now. To give helpful guidance, when did this start and how severe is it from 1 to 10?';
     }
-    return 'Hello, I am MediBot, your clinical health assistant. I can help review your medical records, check your health trends, and provide guidance on symptoms. How can I help you today?';
+    if (isHi) return 'नमस्ते, मैं आपका FitSure सहायक हूँ। आप अपने लक्षण, दवाइयों या खाने के बारे में हिंदी में पूछ सकते हैं। बताइए, आज मैं आपकी क्या मदद करूँ?';
+    if (isTe) return 'నమస్కారం, నేను మీ FitSure ఆరోగ్య సహాయకుడిని. మీ లక్షణాలు, మందులు లేదా ఆహారం గురించి తెలుగులో అడగవచ్చు. ఈ రోజు నేను మీకు ఎలా సహాయం చేయగలను?';
+    if (isTa) return 'வணக்கம், நான் உங்கள் FitSure உதவியாளர். உங்கள் உடல்நலம், மருந்துகள் அல்லது உணவு குறித்து தமிழில் கேட்கலாம். இன்று என்ன உதவி வேண்டும்?';
+    return 'Hello! I am FitSure MediBot. You can ask me about your symptoms, saved medicines, vitals, or meals. How can I help you today?';
   }
 }

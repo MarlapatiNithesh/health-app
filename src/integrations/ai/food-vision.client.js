@@ -91,13 +91,12 @@ For each separate food or drink give:
 - confidence: from 0 to 1, how sure you are of what the food is and of its weight. Use less than 0.5 for sauces, mixed or covered dishes and unclear portions.
 - per100g: calories, protein, carbohydrate, fat, fibre, sugar (grams) and sodium (mg) per 100 g of that food as eaten. Never output brewed-drink calories (< 25 kcal per 100 g) for solid foods, cereals, oats, grains, powders or thick porridge.
 
-Portion method (do this for every item before you answer):
-1. Look closely at grain/flake/chunk texture and cooking container: never mistake cooked/soaked oats, chocolate oats, granola, muesli, ragi malt, poha, upma, or dark curry in a bowl for ground coffee powder or non-food.
-2. Find a size reference in the picture (plate, bowl, spoon, cup, hand, packaging) and estimate its real size.
-3. Estimate the food's footprint and its height or depth against that reference.
-4. Convert to weight using the food's real density (seeds, nuts and dry foods are dense and light in volume; cooked rice, oats, porridge and curry hold water; leafy vegetables are very light). A small bowl or a handful of nuts or seeds is usually 15 to 40 g, not 100 g.
-5. Never default to a standard serving. Two different photos must give different weights if the amounts differ.
-6. Give the same weight a dietitian would get from a kitchen scale, and use a wide gramsLow to gramsHigh range when you cannot tell.
+Portion method (do this carefully for every image):
+1. Detect container boundaries first: identify whether the food is inside a round stainless-steel Indian katori/bowl, deep ceramic bowl, compartment thali, or dinner plate, and gauge how full it is.
+2. Distinguish porridge, grains, and curries accurately by visual texture — never guess "chia pudding" unless tiny hydrated translucent gel spheres dominate the bowl. When rolled oat flakes, brown cocoa/ragi malt liquid, dalia, dal, curry gravy, or scattered seeds/nuts are visible, name the true base food (e.g. "Chocolate oats porridge" or "Ragi malt" or "Toor dal tadka") and list visible toppings separately.
+3. Decompose multi-item plates and topped bowls into separate ingredients: NEVER lump oats + seeds + milk or roti + dal + rice + curry into one vague mixed_dish if separate components are visible. List each distinct food (e.g. base oats/dal/rice AND separate toppings like pumpkin seeds, flax seeds, roti pieces, vegetable sabzi). Only use mixed_dish for genuinely inseparable blended dishes like biryani or thick soup.
+4. Estimate weights strictly from visible evidence in the 2D photo (reference bowl diameter ~12 to 15 cm, dinner plate ~26 cm, spoon size). Remember this is a 2D estimate (lower confidence when bowl depth is hidden from an overhead angle). Visible scattered toppings like seeds or nuts weigh far less (often 5 to 25 g) than the base porridge or curry.
+5. Never default to an arbitrary uniform serving size across different portion photos, and widen gramsLow to gramsHigh honestly when bowl depth cannot be seen cleanly.
 
 Rules:
 - If the image does not clearly show food or drink, set isFood to false and items to an empty list.
@@ -116,10 +115,7 @@ There is no image. Work from this description written by the user (use any amoun
 
 const build3dPromptSuffix = (geometry3d) => {
   if (!geometry3d) return '';
-  const vesselLine = geometry3d.estimatedFootprintCm2 != null
-    ? `, cameraPerspective=${geometry3d.cameraAngleHint} (foreshortening ${geometry3d.foreshorteningRatio}), priorFootprint=${geometry3d.estimatedFootprintCm2} cm², meanHeight=${geometry3d.meanHeightCm} cm, peakHeight=${geometry3d.peakHeightCm} cm, priorVolume=${geometry3d.estimatedVolumeCm3} cm³`
-    : '';
-  return `\n\nMeasured 3D Depth-Relief Geometry:\n- Elevated food coverage ${geometry3d.plateCoveragePercent}%, center-to-rim elevation ratio ${geometry3d.centerPeakRatio}, profile=${geometry3d.estimatedProfile}${vesselLine}.\n- Volumetric calibration workflow: identify the plate/bowl/cup/spoon diameter in real cm first, compute each food item's occupied surface area (cm²) corrected for perspective foreshortening, multiply by estimated food height/depth in cm (estimatedDepthCm) and mound fill factor (~0.65–0.85) to compute volumeCm3, and multiply by cooked bulk density (g/cm³, e.g. steamed rice ~0.78, curry/soup ~0.95, grilled meat ~1.02, leafy veg ~0.35) to compute grams and scaleReference.`;
+  return `\n\n2D Image Framing Cues (visual aid only — NOT physical depth sensor measurements):\n- Food occupies ~${geometry3d.plateCoveragePercent}% of the frame (${geometry3d.cameraAngleHint}, center/edge contrast ratio ${geometry3d.centerPeakRatio}).\n- Treat depth in a 2D image as uncertain: set honest gramsLow to gramsHigh bounds and conservative confidence rather than claiming exact weight.`;
 };
 
 const LIVE_FALLBACK_CHAIN = ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.1-flash-lite', 'gemini-3-flash-preview'];

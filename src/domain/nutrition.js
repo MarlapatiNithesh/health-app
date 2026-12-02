@@ -1,12 +1,13 @@
 export const ML_PER_GLASS = 250;
 const NUMBER = String.raw`(\d{1,5}(?:[.,]\d{1,2})?)`;
 
-/** Breakfast until 11:00, lunch until 16:00, dinner until 21:30, otherwise a snack. */
+/** Breakfast until 11:00, lunch until 16:00, evening snack until 19:00, dinner until 22:00, otherwise snack. */
 export function mealTypeForTime(hour, minute = 0) {
   const t = hour * 60 + minute;
   if (t < 11 * 60) return 'breakfast';
   if (t < 16 * 60) return 'lunch';
-  if (t < 21 * 60 + 30) return 'dinner';
+  if (t < 19 * 60) return 'snack';
+  if (t < 22 * 60) return 'dinner';
   return 'snack';
 }
 

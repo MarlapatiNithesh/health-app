@@ -127,9 +127,13 @@ export class NutritionRepository {
   async getMemberDietInputs(memberId, client = this.pool) {
     const [{ rows: memberRows }, { rows: recordRows }] = await Promise.all([
       client.query(
-        `SELECT dob::text AS dob, gender, height_cm::float8 AS "heightCm", weight_kg::float8 AS "weightKg",
-                identity->>'goal' AS goal, timezone
-           FROM members WHERE id = $1`,
+        `SELECT m.dob::text AS dob, m.gender, m.height_cm::float8 AS "heightCm", m.weight_kg::float8 AS "weightKg",
+                m.identity->>'goal' AS goal, m.identity->>'activityLevel' AS "activityLevel",
+                m.health_baseline AS "healthBaseline", m.timezone,
+                a.meal_windows AS "mealWindows"
+           FROM members m
+           LEFT JOIN alarm_settings a ON a.member_id = m.id
+          WHERE m.id = $1`,
         [memberId],
       ),
       client.query(

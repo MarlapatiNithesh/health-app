@@ -924,6 +924,15 @@ function Shell() {
     setupNotificationChannels();
     if (Notifications) {
       (async () => {
+        if (Platform.OS === 'android') {
+          try {
+            const perms = [PermissionsAndroid.PERMISSIONS.RECORD_AUDIO];
+            if (Platform.Version >= 33 && PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS) {
+              perms.push(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
+            }
+            await PermissionsAndroid.requestMultiple(perms);
+          } catch {}
+        }
         try {
           const { status: existingStatus } = await Notifications.getPermissionsAsync();
           let finalStatus = existingStatus;
@@ -1022,10 +1031,22 @@ function Shell() {
 
   // ── Foreground refresh + 5-min interval ──────────────────────────────────
   useEffect(() => {
+    const dispatchSpeechToWeb = (payload) => {
+      web.current?.injectJavaScript(
+        `(function(){try{window.dispatchEvent(new CustomEvent('nativeSpeechEvent',{detail:${JSON.stringify(payload)}}));}catch(e){}}()); true;`
+      );
+    };
+    const unsubVoice = require('./modules/fitsure-bluetooth').subscribeVoiceEvents((ev) => {
+      dispatchSpeechToWeb(ev);
+    });
     const appStateSub = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
         sync();
         ble.nudgeOutOfRangeReconnect?.({ passiveScanOnly: true }).catch(() => {});
+      } else {
+        require('./modules/fitsure-bluetooth').stopSpeechRecognition?.().catch(() => {});
+        require('./modules/fitsure-bluetooth').stopSpeaking?.().catch(() => {});
+        dispatchSpeechToWeb({ event: 'app_background' });
       }
     });
     const interval = setInterval(() => {
@@ -1033,6 +1054,7 @@ function Shell() {
     }, SYNC_EVERY_MS);
 
     return () => {
+      unsubVoice();
       appStateSub.remove();
       clearInterval(interval);
       // Unsubscribe pedometer
@@ -1404,6 +1426,12 @@ function Shell() {
         }
         break;
 
+      case 'CANCEL_DOSE_ALARMS':
+        if (Platform.OS === 'android' && m.doseId) {
+          require('./modules/fitsure-bluetooth').cancelDoseAlarms(String(m.doseId)).catch(() => {});
+        }
+        break;
+
       case 'NATIVE_SCAN_FOOD': {
         const replyScan = (payload) => web.current?.injectJavaScript(
           `(function(){try{window.dispatchEvent(new CustomEvent('nativeScanResult',{detail:${JSON.stringify({ id: m.id, ...payload })}}));}catch(e){}})(); true;`,
@@ -1444,6 +1472,51 @@ function Shell() {
 
       case 'STOP_SPEAKING':
         require('./modules/fitsure-bluetooth').stopSpeaking().catch(() => {});
+        break;
+
+      case 'START_SPEECH_RECOGNITION': {
+        const dispatchErr = (code) => web.current?.injectJavaScript(
+          `(function(){try{window.dispatchEvent(new CustomEvent('nativeSpeechEvent',{detail:${JSON.stringify({ event: 'error', code })}}));}catch(e){}}()); true;`
+        );
+        if (Platform.OS === 'android') {
+          try {
+            const granted = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO);
+            if (granted !== PermissionsAndroid.RESULTS.GRANTED) {
+              dispatchErr('permission_denied');
+              break;
+            }
+          } catch {
+            dispatchErr('permission_denied');
+            break;
+          }
+        }
+        const status = await require('./modules/fitsure-bluetooth').startSpeechRecognition(
+          m.languageTag || voiceSettingsRef.current.languageTag || 'en-IN'
+        ).catch(() => 'failed');
+        if (status && status !== 'started') {
+          dispatchErr(status);
+        }
+        break;
+      }
+
+      case 'STOP_SPEAKING_AND_LISTEN':
+        await require('./modules/fitsure-bluetooth').stopSpeaking().catch(() => {});
+        if (Platform.OS === 'android') {
+          const granted = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO).catch(() => 'denied');
+          if (granted !== PermissionsAndroid.RESULTS.GRANTED) {
+            web.current?.injectJavaScript(
+              `(function(){try{window.dispatchEvent(new CustomEvent('nativeSpeechEvent',{detail:{event:'error',code:'permission_denied'}}));}catch(e){}}()); true;`
+            );
+            break;
+          }
+        }
+        await require('./modules/fitsure-bluetooth').startSpeechRecognition(
+          m.languageTag || voiceSettingsRef.current.languageTag || 'en-IN'
+        ).catch(() => {});
+        break;
+
+      case 'STOP_SPEECH_RECOGNITION':
+        require('./modules/fitsure-bluetooth').stopSpeechRecognition?.().catch(() => {});
         break;
 
       // The phone's own share sheet (WhatsApp, email, messages...) with a text the page prepared

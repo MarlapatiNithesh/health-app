@@ -275,6 +275,11 @@ export default function NutritionDashboardScreen({ onOpenScreen }) {
                 <h4 className="text-xs font-black text-slate-900 truncate">
                   {dietPlan.goalLabel}{dietPlan.age ? ` · ${dietPlan.age} yrs` : ''}{dietPlan.weightKg ? ` · ${dietPlan.weightKg} kg` : ''}
                 </h4>
+                {dietPlan.activityLabel && (
+                  <p className="text-[10px] font-semibold text-slate-600 truncate">
+                    Activity: {dietPlan.activityLabel}{dietPlan.tdee ? ` · TDEE ${dietPlan.tdee} kcal` : ''}
+                  </p>
+                )}
               </div>
               {target != null && (
                 <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold shrink-0 ${
@@ -284,6 +289,27 @@ export default function NutritionDashboardScreen({ onOpenScreen }) {
                 </span>
               )}
             </div>
+            {dietPlan.mealSchedule?.length > 0 && (
+              <div className="grid grid-cols-2 gap-1.5 pt-1">
+                {dietPlan.mealSchedule.map((slot) => {
+                  const sec = (day?.sections ?? []).find((s) => s.mealType === slot.mealType);
+                  const done = (sec?.meals?.length ?? 0) > 0;
+                  return (
+                    <div key={slot.mealType} className={`rounded-xl px-2.5 py-1.5 border ${done ? 'bg-emerald-50/90 border-emerald-200' : 'bg-white/85 border-lime-200/80'}`}>
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[10px] font-black text-slate-900 truncate">{slot.label}</span>
+                        <span className={`text-[9px] font-bold ${done ? 'text-emerald-700' : 'text-slate-500'}`}>
+                          {done ? '✓ Logged' : slot.start}
+                        </span>
+                      </div>
+                      <p className="text-[10px] font-semibold text-slate-600 mt-0.5">
+                        {slot.targetCalories} kcal · {slot.macroTargets?.proteinG ?? 0}g P
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
             {dietPlan.prescriptionNotes?.map((note, idx) => (
               <p key={idx} className="text-[11px] font-semibold text-amber-950 bg-white/80 border border-amber-200 rounded-xl px-2.5 py-1.5">
                 💊 {note}
@@ -402,7 +428,10 @@ export default function NutritionDashboardScreen({ onOpenScreen }) {
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <h4 className="text-sm font-black text-slate-900 leading-tight">{meal.title}</h4>
-                  <p className="text-[11px] font-semibold text-slate-400 capitalize">{clock(meal.loggedAt)} · {meal.mealType}</p>
+                  <p className="text-[11px] font-semibold text-slate-400 capitalize">
+                    {clock(meal.loggedAt)} · {meal.mealType === 'snack' ? 'Evening Snack' : meal.mealType}
+                    {meal.items?.some((it) => it.grams) ? ` · ${Math.round(meal.items.reduce((s, it) => s + (Number(it.grams) || 0), 0))} g` : ''}
+                  </p>
                 </div>
                 <span className="text-sm font-black text-slate-900 shrink-0">{Math.round(meal.calories)} kcal</span>
               </div>

@@ -67,6 +67,46 @@ class FitSureAlarmReceiver : BroadcastReceiver() {
       }
     }
 
+    fun cancelDoseAlarms(ctx: Context, doseId: String) {
+      if (doseId.isBlank()) return
+      val appCtx = ctx.applicationContext
+      FitSurePrefs.markDoseResolved(appCtx, doseId)
+      FitSurePrefs.clearDoseSemantic(appCtx, doseId)
+      val reqCode = (doseId.hashCode() and 0x7fffffff)
+      val am = appCtx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+      if (am != null) {
+        try {
+          val alarmIntent = Intent(appCtx, FitSureAlarmReceiver::class.java).apply { action = ACTION_MEDICINE_ALARM }
+          val existing = PendingIntent.getBroadcast(
+            appCtx, reqCode, alarmIntent, PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+          )
+          if (existing != null) {
+            am.cancel(existing)
+            existing.cancel()
+          }
+        } catch (_: Exception) {}
+      }
+      val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+      if (nm != null) {
+        val tag = "dose:$doseId"
+        try {
+          nm.cancel(tag, 2000 + (reqCode % 5000))
+          nm.cancel(tag, 4000 + (reqCode % 4000))
+          nm.cancel(2000 + (reqCode % 5000))
+          nm.cancel(4000 + (reqCode % 4000))
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            for (sbn in nm.activeNotifications) {
+              val ex = sbn.notification?.extras
+              val extraDose = ex?.getString("doseId") ?: ""
+              if (sbn.tag == tag || extraDose == doseId) {
+                nm.cancel(sbn.tag, sbn.id)
+              }
+            }
+          }
+        } catch (_: Exception) {}
+      }
+    }
+
     fun scheduleDoseAlarms(ctx: Context, dosesJson: String) {
       FitSurePrefs.saveScheduledDosesJson(ctx, dosesJson)
       val arr = try { JSONArray(dosesJson) } catch (_: Exception) { return }
@@ -79,18 +119,18 @@ class FitSureAlarmReceiver : BroadcastReceiver() {
         val name = item.optString("name", "").ifBlank { item.optString("title", "Medicine") }
         val note = item.optString("note", "").ifBlank { item.optString("instructions", "") }
         val status = item.optString("status", "")
-        if (id.isEmpty() || status == "taken" || status == "skipped") continue
+        if (id.isEmpty()) continue
+        if (status == "taken" || status == "skipped") {
+          cancelDoseAlarms(ctx, id)
+          continue
+        }
+        if (FitSurePrefs.isDoseResolved(ctx, id)) continue
 
         val targetIso = item.optString("snoozedUntil", "").ifBlank { item.optString("dueAt", "") }
         if (targetIso.isBlank()) continue
         val triggerMs = try { Instant.parse(targetIso).toEpochMilli() } catch (_: Exception) { 0L }
         if (triggerMs <= now - 60_000L || triggerMs > now + 24 * 3600_000L) continue
-        // Already fired or already popped for this scheduled time/snooze -> never re-arm 1.5s loop!
         if (FitSurePrefs.hasDoseTargetFired(ctx, id, targetIso)) continue
-        if (triggerMs <= now && FitSurePrefs.isSemanticCoolingDown(ctx, "dose:$id", 45 * 60_000L)) {
-          FitSurePrefs.markDoseTargetFired(ctx, id, targetIso)
-          continue
-        }
 
         val reqCode = (id.hashCode() and 0x7fffffff)
         val alarmIntent = Intent(ctx.applicationContext, FitSureAlarmReceiver::class.java).apply {
@@ -109,7 +149,9 @@ class FitSureAlarmReceiver : BroadcastReceiver() {
         )
         val fireAt = maxOf(now + 1500L, triggerMs)
         try {
-          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && am.canScheduleExactAlarms()) {
+            am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, fireAt, pi)
+          } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, fireAt, pi)
           } else {
             am.set(AlarmManager.RTC_WAKEUP, fireAt, pi)
@@ -163,6 +205,10 @@ class FitSureAlarmReceiver : BroadcastReceiver() {
         PendingIntent.getActivity(ctx, notifIntId, launchIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
       } else null
 
+      val extras = android.os.Bundle().apply {
+        putString("doseId", doseId)
+        putString("notifId", notifId)
+      }
       val builder = NotificationCompat.Builder(ctx, channelId)
         .setSmallIcon(android.R.drawable.ic_popup_reminder)
         .setContentTitle(title)
@@ -172,6 +218,7 @@ class FitSureAlarmReceiver : BroadcastReceiver() {
         .setCategory(if (isCritical) NotificationCompat.CATEGORY_ALARM else NotificationCompat.CATEGORY_REMINDER)
         .setColor(if (isCritical) 0xFFDC2626.toInt() else 0xFF84CC16.toInt())
         .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+        .addExtras(extras)
         .setAutoCancel(true)
       if (contentPi != null) builder.setContentIntent(contentPi)
 
@@ -225,7 +272,12 @@ class FitSureAlarmReceiver : BroadcastReceiver() {
         builder.addAction(replyAction)
       }
 
-      nm.notify(notifIntId, builder.build())
+      val notifTag = when {
+        doseId.isNotEmpty() -> "dose:$doseId"
+        notifId.isNotEmpty() -> "notif:$notifId"
+        else -> null
+      }
+      if (notifTag != null) nm.notify(notifTag, notifIntId, builder.build()) else nm.notify(notifIntId, builder.build())
 
       if (FitSurePrefs.isVoiceEnabled(ctx) && spokenText.isNotBlank()) {
         FitSureVoiceService.enqueueSpeak(ctx, spokenText, FitSurePrefs.getVoiceLang(ctx), 0.92f, 450L)
@@ -249,6 +301,10 @@ class FitSureAlarmReceiver : BroadcastReceiver() {
         val medName = intent.getStringExtra("med_name") ?: "Medicine"
         val medNote = intent.getStringExtra("med_note") ?: ""
         val notifIntId = intent.getIntExtra("notif_int_id", 2001)
+        if (doseId.isNotEmpty() && FitSurePrefs.isDoseResolved(appCtx, doseId)) {
+          cancelDoseAlarms(appCtx, doseId)
+          return
+        }
         if (doseId.isNotEmpty() && targetIso.isNotEmpty() && FitSurePrefs.hasDoseTargetFired(appCtx, doseId, targetIso)) {
           return
         }
@@ -302,14 +358,14 @@ class FitSureAlarmReceiver : BroadcastReceiver() {
                 val body = n.optString("body", "")
                 val meta = n.optJSONObject("metadata")
                 val sourceRefId = n.optString("sourceRefId", "").ifBlank { meta?.optString("doseId", "") ?: "" }
+                if (sourceRefId.isNotBlank() && FitSurePrefs.isDoseResolved(appCtx, sourceRefId)) {
+                  FitSurePrefs.markNotifIdShown(appCtx, id)
+                  continue
+                }
                 val semKey = if (sourceRefId.isNotBlank() && (category == "medication_reminder" || category == "chrono_regimen")) {
                   "dose:$sourceRefId"
                 } else {
                   "cat:$category:${title.lowercase()}"
-                }
-                if (!isCritical && FitSurePrefs.isSemanticCoolingDown(appCtx, semKey, 60 * 60_000L)) {
-                  FitSurePrefs.markNotifIdShown(appCtx, id)
-                  continue
                 }
                 FitSurePrefs.markNotifIdShown(appCtx, id)
                 FitSurePrefs.markSemanticShown(appCtx, semKey)

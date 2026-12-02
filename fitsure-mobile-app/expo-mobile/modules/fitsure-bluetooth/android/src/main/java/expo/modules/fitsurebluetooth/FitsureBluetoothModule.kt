@@ -8,11 +8,15 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
@@ -22,11 +26,17 @@ import expo.modules.kotlin.modules.ModuleDefinition
 import java.util.Locale
 
 class FitsureBluetoothModule : Module() {
+  private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
   private var receiver: BroadcastReceiver? = null
   private var tts: TextToSpeech? = null
   private var ttsReady: Boolean = false
   private var pendingSpeak: Triple<String, String, Float>? = null
   private var focusRequest: AudioFocusRequest? = null
+  private var speechRecognizer: SpeechRecognizer? = null
+  private var isSpeechListening: Boolean = false
+  @Volatile private var activeUtteranceId: String? = null
+  @Volatile private var ttsStopRequested: Boolean = false
+  @Volatile private var detectedSpeechLangTag: String? = null
 
   private fun audioManager(): AudioManager? {
     return appContext.reactContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -40,7 +50,7 @@ class FitsureBluetoothModule : Module() {
           focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
             .setAudioAttributes(
               AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                .setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                 .build()
             )
@@ -84,7 +94,7 @@ class FitsureBluetoothModule : Module() {
 
       engine.setAudioAttributes(
         AudioAttributes.Builder()
-          .setUsage(AudioAttributes.USAGE_ASSISTANT)
+          .setUsage(AudioAttributes.USAGE_MEDIA)
           .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
           .build()
       )
@@ -94,9 +104,33 @@ class FitsureBluetoothModule : Module() {
       requestSpeechAudioFocus()
       val params = Bundle().apply {
         putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+        putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
       }
-      engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, "fitsure_tts_${System.currentTimeMillis()}")
+      val uid = "fitsure_tts_${System.nanoTime()}"
+      ttsStopRequested = false
+      activeUtteranceId = uid
+      if (text.length <= 3500) {
+        engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, uid)
+      } else {
+        // Chunk long responses on sentence boundaries so playback never gets cut off by Android's max TTS length
+        val chunks = mutableListOf<String>()
+        var rest = text.trim()
+        while (rest.length > 3400) {
+          val cut = rest.lastIndexOf('.', 3400).takeIf { it > 1200 }
+            ?: rest.lastIndexOf(' ', 3400).takeIf { it > 1200 }
+            ?: 3400
+          chunks.add(rest.substring(0, cut + 1).trim())
+          rest = rest.substring(cut + 1).trim()
+        }
+        if (rest.isNotEmpty()) chunks.add(rest)
+        chunks.forEachIndexed { idx, part ->
+          val mode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+          val partId = if (idx == chunks.lastIndex) uid else "${uid}_$idx"
+          engine.speak(part, mode, params, partId)
+        }
+      }
     } catch (_: Exception) {
+      activeUtteranceId = null
       abandonSpeechAudioFocus()
     }
   }
@@ -113,10 +147,31 @@ class FitsureBluetoothModule : Module() {
         if (ttsReady) {
           tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {}
-            override fun onDone(utteranceId: String?) { abandonSpeechAudioFocus() }
+            override fun onDone(utteranceId: String?) {
+              if (ttsStopRequested || utteranceId == null || utteranceId != activeUtteranceId) return
+              activeUtteranceId = null
+              abandonSpeechAudioFocus()
+              try { sendEvent("onTtsDone", mapOf("utteranceId" to utteranceId)) } catch (_: Exception) {}
+            }
+            override fun onStop(utteranceId: String?, interrupted: Boolean) {
+              if (utteranceId != null && utteranceId == activeUtteranceId) {
+                activeUtteranceId = null
+                abandonSpeechAudioFocus()
+              }
+            }
             @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) { abandonSpeechAudioFocus() }
-            override fun onError(utteranceId: String?, errorCode: Int) { abandonSpeechAudioFocus() }
+            override fun onError(utteranceId: String?) {
+              if (ttsStopRequested || utteranceId == null || utteranceId != activeUtteranceId) return
+              activeUtteranceId = null
+              abandonSpeechAudioFocus()
+              try { sendEvent("onTtsDone", mapOf("utteranceId" to utteranceId, "error" to true)) } catch (_: Exception) {}
+            }
+            override fun onError(utteranceId: String?, errorCode: Int) {
+              if (ttsStopRequested || utteranceId == null || utteranceId != activeUtteranceId) return
+              activeUtteranceId = null
+              abandonSpeechAudioFocus()
+              try { sendEvent("onTtsDone", mapOf("utteranceId" to utteranceId, "error" to true)) } catch (_: Exception) {}
+            }
           })
           val p = pendingSpeak
           pendingSpeak = null
@@ -157,10 +212,19 @@ class FitsureBluetoothModule : Module() {
     receiver = null
   }
 
+  private fun destroySpeechRecognizer() {
+    isSpeechListening = false
+    try {
+      speechRecognizer?.cancel()
+      speechRecognizer?.destroy()
+    } catch (_: Exception) {}
+    speechRecognizer = null
+  }
+
   @SuppressLint("MissingPermission", "UnspecifiedRegisterReceiverFlag")
   override fun definition() = ModuleDefinition {
     Name("FitsureBluetooth")
-    Events("onDevice", "onDone")
+    Events("onDevice", "onDone", "onSpeechPartial", "onSpeechResult", "onSpeechError", "onSpeechEnd", "onTtsDone")
 
     // Devices saved in the phone's Bluetooth settings
     AsyncFunction("getBondedDevices") {
@@ -252,19 +316,145 @@ class FitsureBluetoothModule : Module() {
       val speechRate = (rate ?: 0.92).toFloat().coerceIn(0.68f, 1.30f)
       val tag = if (!languageTag.isNullOrBlank()) languageTag else "en-IN"
       val clean = FitSurePrefs.cleanSpeech(text)
-      if (tts != null && ttsReady) {
-        performSpeak(clean, tag, speechRate)
-      } else {
-        pendingSpeak = Triple(clean, tag, speechRate)
-        ensureTts {}
+      mainHandler.post {
+        if (tts != null && ttsReady) {
+          performSpeak(clean, tag, speechRate)
+        } else {
+          pendingSpeak = Triple(clean, tag, speechRate)
+          ensureTts {}
+        }
       }
       true
     }
 
     AsyncFunction("stopSpeaking") {
-      pendingSpeak = null
-      try { tts?.stop() } catch (_: Exception) {}
-      abandonSpeechAudioFocus()
+      mainHandler.post {
+        pendingSpeak = null
+        ttsStopRequested = true
+        activeUtteranceId = null
+        try { tts?.stop() } catch (_: Exception) {}
+        abandonSpeechAudioFocus()
+      }
+      true
+    }
+
+    AsyncFunction("startSpeechRecognition") { languageTag: String?, promise: Promise ->
+      val ctx = appContext.reactContext
+      if (ctx == null) {
+        promise.resolve("unavailable")
+        return@AsyncFunction
+      }
+      if (Build.VERSION.SDK_INT >= 23 && ctx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+        promise.resolve("permission_denied")
+        return@AsyncFunction
+      }
+      val rawTag = languageTag?.trim().orEmpty()
+      val isAutoMode = rawTag.isEmpty() || rawTag.equals("auto", ignoreCase = true)
+      val primaryTag = if (isAutoMode) "en-IN" else rawTag
+      detectedSpeechLangTag = null
+      mainHandler.post {
+        try {
+          // Barge-in safety: invalidate old utterance and silence TTS before opening microphone
+          pendingSpeak = null
+          ttsStopRequested = true
+          activeUtteranceId = null
+          try { tts?.stop() } catch (_: Exception) {}
+          abandonSpeechAudioFocus()
+
+          if (!SpeechRecognizer.isRecognitionAvailable(ctx)) {
+            promise.resolve("unavailable")
+            return@post
+          }
+
+          destroySpeechRecognizer()
+          val sr = SpeechRecognizer.createSpeechRecognizer(ctx)
+          speechRecognizer = sr
+          sr.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {}
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onLanguageDetection(results: Bundle) {
+              if (Build.VERSION.SDK_INT >= 34) {
+                val det = results.getString(SpeechRecognizer.DETECTED_LANGUAGE)
+                if (!det.isNullOrBlank()) detectedSpeechLangTag = det
+              }
+            }
+            override fun onEndOfSpeech() {
+              isSpeechListening = false
+              try { sendEvent("onSpeechEnd", mapOf("done" to true)) } catch (_: Exception) {}
+            }
+            override fun onError(error: Int) {
+              isSpeechListening = false
+              val code = when (error) {
+                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "permission_denied"
+                SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "no_speech"
+                SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "network"
+                SpeechRecognizer.ERROR_AUDIO -> "audio_error"
+                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "busy"
+                else -> "speech_error"
+              }
+              try { sendEvent("onSpeechError", mapOf("code" to code, "nativeCode" to error)) } catch (_: Exception) {}
+            }
+            override fun onResults(results: Bundle?) {
+              isSpeechListening = false
+              val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+              val text = list?.firstOrNull()?.trim() ?: ""
+              val resolvedTag = detectedSpeechLangTag ?: primaryTag
+              if (text.isNotEmpty()) {
+                try { sendEvent("onSpeechResult", mapOf("text" to text, "languageTag" to resolvedTag)) } catch (_: Exception) {}
+              } else {
+                try { sendEvent("onSpeechError", mapOf("code" to "no_speech", "nativeCode" to SpeechRecognizer.ERROR_NO_MATCH)) } catch (_: Exception) {}
+              }
+            }
+            override fun onPartialResults(partialResults: Bundle?) {
+              val list = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+              val text = list?.firstOrNull()?.trim() ?: ""
+              val resolvedTag = detectedSpeechLangTag ?: primaryTag
+              if (text.isNotEmpty()) {
+                try { sendEvent("onSpeechPartial", mapOf("text" to text, "languageTag" to resolvedTag)) } catch (_: Exception) {}
+              }
+            }
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+          })
+
+          val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, primaryTag)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, primaryTag)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1300L)
+            if (isAutoMode && Build.VERSION.SDK_INT >= 34) {
+              putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH, RecognizerIntent.LANGUAGE_SWITCH_BALANCED)
+              putStringArrayListExtra(
+                RecognizerIntent.EXTRA_LANGUAGE_SWITCH_ALLOWED_LANGUAGES,
+                arrayListOf("en-IN", "hi-IN", "te-IN", "ta-IN", "kn-IN", "ml-IN")
+              )
+              putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
+            } else if (isAutoMode && Build.VERSION.SDK_INT >= 33) {
+              putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
+            }
+          }
+          isSpeechListening = true
+          sr.startListening(intent)
+          promise.resolve("started")
+        } catch (e: Exception) {
+          isSpeechListening = false
+          promise.resolve("failed")
+        }
+      }
+    }
+
+    AsyncFunction("stopSpeechRecognition") {
+      mainHandler.post { destroySpeechRecognizer() }
+      true
+    }
+
+    AsyncFunction("cancelDoseAlarms") { doseId: String ->
+      val ctx = appContext.reactContext ?: return@AsyncFunction false
+      FitSureAlarmReceiver.cancelDoseAlarms(ctx, doseId)
       true
     }
 
@@ -387,6 +577,7 @@ class FitsureBluetoothModule : Module() {
 
     OnDestroy {
       stop()
+      mainHandler.post { destroySpeechRecognizer() }
       try { tts?.stop(); tts?.shutdown() } catch (_: Exception) {}
       abandonSpeechAudioFocus()
       tts = null

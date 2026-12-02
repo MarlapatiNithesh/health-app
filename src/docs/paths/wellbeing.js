@@ -102,6 +102,8 @@ export const setupPaths = {
         bpTarget: str({ enum: ['normal', 'elevated', 'stage1'] }), glucoseBenchmark: str({ enum: ['normal', 'pre_diabetic', 'diabetic'] }),
         dietaryFrameworks: arr(str()), allergies: arr(str()), calorieTarget: int({ minimum: 800, maximum: 6000 }),
         waterTargetGlasses: int({ minimum: 1, maximum: 30 }),
+        activityLevel: str({ enum: ['sedentary', 'light', 'moderate', 'active', 'very_active'] }),
+        goal: str({ enum: ['weight', 'weight_loss', 'weight_gain', 'maintenance', 'metabolic', 'cardio', 'longevity', 'balanced'] }),
         macroTargets: obj({ carbsG: num(), proteinG: num(), fatG: num(), fiberG: num() }),
       }, ['bpTarget', 'glucoseBenchmark']),
     }),
@@ -128,7 +130,7 @@ export const alarmPaths = {
       body: obj({
         smartChimes: bool(),
         medicationTones: { type: 'object', additionalProperties: obj({ tone: str({ enum: ['high_priority', 'gentle', 'silent'] }), haptic: bool() }, ['tone']), description: 'Keyed by medication id' },
-        mealWindows: obj({ breakfast: window, lunch: window, dinner: window }),
+        mealWindows: obj({ breakfast: window, lunch: window, snack: window, dinner: window }),
         fastingStartsAt: str({ example: '21:30' }),
         hydration: obj({ enabled: bool(), everyMinutes: int({ minimum: 15, maximum: 480 }), from: str(), to: str() }),
         glucoseAlarm: obj({ enabled: bool(), highAbove: num(), lowBelow: num(), overrideSilent: bool() }),

@@ -45,7 +45,7 @@ describe('end to end: a new member uses every screen', () => {
     amlodipine = (await post('/me/care/medications', { name: 'Amlodipine', dose: '5 mg', schedule: [{ time: '09:00' }], supply: { remaining: 40 } })).body.medication;
     assert.ok(weber.id && daniel.id && metformin.id && amlodipine.id);
     assert.equal((await post('/medibot/patients/me/conditions', { name: 'Type 2 diabetes', onsetDate: '2022-03-01', details: { treatment: 'tablets', course: 'long_term' } })).status, 201);
-    assert.equal((await api('PUT', '/me/care/settings', { missedDose: { enabled: true, repeatEveryMinutes: 10, repeatForMinutes: 60, notifyCaregiverAfterMinutes: 30, caregiverContactId: daniel.id } })).status, 200);
+    assert.equal((await api('PUT', '/me/care/settings', { missedDose: { enabled: true, repeatEveryMinutes: 30, repeatForMinutes: 120, notifyCaregiverAfterMinutes: 120, caregiverContactId: daniel.id } })).status, 200);
     assert.equal((await post('/me/care/appointments', { contactId: weber.id, startsAt: (await env.instant(3, '10:30')).toISOString() })).status, 201);
     assert.equal((await post('/me/care/appointments', { title: 'Yearly eye screening', dueBy: `${new Date(env.now).getUTCFullYear()}-12-31` })).status, 201);
   });
@@ -116,19 +116,23 @@ describe('end to end: a new member uses every screen', () => {
     assert.equal((await get('/me/records/shares')).body.items[0].status, 'viewed');
   });
 
-  it('7. a missed evening dose escalates: reminders, then the caregiver, and never twice', async () => {
+  it('7. a missed evening dose escalates: reminders every 30m, then guardian SOS at 2 hours, and never twice', async () => {
     env.setNow(await env.instant(0, '20:40'));
     env.sent.length = 0;
     await get('/me/care/plan');
+    const beforeTwoHours = await env.app.locals.doseEscalation.sweep();
+    assert.ok(beforeTwoHours.reminders >= 1, JSON.stringify(beforeTwoHours));
+    assert.equal(beforeTwoHours.caregiverAlerts, 0, 'NO guardian SOS before 2-hour threshold');
+
+    env.setNow(await env.instant(0, '22:10'));
     const first = await env.app.locals.doseEscalation.sweep();
-    assert.ok(first.reminders >= 1, JSON.stringify(first));
-    assert.equal(first.caregiverAlerts, 1, 'caregiver told after 30 minutes');
+    assert.equal(first.caregiverAlerts, 1, 'caregiver SOS triggered after 120 minutes');
     assert.ok(env.sent.some((m) => m.template === 'MISSED_DOSE_CAREGIVER' && m.to === 'arun@family.test'));
     const second = await env.app.locals.doseEscalation.sweep();
     assert.deepEqual([second.caregiverAlerts, env.sent.filter((m) => m.template === 'MISSED_DOSE_CAREGIVER').length], [0, 1]);
     const dose = (await get('/me/care/plan')).body.medication.items.find((d) => d.time === '20:00');
     assert.equal((await post(`/me/care/doses/${dose.id}/take`, {})).status, 200);
-    env.setNow(await env.instant(0, '21:30'));
+    env.setNow(await env.instant(0, '22:45'));
     assert.deepEqual(Object.values(await env.app.locals.doseEscalation.sweep()).slice(0, 2).map(Number), [0, 0], 'nothing more once taken');
   });
 
@@ -161,7 +165,7 @@ describe('end to end: a new member uses every screen', () => {
     assert.equal(await q("SELECT count(*) n FROM clinical_records WHERE patient_id = $1 AND record_type = 'medication'"), 2);
     assert.ok(await q("SELECT count(*) n FROM timeseries WHERE member_id = $1 AND provider = 'manual'") >= 4);
     assert.equal(await q('SELECT count(*) n FROM record_shares WHERE member_id = $1'), 1);
-    assert.equal(await q('SELECT count(*) n FROM emergency_events WHERE member_id = $1'), 1);
+    assert.equal(await q('SELECT count(*) n FROM emergency_events WHERE member_id = $1'), 2);
     assert.ok(await q("SELECT count(*) n FROM care_tasks WHERE member_id = $1 AND kind = 'appointment'") === 2);
   });
 });

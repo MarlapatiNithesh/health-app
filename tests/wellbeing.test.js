@@ -225,7 +225,7 @@ describe('Nutrition, water, setup, alarms and guardians', () => {
       const { alarms } = (await anna.get('/me/alarms')).body;
       assert.deepEqual(alarms.medicationAlarms.map((a) => a.time), ['08:00', '09:00', '20:00', '22:00']);
       assert.equal(alarms.mealWindows.breakfast.isDefault, true);
-      assert.equal(alarms.nextUp.title, 'Dinner window');
+      assert.equal(alarms.nextUp.title, 'Snack window');
       assert.equal(alarms.fasting.startsAt, '21:30');
       assert.equal(alarms.hydration.glassesToday, 4);
     });

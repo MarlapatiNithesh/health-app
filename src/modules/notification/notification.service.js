@@ -107,11 +107,13 @@ export class NotificationService {
     queue = null,
     notificationRulesService = null,
     notificationPushService = null,
+    now = () => new Date(),
   } = {}) {
     this.repo = notificationRepo;
     this.fcm = fcmClient;
     this.apns = apnsClient;
     this.queue = queue;
+    this.now = now;
 
     // Internal delegation references for modular compatibility
     this.rules = notificationRulesService || this;
@@ -282,7 +284,24 @@ export class NotificationService {
       return;
     }
 
-    await this.repo.markEnqueued(notificationId);
+    // Prevent duplicate sends across retries, restarts, or worker overlaps
+    if (['sent', 'delivered', 'read', 'dismissed', 'suppressed', 'failed'].includes(notif.status)) {
+      return;
+    }
+
+    // Never fire delayed/retried reminders for a dose or task already marked taken/skipped
+    if (typeof this.repo.isCareTaskResolved === 'function'
+      && await this.repo.isCareTaskResolved(notif.source_type, notif.source_ref_id).catch(() => false)) {
+      await this.repo.suppress(notificationId, 'task_resolved');
+      return;
+    }
+
+    if (typeof this.repo.claimForDelivery === 'function') {
+      const claimed = await this.repo.claimForDelivery(notificationId);
+      if (!claimed) return;
+    } else {
+      await this.repo.markEnqueued(notificationId);
+    }
 
     const tokens = await this.repo.getActiveTokens(notif.member_id);
     if (!tokens.length) {
@@ -297,6 +316,15 @@ export class NotificationService {
     const anySuccess = results.some((r) => r.status === 'fulfilled' && r.value?.success);
     if (anySuccess) {
       await this.repo.markSent(notificationId);
+    } else if (typeof this.repo.recordRetryableFailure === 'function') {
+      const allPermanentTokenErrors = results.every(
+        (r) => r.status === 'fulfilled' && r.value?.permanentTokenError,
+      );
+      if (allPermanentTokenErrors) {
+        await this.repo.markFailed(notificationId, 'All registered device tokens were invalid or unregistered');
+      } else {
+        await this.repo.recordRetryableFailure(notificationId, 'Transient push delivery failure');
+      }
     } else {
       await this.repo.markFailed(notificationId, 'All token deliveries failed');
     }
@@ -331,7 +359,8 @@ export class NotificationService {
       const latencyMs = Date.now() - start;
       logger.error(`[PushSvc] Delivery failed platform=${deviceToken.platform}`, { err: err.message });
 
-      if (['InvalidRegistration', 'NotRegistered', 'BadDeviceToken'].includes(err.code)) {
+      const permanentTokenError = ['InvalidRegistration', 'NotRegistered', 'BadDeviceToken'].includes(err.code);
+      if (permanentTokenError) {
         await this.repo.deactivateToken(notif.member_id, deviceToken.token);
       }
 
@@ -345,7 +374,7 @@ export class NotificationService {
         errorMessage: err.message || 'Unknown error',
       });
 
-      return { success: false };
+      return { success: false, permanentTokenError };
     }
   }
 
@@ -1308,7 +1337,7 @@ export class NotificationService {
 
   async evaluateRealMemberTelemetry(memberId) {
     if (!this.repo || !memberId) return;
-    const now = new Date();
+    const now = this.now();
     const today = now.toISOString().slice(0, 10);
 
     try {
@@ -1322,7 +1351,8 @@ export class NotificationService {
       await this.createChronoRegimenFromPrescription(memberId, { date: today });
 
       // 3. Circadian pacing for current time of day
-      const currentHour = now.getHours();
+      const tz = this.defaultTimeZone || 'Asia/Kolkata';
+      const currentHour = Number(new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', hourCycle: 'h23' }).format(now));
       if (currentHour >= 7 && currentHour < 12) {
         await this.onMorningHydrationKickstart(memberId, { date: today });
       } else if (currentHour >= 12 && currentHour < 21) {
@@ -1347,7 +1377,7 @@ export class NotificationService {
    * Dispatches personalized daily nutrition target/shortfall notifications AND
    * disease/prescription-specific food alerts (whenever conditions/medications are present or updated).
    */
-  async evaluateDiseaseDietAlerts(memberId, now = new Date()) {
+  async evaluateDiseaseDietAlerts(memberId, now = this.now()) {
     if (!this.repo || !memberId || !this.getDietDay) return;
     const dietDay = await this.getDietDay(memberId).catch(() => null);
     const dp = dietDay?.dietPlan;
@@ -1379,7 +1409,20 @@ export class NotificationService {
           idempotencyKey: `diet_morning_${memberId}_${dietDay.date}`,
           metadata: { targetKcal: target, macros: dp.macroTargets, dietPlan: dp.goalLabel },
         });
-      } else if (localHour >= 14 && (consumed < target * 0.75 || (sf.proteinLeftG != null && sf.proteinLeftG > (dp.macroTargets?.proteinG ?? 70) * 0.45))) {
+      } else if (consumed >= target * 0.90 && consumed <= target * 1.15) {
+        await this.dispatch({
+          memberId,
+          category: NOTIFICATION_CATEGORIES.GOAL_ACHIEVEMENT,
+          priority: 'normal',
+          title: '🎯 Daily Diet Target Reached!',
+          body: `Great job hitting ${consumed}/${target} kcal (${Math.round(dietDay.macros?.protein?.grams ?? 0)}g protein) for ${dp.goalLabel}.`,
+          deepLink: 'health://goals/nutrition',
+          actionLabel: 'View Meals',
+          sourceType: 'diet_goal',
+          idempotencyKey: `diet_goal_hit_${memberId}_${dietDay.date}`,
+          metadata: { currentCalories: consumed, targetCalories: target, goalLabel: dp.goalLabel },
+        });
+      } else if (localHour >= 14 && (consumed < target * 0.75 || (sf.proteinLeftG != null && sf.proteinLeftG > (dp.macroTargets?.proteinG ?? 70) * 0.45) || (sf.fiberLeftG != null && sf.fiberLeftG > (dp.macroTargets?.fiberG ?? 25) * 0.55))) {
         const leftKcal = Math.max(0, sf.caloriesLeft ?? (target - consumed));
         const leftPro = Math.max(0, sf.proteinLeftG ?? 0);
         const leftFiber = Math.max(0, sf.fiberLeftG ?? 0);
@@ -1387,7 +1430,7 @@ export class NotificationService {
           memberId,
           category: NOTIFICATION_CATEGORIES.NUTRITION_REMINDER,
           priority: localHour >= 19 ? 'high' : 'normal',
-          title: `🥗 Diet Goal Check: ${leftKcal} kcal left`,
+          title: `🥗 Diet Check: ${leftKcal} kcal behind target`,
           body: `Logged ${consumed}/${target} kcal · still need ${leftPro}g protein & ${leftFiber}g fibre today. Try ${foodSuggestion}.${medNote}`,
           deepLink: 'health://goals/nutrition',
           actionLabel: 'Log Meal',

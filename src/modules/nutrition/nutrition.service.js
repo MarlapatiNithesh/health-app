@@ -6,6 +6,8 @@ import {
 import { assessImageQuality } from '../../domain/image-quality.js';
 import { reconstructMeal3DDepth } from '../../domain/image-depth-3d.js';
 import { buildPersonalizedDietPlan, evaluateFoodForMember } from '../../domain/diet-plan.js';
+import { DEFAULT_MEAL_WINDOWS } from '../alarm/alarm.service.js';
+import { lookupIndianFood, searchIndianFoods } from '../../integrations/food/indian-foods.js';
 import { analyzeMealPhotoInWorker } from '../../workers/worker.js';
 import { logger } from '../../logger.js';
 import { atWeight, estimateMeal, sumNutrition } from './meal-estimator.js';
@@ -66,6 +68,7 @@ export class NutritionService {
       conditions: dietInputs?.conditions ?? [],
       medications: dietInputs?.medications ?? [],
       allergies: dietInputs?.allergies ?? [],
+      mealWindows: { ...DEFAULT_MEAL_WINDOWS, ...(dietInputs?.member?.mealWindows ?? {}) },
       now: this.now(),
     });
 
@@ -84,8 +87,13 @@ export class NutritionService {
     };
 
     const proteinLeftG = resolvedMacros?.proteinG != null ? Math.max(0, Math.round(resolvedMacros.proteinG - total.proteinG)) : null;
+    const carbsLeftG = resolvedMacros?.carbsG != null ? Math.max(0, Math.round(resolvedMacros.carbsG - total.carbsG)) : null;
+    const fatLeftG = resolvedMacros?.fatG != null ? Math.max(0, Math.round(resolvedMacros.fatG - total.fatG)) : null;
     const fiberLeftG = resolvedMacros?.fiberG != null ? Math.max(0, Math.round(resolvedMacros.fiberG - total.fiberG)) : null;
     const caloriesLeft = target == null ? null : Math.max(0, Math.round(target - total.calories));
+    const waterMl = Math.round(totals.hydration ?? 0);
+    const waterTargetMl = dietPlan.waterTargetMl ?? ((dietPlan.waterTargetGlasses ?? 8) * ML_PER_GLASS);
+    const waterLeftMl = Math.max(0, waterTargetMl - waterMl);
 
     return {
       date,
@@ -104,7 +112,8 @@ export class NutritionService {
       sugarMaxG: dietPlan.sugarMaxG,
       sodium: { consumedMg: total.sodiumMg, maxMg: dietPlan.sodiumMaxMg },
       water: {
-        glasses: waterGlasses, targetGlasses: dietPlan.waterTargetGlasses ?? 8, ml: Math.round(totals.hydration ?? 0),
+        glasses: waterGlasses, targetGlasses: dietPlan.waterTargetGlasses ?? 8, ml: waterMl,
+        targetMl: waterTargetMl, remainingMl: waterLeftMl,
         glassSizeMl: ML_PER_GLASS,
       },
       dietPlan: {
@@ -112,14 +121,17 @@ export class NutritionService {
         shortfall: {
           caloriesLeft,
           proteinLeftG,
+          carbsLeftG,
+          fatLeftG,
           fiberLeftG,
+          waterLeftMl,
           sugarOverG: Math.max(0, Math.round((total.sugarG ?? 0) - dietPlan.sugarMaxG)),
           sodiumOverMg: Math.max(0, Math.round((total.sodiumMg ?? 0) - dietPlan.sodiumMaxMg)),
         },
       },
       glycemic: gi == null ? null : { index: gi, label: glycemicLabel(gi), note: `${glycemicLabel(gi)} glycaemic load across logged meals` },
       glucose: latestGlucose && { value: latestGlucose.value, unit: latestGlucose.unit, recordedAt: latestGlucose.recordedAt },
-      sections: ['breakfast', 'lunch', 'dinner', 'snack'].map((mealType) => {
+      sections: ['breakfast', 'lunch', 'snack', 'dinner'].map((mealType) => {
         const list = meals.filter((meal) => meal.mealType === mealType);
         const sum = sumMeals(list);
         return {
@@ -227,12 +239,25 @@ export class NutritionService {
   async updateMeal(memberId, id, patch) {
     const meal = await this.repo.updateMeal(memberId, id, patch);
     if (!meal) throw notFound();
-    return { meal };
+    const day = await this.getDay(memberId, meal.forDate).catch(() => null);
+    if (this.notificationRepo && day?.energy?.targetKcal) {
+      this.#notifyDailyGoalStatus(memberId, day).catch(() => {});
+    }
+    return {
+      meal,
+      ...(day ? { day: { energy: day.energy, mealCount: day.mealCount, dietPlan: day.dietPlan } } : {}),
+    };
   }
 
   async deleteMeal(memberId, id) {
-    if (!(await this.repo.removeMeal(memberId, id))) throw notFound();
-    return { id, deleted: true };
+    const existing = await this.repo.getMeal(memberId, id);
+    if (!existing || !(await this.repo.removeMeal(memberId, id))) throw notFound();
+    const day = await this.getDay(memberId, existing.forDate).catch(() => null);
+    return {
+      id,
+      deleted: true,
+      ...(day ? { day: { energy: day.energy, mealCount: day.mealCount, dietPlan: day.dietPlan } } : {}),
+    };
   }
 
   async logWater(memberId, { glasses, ml, recordedAt }) {
@@ -344,6 +369,7 @@ export class NutritionService {
       conditions: dietInputs?.conditions ?? [],
       medications: dietInputs?.medications ?? [],
       allergies: dietInputs?.allergies ?? [],
+      mealWindows: { ...DEFAULT_MEAL_WINDOWS, ...(dietInputs?.member?.mealWindows ?? {}) },
       now: this.now(),
     });
     const allergyWarnings = await this.#allergyWarnings(
@@ -357,18 +383,22 @@ export class NutritionService {
     return {
       status: 'needs_review',
       estimate: true,
+      isEstimatedWeight: true,
+      measurementBasis: 'visual_2d_estimate',
       basis,
       confidence: Math.round(result.confidence * 100) / 100,
+      confidencePercent: Math.round(result.confidence * 100),
       lowConfidence,
       reliability: { ...meal.reliability, text: reliabilityText[meal.reliability.level] },
       headline: `${dishName} · about ${nutrition.calories} kcal`,
       highlights: mealHighlights(nutrition, { calorieTarget: profile?.calorieTarget ?? null }),
       message: lowConfidence
-        ? 'This is a rough guess. Check each food and its weight before logging.'
-        : 'Check the foods and weights below, correct anything that is off, then log the meal.',
+        ? 'This is a rough guess (2D photo estimate). Check each food and adjust weight in grams before logging.'
+        : 'Estimated from 2D photo visual cues (not scale-measured). Check the foods and weights below before saving.',
       quality,
-      depth3d,
+      depth3d: depth3d ? { ...depth3d, is2DEstimate: true, measurementBasis: '2d_visual_estimate' } : null,
       dish: { name: dishName, notes: result.notes },
+      totalWeightG: meal.totalWeightG,
       items: meal.items.map((i) => ({ ...i, portionText: i.household ? `${i.household} · ${i.grams} g` : `${i.grams} g` })),
       composition: meal.composition,
       nutrition,
@@ -380,22 +410,36 @@ export class NutritionService {
   }
 
   /**
-   * Nutrition for foods the member named or corrected: looked up by name in the food database and scaled to the weight.
+   * Nutrition for foods the member named or corrected: looked up by name in USDA or Indian food tables and scaled to weight.
    * A food with no close database match is returned as unmatched so the app can ask for a different name.
    */
   async calculate(memberId, foods) {
     if (!this.foodDatabase) throw new ApplicationError('The food database is not available', 503, 'database_unavailable');
     const results = await Promise.all(foods.map(async (food) => {
-      const match = await this.foodDatabase.lookup(food.name, { minScore: 0.5 });
+      const indianCandidate = lookupIndianFood(food.name);
+      const usdaMatch = (indianCandidate && indianCandidate.score >= 0.9)
+        ? null
+        : await this.foodDatabase.lookup(food.name, { minScore: 0.5 }).catch(() => null);
+      const preferIndian = Boolean(indianCandidate) && (!usdaMatch || (indianCandidate.score >= 0.85 && indianCandidate.score > (usdaMatch.score ?? 0.6)));
+      const indianMatch = preferIndian ? indianCandidate : null;
+      const match = indianMatch || usdaMatch;
       if (!match) return { name: food.name, grams: food.grams, matched: false };
       return {
         name: food.name, grams: food.grams, matched: true,
-        source: { type: 'usda', fdcId: match.fdcId, description: match.description, dataType: match.dataType },
+        source: indianMatch
+          ? { type: 'indian_food_db', description: indianMatch.description, dataType: indianMatch.dataType }
+          : { type: 'usda', fdcId: usdaMatch.fdcId, description: usdaMatch.description, dataType: usdaMatch.dataType },
         per100g: match.per100g, nutrition: atWeight(match.per100g, food.grams),
       };
     }));
     const warnings = await this.#allergyWarnings(memberId, { items: foods }, '');
-    return { items: results, nutrition: sumNutrition(results.filter((r) => r.matched).map((r) => r.nutrition)), unmatched: results.filter((r) => !r.matched).map((r) => r.name), warnings };
+    return {
+      items: results,
+      totalWeightG: Math.round(foods.reduce((s, f) => s + (Number(f.grams) || 0), 0)),
+      nutrition: sumNutrition(results.filter((r) => r.matched).map((r) => r.nutrition)),
+      unmatched: results.filter((r) => !r.matched).map((r) => r.name),
+      warnings,
+    };
   }
 
   async searchFoods(memberId, query = '') {
@@ -426,12 +470,15 @@ export class NutritionService {
     if (!this.foodDatabase) throw new ApplicationError('The food database is not available', 503, 'database_unavailable');
     const found = await this.foodDatabase.search(clean, 10);
     if (found === null) throw new ApplicationError('The food database did not answer. Try again in a moment', 503, 'database_unavailable');
-    return {
-      items: found.map((f) => ({
-        name: f.name, brand: f.brand, servingGrams: 100, ...f.per100g, per100g: f.per100g,
-        source: 'usda', fdcId: f.fdcId,
-      })),
-    };
+    const usdaItems = found.map((f) => ({
+      name: f.name, brand: f.brand, servingGrams: 100, ...f.per100g, per100g: f.per100g,
+      source: 'usda', fdcId: f.fdcId,
+    }));
+    const indianItems = searchIndianFoods(clean, 6).map((f) => ({
+      name: f.name, brand: f.brand, servingGrams: f.servingGrams, servingLabel: f.servingLabel,
+      ...f.per100g, per100g: f.per100g, source: f.source,
+    }));
+    return { items: [...usdaItems, ...indianItems].slice(0, 12) };
   }
 
   async scanBarcode(memberId, code) {

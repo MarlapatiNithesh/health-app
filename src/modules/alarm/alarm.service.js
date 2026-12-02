@@ -7,6 +7,7 @@ import { localDate, toMinutes } from '../../util/time.js';
 export const DEFAULT_MEAL_WINDOWS = Object.freeze({
   breakfast: { start: '08:00', end: '09:30', reminderMinutesBefore: 15 },
   lunch: { start: '12:30', end: '14:00', reminderMinutesBefore: 15 },
+  snack: { start: '16:30', end: '17:30', reminderMinutesBefore: 15 },
   dinner: { start: '19:30', end: '21:00', reminderMinutesBefore: 15 },
 });
 export const DEFAULT_FASTING_START = '21:30';

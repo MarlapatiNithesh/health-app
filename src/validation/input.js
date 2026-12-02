@@ -89,6 +89,19 @@ const HEALTH_METRICS = new Map([
 const CONSENT_TYPES = new Set(['tos', 'privacy_policy', 'health_data']);
 const GENDERS = new Set(['male', 'female', 'other', 'prefer_not_to_say']);
 const BLOOD_GROUPS = new Set(['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-']);
+const ACTIVITY_MAP = new Map([
+  ['sedentary', 'sedentary'],
+  ['light', 'light'],
+  ['lightly_active', 'light'],
+  ['lightly active', 'light'],
+  ['moderate', 'moderate'],
+  ['moderately_active', 'moderate'],
+  ['moderately active', 'moderate'],
+  ['active', 'active'],
+  ['very_active', 'very_active'],
+  ['very active', 'very_active'],
+]);
+const PROFILE_GOALS = new Set(['weight', 'weight_loss', 'weight_gain', 'maintenance', 'metabolic', 'cardio', 'longevity', 'balanced']);
 
 const FUTURE_TOLERANCE_MS = 5 * 60_000;
 
@@ -198,6 +211,24 @@ export function validateProfileUpdate(input = {}) {
       } else {
         profile.timezone = tz;
       }
+    }
+  }
+
+  if (input.activityLevel !== undefined) {
+    const normalized = ACTIVITY_MAP.get(String(input.activityLevel || '').trim().toLowerCase().replace(/\s+/g, ' '));
+    if (!normalized) {
+      errors.push({ field: 'activityLevel', message: 'activityLevel must be one of: sedentary, light, moderate, active, very_active' });
+    } else {
+      profile.activityLevel = normalized;
+    }
+  }
+
+  if (input.goal !== undefined) {
+    const g = String(input.goal || '').trim().toLowerCase();
+    if (!PROFILE_GOALS.has(g)) {
+      errors.push({ field: 'goal', message: 'goal must be one of: weight_loss, weight_gain, maintenance, weight, metabolic, cardio, longevity' });
+    } else {
+      profile.goal = g;
     }
   }
 

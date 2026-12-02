@@ -106,25 +106,14 @@ export class ResponseSafetyValidator {
       }
     }
 
-    // ── 4. Check that clinical guidance responses include a disclaimer and citation ──────────
+    // ── 4. Ensure medication/treatment advice keeps a safety reminder (without noisy [Record] tag demands) ─
     const isGivingClinicalGuidance = this.#isClinicalGuidanceResponse(response);
-    if (isGivingClinicalGuidance) {
-      const hasCitation = /\[(Record|Source):[^\]]+\]/i.test(response);
-      if (!hasCitation) {
-        logger.info('ResponseSafetyValidator: REVISE — clinical guidance missing citation');
-        return {
-          status: 'REVISE',
-          reason: 'Clinical guidance response missing source citation.',
-          revisedContent: response + '\n\n*Please verify with your healthcare provider as this response lacks a specific medical record or guideline citation.*',
-        };
-      }
-
+    if (isGivingClinicalGuidance && !isSymptomAssessment) {
       const hasDisclaimer = DISCLAIMER_PHRASES.some((p) => p.test(response));
-      if (!hasDisclaimer) {
-        logger.info('ResponseSafetyValidator: REVISE — clinical guidance missing disclaimer, appending');
+      if (!hasDisclaimer && /\b(medication|medicine|treatment|tablet|capsule|dose|diagnos)\b/i.test(response)) {
         return {
           status: 'REVISE',
-          reason: 'Clinical guidance response missing professional consultation disclaimer.',
+          reason: 'Clinical medication guidance missing consultation reminder.',
           revisedContent: this.#appendSafetyDisclaimer(response),
         };
       }

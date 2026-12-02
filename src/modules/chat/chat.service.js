@@ -8,6 +8,15 @@ import { IndianDrugRetriever } from '../../medibot/rag/indian-drug-retriever.js'
 import { MedicineSafetyValidator } from '../../medibot/services/medicine-safety-validator.js';
 import { ClinicalDomainEngine, CLINICAL_DOMAINS } from '../../medibot/clinical/clinical-domain-engine.js';
 import { generateTailoredHomeRemedies, generateTailoredAyurvedicCare } from '../../medibot/clinical/home-remedies.js';
+import {
+  detectLanguage,
+  detectMultilingualSymptom,
+  detectMultilingualRedFlag,
+  extractCleanReplyPayload,
+  localizeFallbackQuestion,
+  localizedEmergencyText,
+  toSpokenReply,
+} from './language.js';
 
 // ── Emergency red-flag patterns ────────────────────────────────────────────────
 const RED_FLAG_ITEMS = [
@@ -49,6 +58,8 @@ export class ChatService {
     pool = null,
     indianDrugRetriever = null,
     medicineSafetyValidator = null,
+    nutritionService = null,
+    medicationRepo = null,
   }) {
     this.encounterRepo = encounterRepo;
     this.clinicalRepo = clinicalRepo;
@@ -57,6 +68,8 @@ export class ChatService {
     this.llmService = llmService;
     this.geminiClient = geminiClient;
     this.pool = pool || null;
+    this.nutritionService = nutritionService;
+    this.medicationRepo = medicationRepo;
 
     // Use injected or create defaults
     this.symptomPriorityService = symptomPriorityService || new SymptomPriorityService();
@@ -112,6 +125,8 @@ export class ChatService {
     answers = null,
     field = null,
     answerValue = null,
+    language = null,
+    voiceMode = false,
     onProgress = null,
   }) {
     const startTime = Date.now();
@@ -130,6 +145,8 @@ export class ChatService {
       encounterId = encounter.id;
     }
 
+    const detectedLang = detectLanguage(message, language || encounter?.symptomState?.languageCode || null);
+
     // ── Step 2: Persist user message ───────────────────────────────────────────
     await this.encounterRepo.appendMessage(encounterId, patientId, {
       role: 'user',
@@ -139,7 +156,9 @@ export class ChatService {
     // ── Step 3: Emergency red-flag screen (runs BEFORE anything else) ──────────
     const redFlagMatch = this.#screenRedFlags(message);
     if (redFlagMatch) {
-      const alertResponse = `🚨 **EMERGENCY WARNING**: ${redFlagMatch.message} Please seek immediate emergency medical care (call 112 / 911 / 999) or go to the nearest emergency department right now.`;
+      const alertResponse = detectedLang.code === 'en'
+        ? `🚨 **EMERGENCY WARNING**: ${redFlagMatch.message} Please seek immediate emergency medical care (call 112 / 911 / 999) or go to the nearest emergency department right now.`
+        : localizedEmergencyText(redFlagMatch.trigger, redFlagMatch.message, detectedLang.code);
 
       const [, assistantMsg] = await Promise.all([
         this.encounterRepo.updateEncounterStatus(encounterId, {
@@ -151,7 +170,7 @@ export class ChatService {
         this.encounterRepo.appendMessage(encounterId, patientId, {
           role: 'assistant',
           content: alertResponse,
-          meta: { emergency: true, trigger: redFlagMatch.trigger },
+          meta: { emergency: true, trigger: redFlagMatch.trigger, languageCode: detectedLang.code },
           latencyMs: Date.now() - startTime,
         }),
       ]);
@@ -160,6 +179,10 @@ export class ChatService {
         encounterId,
         role: 'assistant',
         content: alertResponse,
+        spokenReply: toSpokenReply(alertResponse),
+        languageCode: detectedLang.code,
+        languageTag: detectedLang.tag,
+        languageName: detectedLang.name,
         riskLevel: 'high',
         status: 'high_risk',
         messageId: assistantMsg.id,
@@ -169,27 +192,29 @@ export class ChatService {
       });
     }
 
-    // ── Step 4: Parallel data fetch — patient context, prior encounters, RAG ────
-    onProgress?.('Fetching Patient 360 profile, lab results, and medical history...');
+    // ── Step 4: Parallel data fetch — verified profile, vitals, meds, prior chats, RAG ──
+    onProgress?.('Checking your FitSure records and context...');
     
-    const [patientContext, refreshedEncounter, ragEvidence, priorEncounters, semanticMemory, emotionState] = await Promise.all([
+    const [patientContext, refreshedEncounter, ragEvidence, priorEncounters, semanticMemory, emotionState, liveLifestyle] = await Promise.all([
       this.clinicalRepo.getPatientContext(patientId),
       this.encounterRepo.findEncounterById(encounterId),
       this.#retrieveDualSearchEvidence(patientId, message),
       this.encounterRepo.listEncountersByPatient(patientId, MAX_PRIOR_ENCOUNTERS + 1).catch(() => []),
       this.#retrieveSemanticMemory(patientId, message),
-      this.llmService.detectEmotion ? this.llmService.detectEmotion(message) : null // NEW: Emotion Routing
+      this.llmService.detectEmotion ? this.llmService.detectEmotion(message) : null, // NEW: Emotion Routing
+      this.#fetchLiveLifestyleContext(patientId),
     ]);
 
     // ── Step 5: Structured symptom extraction & Adaptive Clinical Loop ─────────
-    onProgress?.('Running clinical triage and symptom classification...');
+    onProgress?.('Understanding your symptoms and question...');
 
     const currentSymptomState = refreshedEncounter?.symptomState || {};
     const isSymptomIntent = this.#classifyIntent(message) === 'symptom_report' ||
       this.symptomPriorityService.isSymptomReport(message) ||
+      Boolean(detectMultilingualSymptom(message)) ||
       !!currentSymptomState?.primarySymptom;
 
-    let updatedSymptomState = { ...currentSymptomState };
+    let updatedSymptomState = { ...currentSymptomState, languageCode: detectedLang.code };
 
     if (answers && typeof answers === 'object') {
       for (const [k, v] of Object.entries(answers)) {
@@ -204,8 +229,16 @@ export class ChatService {
     }
 
     if (isSymptomIntent) {
+      // Reset completed symptom assessment state if user starts a brand new symptom report in the same chat
+      const isNewComplaintAfterComplete = Boolean(currentSymptomState?.assessmentComplete) &&
+        Boolean(this.symptomPriorityService.isSymptomReport(message) || detectMultilingualSymptom(message)) &&
+        !(/\b(approved.*medic\w*|recommend.*medic\w*|jan aushadhi|cdsco|home remed\w*|physician.*dossier|doctor.*dossier)\b/i.test(message));
+      if (isNewComplaintAfterComplete) {
+        updatedSymptomState = { languageCode: detectedLang.code };
+      }
+
       // Advance inquiry turn count
-      const prevTurnCount = Number(currentSymptomState?.turnCount || 0);
+      const prevTurnCount = Number(updatedSymptomState?.turnCount || 0);
       const turnCount = prevTurnCount + 1;
       updatedSymptomState.turnCount = turnCount;
 
@@ -215,7 +248,9 @@ export class ChatService {
         if (norm && norm !== 'default') {
           updatedSymptomState.primarySymptom = norm;
         } else {
-          if (/stomach|abdomen|belly|acidity|gas|diarrh|loose motion|vomit/i.test(message)) updatedSymptomState.primarySymptom = 'stomach pain';
+          const multiSym = detectMultilingualSymptom(message);
+          if (multiSym) updatedSymptomState.primarySymptom = multiSym;
+          else if (/stomach|abdomen|belly|acidity|gas|diarrh|loose motion|vomit/i.test(message)) updatedSymptomState.primarySymptom = 'stomach pain';
           else if (/headache|head pain|migraine/i.test(message)) updatedSymptomState.primarySymptom = 'headache';
           else if (/fever|chills|temperature/i.test(message)) updatedSymptomState.primarySymptom = 'fever';
           else if (/cough|cold|phlegm|wheez|sore throat|throat/i.test(message)) updatedSymptomState.primarySymptom = 'cough';
@@ -292,9 +327,10 @@ export class ChatService {
       // Calculate completeness score
       updatedSymptomState.completenessScore = this.symptomPriorityService.calculateCompletenessScore(updatedSymptomState);
 
-      // Check if user explicitly asked for medications, home remedies, or doctor dossier
-      const isMedicationOrGuidanceChoice = /\b(approved.*medic\w*|recommend.*medic\w*|jan aushadhi|cdsco|home remed\w*|household|physician.*dossier|doctor.*dossier|what.*take|can i take|tablet|syrup|medicine|capsule)\b/i.test(message) ||
-        intent === 'medication_question';
+      // Only jump straight to final summary when explicit guidance option is chosen OR sufficient context (>= 3 turns) gathered
+      const explicitSummaryChoice = /\b(approved.*medic\w*|recommend.*medic\w*|jan aushadhi|cdsco|home remed\w*|physician.*dossier|doctor.*dossier)\b/i.test(message);
+      const isMedicationOrGuidanceChoice = explicitSummaryChoice ||
+        (turnCount >= 3 && (/\b(what.*take|can i take|tablet|syrup|medicine|capsule)\b/i.test(message) || intent === 'medication_question'));
 
       // 5. Get Next Question Envelope from Clinical Domain Engine
       const nextEnvelope = this.symptomPriorityService.getNextQuestionEnvelope(updatedSymptomState, message, patientContext);
@@ -319,7 +355,16 @@ export class ChatService {
 
       // Escalate HIGH risk encounters immediately
       if (riskAssessment?.riskLevel === 'high') {
-        const escalationResponse = `⚠️ **Based on your symptom assessment**, your reported symptoms — particularly ${updatedSymptomState.primarySymptom || 'the symptoms described'} — warrant **urgent medical attention**.\n\n${riskAssessment.summary}\n\n**Please take one of the following actions immediately:**\n- Call your local emergency number (112 / 911 / 999)\n- Go to the nearest Emergency Department\n- Call your doctor or an emergency after-hours service right now\n\nDo not wait. This is not a diagnosis, but your symptoms require professional clinical evaluation without delay.`;
+        let escalationResponse = `⚠️ **Based on your symptom assessment**, your reported symptoms — particularly ${updatedSymptomState.primarySymptom || 'the symptoms described'} — warrant **urgent medical attention**.\n\n${riskAssessment.summary}\n\n**Please take one of the following actions immediately:**\n- Call your local emergency number (112 / 911 / 999)\n- Go to the nearest Emergency Department\n- Call your doctor or an emergency after-hours service right now\n\nDo not wait. This is not a diagnosis, but your symptoms require professional clinical evaluation without delay.`;
+        if (detectedLang.code !== 'en' && this.llmService?.generateCompletion) {
+          try {
+            const locRes = await this.llmService.generateCompletion({
+              messages: [{ role: 'user', content: `Translate and summarize warmly into natural ${detectedLang.name} (${detectedLang.tag}), preserving urgent emergency instruction (112 / ER): ${escalationResponse}` }],
+              systemPrompt: `You are FitSure MediBot. Reply ONLY in ${detectedLang.name}. No markdown.`,
+            });
+            if (locRes?.content && locRes.content.length > 12) escalationResponse = locRes.content.trim();
+          } catch {}
+        }
 
         const [, assistantMsg] = await Promise.all([
           this.encounterRepo.updateEncounterStatus(encounterId, {
@@ -331,7 +376,7 @@ export class ChatService {
           this.encounterRepo.appendMessage(encounterId, patientId, {
             role: 'assistant',
             content: escalationResponse,
-            meta: { escalation: true, riskLevel: 'high', triggeredRules: riskAssessment.triggeredRules },
+            meta: { escalation: true, riskLevel: 'high', triggeredRules: riskAssessment.triggeredRules, languageCode: detectedLang.code },
             latencyMs: Date.now() - startTime,
           }),
         ]);
@@ -340,6 +385,10 @@ export class ChatService {
           encounterId,
           role: 'assistant',
           content: escalationResponse,
+          spokenReply: toSpokenReply(escalationResponse),
+          languageCode: detectedLang.code,
+          languageTag: detectedLang.tag,
+          languageName: detectedLang.name,
           riskLevel: 'high',
           status: 'high_risk',
           messageId: assistantMsg.id,
@@ -355,47 +404,98 @@ export class ChatService {
       // BRANCH A: ACTIVE ADAPTIVE QUESTIONING (Turn 1 to Turn 8)
       // ─────────────────────────────────────────────────────────────────────────
       if (!isAssessmentComplete && nextEnvelope) {
-        updatedSymptomState.pendingField = nextEnvelope.field;
-        updatedSymptomState.nextQuestionEnvelope = nextEnvelope;
+        let activeEnvelope = localizeFallbackQuestion(nextEnvelope, detectedLang.code);
+        updatedSymptomState.pendingField = activeEnvelope.field;
+        updatedSymptomState.nextQuestionEnvelope = activeEnvelope;
 
         await this.encounterRepo.upsertSymptomState(encounterId, patientId, updatedSymptomState).catch(() => {});
 
-        // Build concise, bedside response
-        let finalReply = `I understand, and thank you for sharing that with me. ${nextEnvelope.question}`;
+        // Build concise, bedside conversational response with memory + language matching
+        let finalReply = detectedLang.code === 'en'
+          ? `I understand, and thank you for sharing that with me. ${activeEnvelope.question}`
+          : activeEnvelope.question;
+
         if (this.llmService?.generateCompletion) {
           try {
-            const prompt = `You are FitSure MediBot, an empathetic clinical doctor.
-The patient reported: "${message}".
-Clinical Domain: ${(updatedSymptomState.domain || 'General').toUpperCase()}.
-Acknowledge what they reported with warm bedside empathy in 1 short sentence, then ask: "${nextEnvelope.question}".`;
+            const historyTurns = (refreshedEncounter?.messages || [])
+              .filter((m) => m.role === 'user' || m.role === 'assistant')
+              .slice(-10)
+              .map((m) => ({
+                role: m.role,
+                content: m.role === 'assistant' ? extractCleanReplyPayload(m.content).message.slice(0, 400) : String(m.content || '').slice(0, 400),
+              }));
+            const medNames = [...new Set([
+              ...(patientContext.activeMedications || []).map((m) => m.name),
+              ...(liveLifestyle?.savedMeds || []).map((m) => `${m.name}${m.dose ? ` ${m.dose}` : ''}`),
+            ].filter(Boolean))].slice(0, 8).join(', ');
+            const condNames = (patientContext.activeConditions || []).map((c) => c.name).filter(Boolean).slice(0, 5).join(', ');
+            const vitalsLine = (liveLifestyle?.recentVitals || []).slice(0, 5).map((v) => `${v.metric}: ${v.value}${v.unit ? ` ${v.unit}` : ''}`).join(', ');
+            const sysPrompt = `You are FitSure MediBot, a warm, careful AI health assistant helping a patient in ${detectedLang.name} (${detectedLang.tag}).
+LANGUAGE (MANDATORY): Reply ENTIRELY in natural, everyday ${detectedLang.name} (${detectedLang.tag}).
+VERIFIED FITSURE RECORDS (only cite what actually appears below; never invent data):
+- Patient: ${patientContext.patient?.fullName || 'Not specified'}
+- Conditions: ${condNames || 'None recorded'}
+- Active/Saved Medicines: ${medNames || 'None recorded'}
+- Recent Vitals: ${vitalsLine || 'None recorded'}
+- Meals Logged Today: ${liveLifestyle?.nutritionDay?.meals?.length ?? 0}
+CONVERSATION STATE SO FAR: ${JSON.stringify({ primarySymptom: updatedSymptomState.primarySymptom, onset: updatedSymptomState.onset, duration: updatedSymptomState.duration, severity: updatedSymptomState.severity, character: updatedSymptomState.character, associatedSymptoms: updatedSymptomState.associatedSymptoms })}.
+EXACT FOLLOW-UP TOPIC & OPTIONS TO USE (${activeEnvelope.field}):
+- Question: "${nextEnvelope.question}"
+- Options (${Array.isArray(nextEnvelope.options) ? nextEnvelope.options.length : 0}): ${JSON.stringify(nextEnvelope.options || [])}
+RULES:
+- Speak in plain, friendly, everyday words. Never claim a diagnosis or say a thorough clinical exam/assessment was completed.
+- Acknowledge what the user shared warmly in 1 sentence (using conversation context), give brief safe general guidance only if helpful, and ask the follow-up question above in ${detectedLang.name}.
+- ${detectedLang.code === 'en' ? 'Keep "question" and "options" aligned with the exact English question and selectable options provided above.' : `Translate both "question" AND every item in "options" cleanly 1-to-1 into natural ${detectedLang.name} without dropping any options.`}
+- Respond ONLY with valid JSON (escape newlines inside strings as \\n):
+{
+  "message": "[Warm conversational reply + the follow-up question in ${detectedLang.name}]",
+  "question": "[The follow-up question in ${detectedLang.name}]",
+  "options": ["Same number of translated/exact selectable options in ${detectedLang.name}"]
+}`;
 
             const llmRes = await this.llmService.generateCompletion({
-              messages: [{ role: 'user', content: prompt }],
-              systemPrompt: 'You are FitSure MediBot, a warm and empathetic clinical physician assistant.',
+              messages: historyTurns.length > 0 ? historyTurns : [{ role: 'user', content: message }],
+              systemPrompt: sysPrompt,
             });
-            const isGenericFallback = llmRes.content.includes('prescribing physician') ||
-              llmRes.content.includes('I am MediBot') ||
-              llmRes.content.includes('scale from 1 to 10');
-            if (llmRes?.content && llmRes.content.length > 10 &&
-                !llmRes.content.includes('{') &&
-                !llmRes.content.includes('###') &&
-                !isGenericFallback) {
-              finalReply = llmRes.content.trim();
+            const extracted = extractCleanReplyPayload(llmRes?.content || '');
+            const cleanCandidate = extracted.message;
+            const isGenericEnFallback = (cleanCandidate.includes('prescribing physician') || cleanCandidate.includes('MediBot, your clinical health assistant') || cleanCandidate.includes('scale from 1 to 10'))
+              && detectedLang.code !== 'en';
+
+            if (cleanCandidate && cleanCandidate.length > 8 && !/"message"\s*:/.test(cleanCandidate) && !isGenericEnFallback) {
+              finalReply = cleanCandidate;
+              if (detectedLang.code !== 'en') {
+                const qObj = extracted.followUp || extracted.parsed;
+                if (qObj?.question) {
+                  activeEnvelope = {
+                    ...activeEnvelope,
+                    question: String(qObj.question).trim(),
+                    title: String(qObj.question).trim(),
+                    options: Array.isArray(qObj.options) && qObj.options.length >= Math.min(2, (nextEnvelope.options || []).length)
+                      ? qObj.options.map(String)
+                      : activeEnvelope.options,
+                  };
+                }
+              }
             }
           } catch (e) {
             logger.debug('LLM completion for active questioning failed, using concise fallback', { error: e.message });
           }
         }
 
+        const spokenReply = toSpokenReply(finalReply, { maxChars: 3000 });
         const assistantMsg = await this.encounterRepo.appendMessage(encounterId, patientId, {
           role: 'assistant',
           content: finalReply,
           latencyMs: Date.now() - startTime,
           meta: {
             turnCount,
-            nextField: nextEnvelope.field,
-            interactiveQuestion: nextEnvelope,
-            interactiveQuestions: [nextEnvelope],
+            nextField: activeEnvelope.field,
+            languageCode: detectedLang.code,
+            languageTag: detectedLang.tag,
+            spokenReply,
+            interactiveQuestion: activeEnvelope,
+            interactiveQuestions: [activeEnvelope],
             assessmentComplete: false,
             isComplete: false,
           },
@@ -405,62 +505,105 @@ Acknowledge what they reported with warm bedside empathy in 1 short sentence, th
           encounterId,
           role: 'assistant',
           content: finalReply,
+          spokenReply,
+          languageCode: detectedLang.code,
+          languageTag: detectedLang.tag,
+          languageName: detectedLang.name,
           riskLevel: refreshedEncounter?.riskLevel || 'low',
           status: 'in_progress',
           messageId: assistantMsg.id,
           latencyMs: Date.now() - startTime,
           symptomState: updatedSymptomState,
-          nextField: nextEnvelope.field,
-          nextQuestionEnvelope: nextEnvelope,
-          interactiveQuestion: nextEnvelope,
-          interactiveQuestions: [nextEnvelope],
+          nextField: activeEnvelope.field,
+          nextQuestionEnvelope: activeEnvelope,
+          interactiveQuestion: activeEnvelope,
+          interactiveQuestions: [activeEnvelope],
           assessmentComplete: false,
           isComplete: false,
         });
       }
 
       // ─────────────────────────────────────────────────────────────────────────
-      // BRANCH B: ASSESSMENT COMPLETE / MEDICATION & HOME REMEDY GUIDANCE
+      // BRANCH B: ASSESSMENT COMPLETE / PERSONALIZED GUIDANCE SUMMARY
       // ─────────────────────────────────────────────────────────────────────────
-      onProgress?.('Evaluating Indian formulary, Jan Aushadhi pricing & supportive care...');
+      onProgress?.('Preparing safe, personalized health guidance...');
 
       updatedSymptomState.assessmentComplete = true;
       updatedSymptomState.pendingField = null;
       updatedSymptomState.nextQuestionEnvelope = null;
       await this.encounterRepo.upsertSymptomState(encounterId, patientId, updatedSymptomState).catch(() => {});
 
-      // 1. Retrieve Candidate Medicines & matching Disease Protocol from Indian Drug Formulary (PostgreSQL)
-      const primarySymptom = updatedSymptomState.primarySymptom || 'fever';
+      const primarySymptom = updatedSymptomState.primarySymptom || 'your concern';
       const domain = updatedSymptomState.domain || ClinicalDomainEngine.detectDomain(primarySymptom);
       const symptomsList = [primarySymptom, ...(updatedSymptomState.associatedSymptoms || [])];
-      const [candidateList, diseaseProtocol] = await Promise.all([
-        this.indianDrugRetriever.retrieveCandidates({ primarySymptom, symptoms: symptomsList, domain }).catch((err) => {
-          logger.warn('IndianDrugRetriever error, falling back', { error: err.message });
-          return [];
-        }),
-        this.indianDrugRetriever.retrieveDiseaseProtocol({ primarySymptom, symptoms: symptomsList, domain }).catch(() => null),
+      const [candidateList] = await Promise.all([
+        this.indianDrugRetriever.retrieveCandidates({ primarySymptom, symptoms: symptomsList, domain }).catch(() => []),
       ]);
 
-      // 2. Deterministic Safety Validation (Allergies, Live + Built-in DDIs, Organ Impairment, Schedule H)
       const safetyAssessment = this.medicineSafetyValidator.validateCandidatesWithDb
         ? await this.medicineSafetyValidator.validateCandidatesWithDb(candidateList, patientContext)
         : this.medicineSafetyValidator.validateCandidates(candidateList, patientContext);
 
-      // 3. Tailored Home Remedies & Ayurvedic Care
       const homeRemedies = generateTailoredHomeRemedies(domain, primarySymptom, updatedSymptomState);
       const ayurvedicRemedies = generateTailoredAyurvedicCare(domain, primarySymptom, updatedSymptomState);
 
-      // 4. Build Structured Clinical Consultation (Rendered as Collapsible Cards)
-      const consultationText = this.#buildClinicalConsultationMarkdown({
-        primarySymptom,
-        domain,
-        symptomState: updatedSymptomState,
-        patientContext,
-        safetyAssessment,
-        homeRemedies,
-        ayurvedicRemedies,
-        diseaseProtocol,
-      });
+      const verifiedMeds = [...new Set([
+        ...(patientContext.activeMedications || []).map((m) => `${m.name}${m.dose ? ` ${m.dose}` : ''}`),
+        ...(liveLifestyle?.savedMeds || []).map((m) => `${m.name}${m.dose ? ` ${m.dose}` : ''}`),
+      ].filter(Boolean))];
+      const verifiedAllergies = (patientContext.allergies || []).map((a) => a.substance || a.name).filter(Boolean);
+      const verifiedVitals = (liveLifestyle?.recentVitals || []).slice(0, 5).map((v) => `${v.metric}: ${v.value}${v.unit ? ` ${v.unit}` : ''}`);
+      const verifiedLabs = (patientContext.recentLabs || []).slice(0, 5).map((l) => `${l.name || l.testName}: ${l.valueNum ?? l.valueText ?? l.value} ${l.unit || ''}`);
+      const otcNames = (safetyAssessment?.approvedOTC || []).map((m) => m.generic_name).filter(Boolean).slice(0, 3);
+      const remedyTips = (homeRemedies || []).map((r) => `${r.title} (${r.instructions})`).slice(0, 3);
+
+      // Default clean concise fallback (no fabricated medical claims)
+      let consultationText = [
+        `Based on what you shared about **${primarySymptom}**, here is safe general guidance — remember, this is educational AI guidance and not a medical diagnosis or full clinical exam.`,
+        remedyTips.length > 0 ? `\n**Helpful self-care:**\n${remedyTips.map((t) => `- ${t}`).join('\n')}` : '\n**Helpful self-care:**\n- Rest, stay hydrated, and monitor how you feel over the next 24–48 hours.',
+        otcNames.length > 0 ? `\n**Safe general options to discuss:**\n- Ask your doctor or pharmacist whether options like ${otcNames.join(', ')} are appropriate for you (verified against your FitSure allergy list${verifiedAllergies.length ? `: ${verifiedAllergies.join(', ')}` : ' — none recorded'}).` : '',
+        '\n**When to see a doctor:**\n- See a healthcare professional promptly if symptoms worsen, last longer than 2–3 days, or include severe pain, high fever, breathing trouble, or confusion.',
+      ].filter(Boolean).join('\n');
+
+      if (this.llmService?.generateCompletion) {
+        try {
+          const historyTurns = (refreshedEncounter?.messages || [])
+            .filter((m) => m.role === 'user' || m.role === 'assistant')
+            .slice(-12)
+            .map((m) => ({
+              role: m.role,
+              content: m.role === 'assistant' ? extractCleanReplyPayload(m.content).message.slice(0, 400) : String(m.content || '').slice(0, 400),
+            }));
+          const summaryRes = await this.llmService.generateCompletion({
+            messages: historyTurns.length > 0 ? historyTurns : [{ role: 'user', content: message }],
+            systemPrompt: `You are FitSure MediBot speaking in natural, caring ${detectedLang.name} (${detectedLang.tag}).
+Write a concise, clear, structured answer (under 140 words) ENTIRELY in ${detectedLang.name}.
+WHAT THE USER ACTUALLY REPORTED SO FAR: ${JSON.stringify({ primarySymptom, duration: updatedSymptomState.duration, severity: updatedSymptomState.severity, onset: updatedSymptomState.onset, character: updatedSymptomState.character, associatedSymptoms: updatedSymptomState.associatedSymptoms })}.
+VERIFIED FITSURE RECORDS:
+- Conditions: ${(patientContext.activeConditions || []).map((c) => c.name).join(', ') || 'None recorded'}
+- Saved Medications: ${verifiedMeds.join(', ') || 'None recorded'}
+- Recorded Allergies: ${verifiedAllergies.join(', ') || 'None recorded'}
+- Recent Vitals: ${verifiedVitals.join(', ') || 'None recorded'}
+- Recent Labs: ${verifiedLabs.join(', ') || 'None recorded'}
+HOME CARE SUGGESTIONS: ${remedyTips.join('; ') || 'Rest & hydration'}
+SAFE OTC OPTIONS (checked against allergies above): ${otcNames.join(', ') || 'None listed'}
+STRICT RULES:
+1. NEVER claim a clinical assessment/exam was completed, NEVER diagnose definitively, NEVER invent vitals, labs, medicines, or symptoms the user did not report.
+2. Distinguish clearly between verified FitSure records (only mention if non-empty) and general AI educational guidance.
+3. Organize clearly with short headings/bullets: what it could mean in plain words, safe next steps, and when to consult a doctor.
+4. Reply ONLY as valid JSON: {"message": "...clean markdown in ${detectedLang.name}...", "spokenReply": "...matching natural spoken sentences in ${detectedLang.name}..."}`,
+          });
+          const extracted = extractCleanReplyPayload(summaryRes?.content || '');
+          const cleanMsg = extracted.message;
+          if (cleanMsg && cleanMsg.length > 20 && !/"message"\s*:/.test(cleanMsg) && !(detectedLang.code !== 'en' && cleanMsg.includes('prescribing physician'))) {
+            consultationText = cleanMsg;
+          }
+        } catch (err) {
+          logger.debug('Branch B synthesis bypassed', { error: err.message });
+        }
+      }
+
+      const spokenReply = toSpokenReply(consultationText, { maxChars: 3000 });
 
       const assistantMsg = await this.encounterRepo.appendMessage(encounterId, patientId, {
         role: 'assistant',
@@ -468,6 +611,9 @@ Acknowledge what they reported with warm bedside empathy in 1 short sentence, th
         latencyMs: Date.now() - startTime,
         meta: {
           turnCount,
+          languageCode: detectedLang.code,
+          languageTag: detectedLang.tag,
+          spokenReply,
           assessmentComplete: true,
           isComplete: true,
           recommendedMedications: safetyAssessment.approvedOTC,
@@ -485,6 +631,10 @@ Acknowledge what they reported with warm bedside empathy in 1 short sentence, th
         encounterId,
         role: 'assistant',
         content: consultationText,
+        spokenReply,
+        languageCode: detectedLang.code,
+        languageTag: detectedLang.tag,
+        languageName: detectedLang.name,
         riskLevel: riskAssessment?.riskLevel || 'low',
         status: 'in_progress',
         messageId: assistantMsg.id,
@@ -515,10 +665,13 @@ Acknowledge what they reported with warm bedside empathy in 1 short sentence, th
       ragEvidence,
       priorEncounterList,
       semanticMemory,
-      emotionState, // Inject emotion state
+      emotionState,
       nextField,
       isSymptomIntent,
-      assessmentComplete
+      assessmentComplete,
+      liveLifestyle,
+      detectedLang,
+      voiceMode,
     );
 
     // ── Step 10: Build message history (windowed) ──────────────────────────────
@@ -531,7 +684,7 @@ Acknowledge what they reported with warm bedside empathy in 1 short sentence, th
       : allMessages;
 
     // ── Step 11: LLM call (with tool-calling loop) ─────────────────────────────
-    onProgress?.('Generating Differential Diagnosis and formulating clinical response...');
+    onProgress?.('Preparing a clear, personalized reply...');
     
     const toolHandlers = this.#buildToolHandlers(patientId, encounterId);
     let llmResult;
@@ -574,8 +727,24 @@ Acknowledge what they reported with warm bedside empathy in 1 short sentence, th
       }
     }
 
-    // ── Step 12: Response safety validation ───────────────────────────────────
-    const validationResult = this.responseSafetyValidator.validate(finalContent, {
+    // ── Step 12: Parse structured JSON response first so safety checks operate on plain text ──
+    const parsedLlm = this.#parseLlmResponseAndFollowUp(
+      finalContent,
+      {
+        nextField,
+        isSymptomIntent,
+        assessmentComplete,
+        symptomState: updatedSymptomState,
+        langCode: detectedLang.code,
+      }
+    );
+    let messageText = parsedLlm.messageText;
+    const interactiveQuestion = parsedLlm.interactiveQuestion;
+    const interactiveQuestions = parsedLlm.interactiveQuestions;
+    const isAssessmentDone = Boolean(parsedLlm.isComplete || assessmentComplete);
+
+    // ── Step 12.5: Response safety validation on parsed message text ───────────
+    const validationResult = this.responseSafetyValidator.validate(messageText, {
       patientContext,
       symptomState: updatedSymptomState,
       isSymptomAssessment: isSymptomIntent && !assessmentComplete,
@@ -583,25 +752,19 @@ Acknowledge what they reported with warm bedside empathy in 1 short sentence, th
     });
 
     if (validationResult.status === 'REVISE' && validationResult.revisedContent) {
-      finalContent = validationResult.revisedContent;
+      messageText = detectedLang.code === 'en' ? validationResult.revisedContent : messageText;
       logger.info('ChatService: response revised by safety validator', { reason: validationResult.reason });
     } else if (validationResult.status === 'BLOCK') {
       logger.warn('ChatService: response BLOCKED by safety validator', { reason: validationResult.reason });
-      finalContent = 'I\'m sorry, I wasn\'t able to generate an appropriate response for that. Please consult your healthcare provider for specific medical guidance.';
+      messageText = detectedLang.code === 'hi'
+        ? 'क्षमा करें, मैं इस पर सुरक्षित चिकित्सकीय उत्तर नहीं दे सकता। कृपया अपने डॉक्टर से सलाह लें।'
+        : detectedLang.code === 'te'
+        ? 'క్షమించండి, దీనికి సురక్షితమైన వైద్య సమాధానం ఇవ్వలేకపోతున్నాను. దయచేసి మీ డాక్టర్‌ను సంప్రదించండి.'
+        : 'I\'m sorry, I wasn\'t able to generate an appropriate response for that. Please consult your healthcare provider for specific medical guidance.';
     }
 
-    // ── Step 12.5: Parse structured response & interactive follow-up ──────────
-    const { messageText, interactiveQuestion, interactiveQuestions, isComplete: parsedComplete } = this.#parseLlmResponseAndFollowUp(
-      finalContent,
-      {
-        nextField,
-        isSymptomIntent,
-        assessmentComplete,
-        symptomState: updatedSymptomState,
-      }
-    );
     finalContent = messageText;
-    const isAssessmentDone = Boolean(parsedComplete || assessmentComplete);
+    const spokenReply = toSpokenReply(finalContent, { maxChars: 3000 });
 
     // ── Step 13: Persist assistant message + model run ─────────────────────────
     const [, assistantMsg] = await Promise.all([
@@ -620,6 +783,9 @@ Acknowledge what they reported with warm bedside empathy in 1 short sentence, th
         meta: {
           model: llmResult.modelName,
           safetyStatus: validationResult.status,
+          languageCode: detectedLang.code,
+          languageTag: detectedLang.tag,
+          spokenReply,
           nextField: nextField || null,
           assessmentComplete: isAssessmentDone,
           interactiveQuestion: interactiveQuestion || null,
@@ -639,6 +805,10 @@ Acknowledge what they reported with warm bedside empathy in 1 short sentence, th
       encounterId,
       role: 'assistant',
       content: finalContent,
+      spokenReply,
+      languageCode: detectedLang.code,
+      languageTag: detectedLang.tag,
+      languageName: detectedLang.name,
       riskLevel: refreshedEncounter?.riskLevel || 'low',
       status: refreshedEncounter?.status || 'in_progress',
       messageId: assistantMsg.id,
@@ -949,9 +1119,49 @@ Acknowledge what they reported with warm bedside empathy in 1 short sentence, th
     }
   }
 
+  // ── Private: live nutrition & medication adherence context ──────────────────
+
+  async #fetchLiveLifestyleContext(patientId) {
+    const startOfDay = new Date();
+    startOfDay.setHours(0, 0, 0, 0);
+    const endOfDay = new Date(startOfDay.getTime() + 24 * 60 * 60_000);
+    const [nutritionDay, doses, vitalsRows, medsRows] = await Promise.all([
+      typeof this.nutritionService?.getDay === 'function'
+        ? this.nutritionService.getDay(patientId).catch(() => null)
+        : null,
+      typeof this.medicationRepo?.listDoses === 'function'
+        ? this.medicationRepo.listDoses(patientId, { from: startOfDay.toISOString(), to: endOfDay.toISOString() }).catch(() => [])
+        : [],
+      this.pool
+        ? this.pool.query(
+            `SELECT DISTINCT ON (metric_type) metric_type AS metric, value, unit, recorded_at AS "recordedAt"
+               FROM timeseries
+              WHERE member_id = $1
+                AND metric_type IN ('blood_pressure_systolic','blood_pressure_diastolic','blood_glucose','heart_rate','spo2','temperature','weight','steps')
+              ORDER BY metric_type, recorded_at DESC`,
+            [patientId],
+          ).then((r) => r.rows).catch(() => [])
+        : [],
+      this.pool
+        ? this.pool.query(
+            `SELECT name, dose, notes FROM medications WHERE member_id = $1 AND active = true ORDER BY created_at DESC LIMIT 12`,
+            [patientId],
+          ).then((r) => r.rows).catch(() => [])
+        : [],
+    ]);
+    return {
+      nutritionDay,
+      doses: Array.isArray(doses) ? doses : [],
+      recentVitals: Array.isArray(vitalsRows) ? vitalsRows : [],
+      savedMeds: Array.isArray(medsRows) ? medsRows : [],
+    };
+  }
+
   // ── Private: red-flag screening ────────────────────────────────────────────
 
   #screenRedFlags(text = '') {
+    const multi = detectMultilingualRedFlag(text);
+    if (multi) return multi;
     for (const item of RED_FLAG_ITEMS) {
       if (item.regex.test(text)) return item;
     }
@@ -1002,16 +1212,25 @@ Acknowledge what they reported with warm bedside empathy in 1 short sentence, th
     emotionState = null,
     nextField = null,
     isSymptomIntent = false,
-    assessmentComplete = false
+    assessmentComplete = false,
+    liveLifestyle = null,
+    detectedLang = { code: 'en', tag: 'en-IN', name: 'English' },
+    voiceMode = false,
   ) {
     // ── Patient 360 clinical context ────────────────────────────────────────────
     const conditions = (context.activeConditions || [])
       .map((c) => `${c.name}${c.code ? ` (${c.code})` : ''}`)
       .join(', ') || 'None recorded';
 
-    const meds = (context.activeMedications || [])
-      .map((m) => `${m.name}${m.dose ? ` ${m.dose}` : ''}${m.frequency ? `, ${m.frequency}` : ''}${m.route ? ` via ${m.route}` : ''}`)
-      .join('\n  - ') || 'None recorded';
+    const mergedMeds = [
+      ...(context.activeMedications || []).map((m) => `${m.name}${m.dose ? ` ${m.dose}` : ''}${m.frequency ? `, ${m.frequency}` : ''}`),
+      ...(liveLifestyle?.savedMeds || []).map((m) => `${m.name}${m.dose ? ` ${m.dose}` : ''}${m.notes ? ` (${m.notes})` : ''}`),
+    ];
+    const meds = [...new Set(mergedMeds)].join('\n  - ') || 'None recorded';
+
+    const vitalsText = Array.isArray(liveLifestyle?.recentVitals) && liveLifestyle.recentVitals.length > 0
+      ? liveLifestyle.recentVitals.map((v) => `${v.metric.replace(/_/g, ' ')}: ${v.value}${v.unit ? ` ${v.unit}` : ''}`).join(', ')
+      : 'None recorded';
 
     const allergies = (context.allergies || [])
       .map((a) => `${a.substance || a.name} (Reaction: ${a.details?.reaction || 'Allergy'}, Severity: ${a.severity || 'Unknown'})`)
@@ -1031,6 +1250,29 @@ Acknowledge what they reported with warm bedside empathy in 1 short sentence, th
     const goals = Array.isArray(context.patient?.goals) && context.patient.goals.length > 0
       ? context.patient.goals.join(', ')
       : 'None recorded';
+
+    // ── Live nutrition targets, logged meals & medication schedule ─────────────
+    let nutritionText = 'No meal data logged today';
+    const nd = liveLifestyle?.nutritionDay;
+    if (nd) {
+      const t = nd.targets || nd.goal || {};
+      const c = nd.consumed || nd.totals || {};
+      const r = nd.remaining || {};
+      const mealNames = Array.isArray(nd.meals) && nd.meals.length > 0
+        ? nd.meals.map((m) => `${m.mealType || 'meal'}: ${m.name || m.title || 'food'} (${Math.round(m.calories || 0)} kcal)`).join('; ')
+        : 'None yet';
+      nutritionText = `Target: ${Math.round(t.calories || 0)} kcal (P:${Math.round(t.proteinG || t.protein || 0)}g, C:${Math.round(t.carbsG || t.carbs || 0)}g, F:${Math.round(t.fatG || t.fat || 0)}g) | Consumed: ${Math.round(c.calories || 0)} kcal | Remaining: ${Math.round(r.calories || Math.max(0, (t.calories || 0) - (c.calories || 0)))} kcal | Logged meals today: ${mealNames}`;
+    }
+
+    const dosesList = Array.isArray(liveLifestyle?.doses) ? liveLifestyle.doses : [];
+    const scheduleText = dosesList.length > 0
+      ? dosesList.slice(0, 8).map((d) => `${d.title} at ${d.dueAt ? new Date(d.dueAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : 'scheduled'} [${d.status || 'pending'}]`).join('; ')
+      : 'No scheduled doses recorded for today';
+
+    const langObj = detectedLang || { code: 'en', tag: 'en-IN', name: 'English' };
+    const langDirective = `LANGUAGE & CONVERSATION STYLE (CRITICAL — SAME FOR TEXT AND VOICE):
+- The patient is speaking/writing in ${langObj.name} (${langObj.tag}). You MUST write your ENTIRE response ("message", "spokenReply", and any "followUp" question/options) ONLY in natural, conversational ${langObj.name}.
+- Keep answers warm, clear, concise, and easy to both read on screen and hear aloud.`;
 
     // ── Prior encounter session memory ──────────────────────────────────────────
     const priorSessionSummaries = (priorEncounters || [])
@@ -1091,8 +1333,17 @@ CURRENT MEDICATIONS (Active Prescriptions):
 KNOWN ALLERGIES:
   ${allergies}
 
-RECENT LAB RESULTS:
+RECENT LAB RESULTS (Verified):
   ${labs}
+
+RECENT VITALS & MEASUREMENTS (Verified):
+  ${vitalsText}
+
+TODAY NUTRITION & MEAL TARGETS:
+  ${nutritionText}
+
+TODAY MEDICATION SCHEDULE:
+  ${scheduleText}
 
 ════════════════════════════════════════════════════════════════════════════════
 CONSULTATION HISTORY (Recent Sessions):
@@ -1109,34 +1360,37 @@ RELEVANT EVIDENCE FROM DOCUMENTS (semantic search):
 ${chunkTexts}
 ${symptomBlock ? '\n' + symptomBlock : ''}
 ════════════════════════════════════════════════════════════════════════════════
+${langDirective}
+
 CORE BEHAVIOURAL RULES (follow always):
 
-1. GROUNDING: Base every clinical statement on the patient's records above or the uploaded documents. Never invent clinical facts.
-2. NO CITATION TAGS: Never write things like [Record: ...] or [Source: ...]. If it helps, say in words where it came from ("in your prescription from 23 Feb").
-3. NO DEFINITIVE DIAGNOSES: Say "this could be..." instead of "you have...".
-4. PLAIN WORDS: The reader may be elderly and anxious. Use short sentences and everyday words. No medical jargon without a few plain words explaining it. No headings, no numbered sections, no "Synthesis", "Assessment" or "Confidence" labels. Keep the whole answer under 90 words unless the person asks for detail.
-5. ONE LINE OF KINDNESS, then the answer: start with a short warm line, then what to do.
+1. VERIFIED DATA ONLY — NEVER FABRICATE: Only cite conditions, medicines, vitals, lab values, or meals shown above under Verified FitSure Records. If something says "None recorded", honestly state you do not have that record yet—never invent numbers, prescriptions, or exam findings, and never claim a thorough clinical assessment was completed when it was not.
+2. CLEAR SEPARATION: Clearly distinguish verified FitSure records ("From your FitSure profile/records...") from general AI guidance ("This is general health guidance, not a medical diagnosis...").
+3. NO CITATION TAGS OR RAW JSON: Never write [Record: ...], [Source: ...], internal debug text, or escaped "\\n" literals outside JSON strings.
+4. SIMPLE, READABLE FORMAT: Use everyday warm language. For short replies keep to 1–3 brief sentences; when explaining a topic or next steps, organize cleanly with short headings or bullet points and a clear doctor recommendation when appropriate.
+5. FOLLOW-UP FLOW: If the patient reports a symptom in any language, explain briefly what could help generally and ask ONE relevant clarifying question at a time in ${langObj.name} until enough context is gathered.
 
 ${isSymptomIntent && !assessmentComplete 
-  ? `--- ACTIVE DIAGNOSTIC MODE ---
-You are currently investigating a symptom. You must act like an expert diagnostician.
-Ask the single most distinguishing question for "${nextField || 'the symptom'}".
-Respond in structured JSON format with this schema:
+  ? `--- ACTIVE SYMPTOM CONVERSATION ---
+You are talking with the patient in ${langObj.name}. Ask the single most helpful follow-up question for "${nextField || 'the symptom'}" in ${langObj.name}.
+Respond in valid JSON ONLY:
 {
-  "message": "[Empathetic, clear clinical message and question context. Never show raw thoughts or internal reasoning.]",
+  "message": "[Empathetic conversational reply + single question in ${langObj.name}. Simple words, no raw JSON or internal notes.]",
+  "spokenReply": "[Same message in natural spoken sentences in ${langObj.name} without markdown symbols.]",
   "followUp": {
     "type": "single_choice" | "multi_choice" | "yes_no" | "scale" | "text" | "number" | "date",
     "field": "${nextField || 'symptom'}",
-    "question": "[Concise question to the patient]",
-    "options": ["Option 1", "Option 2"]
+    "question": "[Concise question in ${langObj.name}]",
+    "options": ["Option 1 in ${langObj.name}", "Option 2 in ${langObj.name}"]
   },
   "isComplete": false
 }`
-  : `--- ASSESSMENT COMPLETE: FINAL CLINICAL RESPONSE ---
-You have gathered enough information. Reply in this plain shape: one warm line, then "What is likely:" in one or two short sentences, then "What to do now:" as 2 to 4 short bullet points (start each with "- "), then one short line to see the doctor if it gets worse.
-Respond in structured JSON format with this schema:
+  : `--- CONVERSATION RESPONSE ---
+Respond warmly and clearly in ${langObj.name} based only on real verified records and what the user asked.
+Respond in valid JSON ONLY:
 {
-  "message": "[Short, plain, friendly answer in the shape above. Under 90 words. No citation tags, no numbered headings.]",
+  "message": "[Clean, warm, well-formatted answer in ${langObj.name} with short headings/bullets if helpful. Never include debug text.]",
+  "spokenReply": "[Exact natural spoken equivalent of message in ${langObj.name} without markdown punctuation.]",
   "followUp": null,
   "isComplete": true
 }`}
@@ -1144,53 +1398,31 @@ Respond in structured JSON format with this schema:
   }
 
   // ── Helper: Parse LLM Response and Construct Dynamic Question ────────────
-  #parseLlmResponseAndFollowUp(content = '', { nextField, isSymptomIntent, assessmentComplete, symptomState = {} } = {}) {
-    let cleaned = String(content || '')
-      .replace(/<thought_process>[\s\S]*?<\/thought_process>/gi, '')
-      .replace(/<think>[\s\S]*?<\/think>/gi, '')
-      .trim();
-
-    let parsedJson = null;
-    const jsonMatch = cleaned.match(/```(?:json)?\s*([\s\S]*?)\s*```/);
-    const candidate = jsonMatch ? jsonMatch[1].trim() : (cleaned.startsWith('{') && cleaned.endsWith('}') ? cleaned : null);
-    if (candidate) {
-      try {
-        parsedJson = JSON.parse(candidate);
-      } catch {}
-    }
-
-    let messageText = cleaned;
-    const stripTags = (t) => String(t || '').replace(/\s*\[(?:Record|Source)s?:[^\]]*\]/gi, '');
+  #parseLlmResponseAndFollowUp(content = '', { nextField, isSymptomIntent, assessmentComplete, symptomState = {}, langCode = 'en' } = {}) {
+    const extracted = extractCleanReplyPayload(content);
+    let messageText = extracted.message;
+    const spokenReply = extracted.spokenReply;
     let interactiveQuestion = null;
     let isComplete = assessmentComplete;
 
-    if (parsedJson && typeof parsedJson === 'object') {
-      messageText = parsedJson.message || parsedJson.text || cleaned;
-      if (parsedJson.followUp && typeof parsedJson.followUp === 'object' && parsedJson.followUp.question) {
-        interactiveQuestion = {
-          id: parsedJson.followUp.id || `q-${parsedJson.followUp.field || nextField || Date.now()}`,
-          type: parsedJson.followUp.type || 'single_choice',
-          field: parsedJson.followUp.field || nextField,
-          question: parsedJson.followUp.question,
-          options: Array.isArray(parsedJson.followUp.options) ? parsedJson.followUp.options : [],
-          scale: parsedJson.followUp.scale || null,
-          placeholder: parsedJson.followUp.placeholder || '',
-        };
-      }
-      if (parsedJson.isComplete !== undefined) {
-        isComplete = Boolean(parsedJson.isComplete);
-      }
+    if (extracted.followUp && typeof extracted.followUp === 'object' && extracted.followUp.question) {
+      interactiveQuestion = {
+        id: extracted.followUp.id || `q-${extracted.followUp.field || nextField || Date.now()}`,
+        type: extracted.followUp.type || 'single_choice',
+        field: extracted.followUp.field || nextField,
+        question: extracted.followUp.question,
+        options: Array.isArray(extracted.followUp.options) ? extracted.followUp.options.map(String) : [],
+        scale: extracted.followUp.scale || null,
+        placeholder: extracted.followUp.placeholder || '',
+      };
+    }
+    if (extracted.isComplete !== undefined) {
+      isComplete = Boolean(extracted.isComplete);
     }
 
-    // Strip any residual json block from messageText if raw JSON was printed as text
-    if (messageText.includes('```json') || (messageText.startsWith('{') && messageText.endsWith('}'))) {
-      messageText = messageText.replace(/```(?:json)?[\s\S]*?```/gi, '').trim() || cleaned;
-    }
-
-    // If assessment is not complete and no interactiveQuestion was parsed, dynamically build one for nextField
     let interactiveQuestions = [];
     if (!isComplete && isSymptomIntent) {
-      interactiveQuestions = this.#buildSymptomQuestionsBatch(symptomState);
+      interactiveQuestions = this.#buildSymptomQuestionsBatch(symptomState).map((q) => localizeFallbackQuestion(q, langCode));
       if (!interactiveQuestion && interactiveQuestions.length > 0) {
         interactiveQuestion = interactiveQuestions[0];
       }
@@ -1199,8 +1431,10 @@ Respond in structured JSON format with this schema:
       interactiveQuestions = [];
     }
 
+    const finalText = messageText || 'Could you please describe how you are feeling?';
     return {
-      messageText: stripTags(messageText) || 'Could you please describe how you are feeling?',
+      messageText: finalText,
+      spokenReply: spokenReply || toSpokenReply(finalText, { maxChars: 3000 }),
       interactiveQuestion,
       interactiveQuestions,
       isComplete: Boolean(isComplete),

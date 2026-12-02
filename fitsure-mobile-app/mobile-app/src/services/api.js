@@ -550,13 +550,13 @@ export const api = {
     return request('/medibot/chat/attachment', { method: 'POST', body: fd });
   },
 
-  chatTriage: (message, encounterId = null, model = 'gemini') =>
+  chatTriage: (message, encounterId = null, model = 'gemini', extra = {}) =>
     request('/medibot/chat', {
       method: 'POST',
-      body: JSON.stringify({ message, ...(encounterId ? { encounterId } : {}), model }),
+      body: JSON.stringify({ message, ...(encounterId ? { encounterId } : {}), model, ...extra }),
     }),
 
-  chatTriageStream: async ({ message, encounterId = null, model = 'gemini', onProgress, onComplete, onError }) => {
+  chatTriageStream: async ({ message, encounterId = null, model = 'gemini', language = null, voiceMode = false, signal = undefined, onProgress, onComplete, onError }) => {
     const token = getAuthToken();
     const headers = {
       'Content-Type': 'application/json',
@@ -568,7 +568,15 @@ export const api = {
       const response = await fetch(`${BASE_URL}/medibot/chat`, {
         method: 'POST',
         headers,
-        body: JSON.stringify({ message, encounterId, model, stream: true }),
+        signal,
+        body: JSON.stringify({
+          message,
+          encounterId,
+          model,
+          ...(language ? { language } : {}),
+          ...(voiceMode ? { voiceMode: true } : {}),
+          stream: true,
+        }),
       });
 
       if (!response.ok) {
@@ -841,6 +849,7 @@ export const api = {
       body: JSON.stringify(body),
     });
     if (typeof window !== 'undefined') {
+      toNative('CANCEL_DOSE_ALARMS', { doseId: id });
       window.dispatchEvent(new CustomEvent('fitsure:dismiss-heads-up', { detail: { sourceRefId: id } }));
       window.dispatchEvent(new CustomEvent('fitsure:notifications-updated'));
       window.dispatchEvent(new CustomEvent('fitsure:care-updated'));
@@ -864,6 +873,7 @@ export const api = {
       method: 'POST',
     });
     if (typeof window !== 'undefined') {
+      toNative('CANCEL_DOSE_ALARMS', { doseId: id });
       window.dispatchEvent(new CustomEvent('fitsure:dismiss-heads-up', { detail: { sourceRefId: id } }));
       window.dispatchEvent(new CustomEvent('fitsure:notifications-updated'));
       window.dispatchEvent(new CustomEvent('fitsure:care-updated'));

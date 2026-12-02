@@ -54,6 +54,8 @@ export function ProfileScreen({ openVaultModal, openPatient360Modal }) {
     biologicalSex: member?.gender || member?.biologicalSex || 'male',
     heightCm: Number(member?.heightCm) || 170,
     weightKg: Number(member?.weightKg) || 65,
+    activityLevel: member?.activityLevel || 'light',
+    goal: member?.goal || 'maintenance',
   });
 
   useEffect(() => {
@@ -68,6 +70,8 @@ export function ProfileScreen({ openVaultModal, openPatient360Modal }) {
         biologicalSex: member.gender || member.biologicalSex || 'male',
         heightCm: Number(member.heightCm) || 170,
         weightKg: Number(member.weightKg) || 65,
+        activityLevel: member.activityLevel || 'light',
+        goal: member.goal || 'maintenance',
       });
     }
   }, [member]);
@@ -144,6 +148,8 @@ export function ProfileScreen({ openVaultModal, openPatient360Modal }) {
         biologicalSex: editForm.biologicalSex || 'male',
         heightCm: parseFloat(editForm.heightCm) || 170,
         weightKg: parseFloat(editForm.weightKg) || 65,
+        activityLevel: editForm.activityLevel || 'light',
+        goal: editForm.goal || 'maintenance',
       };
 
       if (typeof updateMemberProfile === 'function') {
@@ -168,6 +174,9 @@ export function ProfileScreen({ openVaultModal, openPatient360Modal }) {
         lifestyle: lifestyleForm,
         goals: goalsList,
       });
+      if (lifestyleForm.activityLevel && typeof api?.updateProfile === 'function') {
+        await api.updateProfile({ activityLevel: lifestyleForm.activityLevel }).catch(() => {});
+      }
       setShowLifestyleModal(false);
       const res = await api.getPatientChart(pid);
       setPatientProfile(res?.patient || res);
@@ -474,6 +483,37 @@ export function ProfileScreen({ openVaultModal, openPatient360Modal }) {
                   <option value="other" className="bg-slate-900 text-white">Other</option>
                   <option value="prefer_not_to_say" className="bg-slate-900 text-white">Prefer not to say</option>
                 </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="text-[11px] font-bold text-slate-400 block mb-1">Activity Level</label>
+                  <select
+                    value={editForm.activityLevel || 'light'}
+                    onChange={e => setEditForm({ ...editForm, activityLevel: e.target.value })}
+                    className="w-full px-2.5 py-2 glass-subcard bg-slate-900/80 border border-white/10 rounded-xl text-xs font-semibold text-white outline-none focus:border-cyan-400"
+                  >
+                    <option value="sedentary" className="bg-slate-900 text-white">Sedentary</option>
+                    <option value="light" className="bg-slate-900 text-white">Lightly Active</option>
+                    <option value="moderate" className="bg-slate-900 text-white">Moderately Active</option>
+                    <option value="active" className="bg-slate-900 text-white">Active</option>
+                    <option value="very_active" className="bg-slate-900 text-white">Very Active</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold text-slate-400 block mb-1">Fitness Goal</label>
+                  <select
+                    value={editForm.goal || 'maintenance'}
+                    onChange={e => setEditForm({ ...editForm, goal: e.target.value })}
+                    className="w-full px-2.5 py-2 glass-subcard bg-slate-900/80 border border-white/10 rounded-xl text-xs font-semibold text-white outline-none focus:border-cyan-400"
+                  >
+                    <option value="weight_loss" className="bg-slate-900 text-white">Weight Loss</option>
+                    <option value="weight_gain" className="bg-slate-900 text-white">Weight Gain</option>
+                    <option value="maintenance" className="bg-slate-900 text-white">Maintenance</option>
+                    <option value="metabolic" className="bg-slate-900 text-white">Metabolic / Sugar</option>
+                    <option value="cardio" className="bg-slate-900 text-white">Heart & BP Care</option>
+                  </select>
+                </div>
               </div>
 
               <div className="flex gap-2 pt-2">

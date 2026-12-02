@@ -189,6 +189,8 @@ export async function reconstructMeal3DDepth(buffer) {
       depthBuffer,
       depthMimeType: 'image/png',
       geometry3d: {
+        is2DEstimate: true,
+        measurementBasis: '2d_visual_estimate',
         resolution: { width, height },
         aspectRatio: Math.round((width / Math.max(1, height)) * 100) / 100,
         plateCoveragePercent: Math.round(elevatedAreaShare * 100),

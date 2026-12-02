@@ -1,5 +1,6 @@
 import { logger } from '../../logger.js';
 import { ClinicalDomainEngine, CLINICAL_DOMAINS } from '../../medibot/clinical/clinical-domain-engine.js';
+import { detectMultilingualSymptom } from './language.js';
 
 /**
  * SymptomPriorityService
@@ -26,15 +27,15 @@ const SYMPTOM_PRIORITY_TABLE = {
 };
 
 const SYMPTOM_KEYWORD_MAP = [
-  { key: 'chest_pain',     patterns: ['chest pain', 'chest ache', 'chest tight', 'chest pressure', 'heart', 'cardiac'] },
-  { key: 'headache',       patterns: ['headache', 'head pain', 'migraine', 'head ache', 'head hurts', 'skull'] },
-  { key: 'abdominal_pain', patterns: ['stomach', 'abdomen', 'abdominal', 'belly', 'tummy', 'gut', 'bowel', 'diarrhea', 'loose motion', 'acidity', 'constipat'] },
-  { key: 'back_pain',      patterns: ['back pain', 'backache', 'lumbar', 'spine', 'back ache', 'back hurts'] },
-  { key: 'breathlessness', patterns: ['breath', 'breathless', 'dyspnea', 'shortness', 'wheeze', 'asthma'] },
-  { key: 'fever',          patterns: ['fever', 'temperature', 'febrile', 'chills', 'rigor'] },
-  { key: 'cough',          patterns: ['cough', 'coughing'] },
-  { key: 'dizziness',      patterns: ['dizzy', 'dizziness', 'vertigo', 'lightheaded', 'faint', 'spinning'] },
-  { key: 'joint_pain',     patterns: ['joint', 'knee', 'hip', 'shoulder', 'wrist', 'ankle', 'arthritis', 'rheumat'] },
+  { key: 'chest_pain',     patterns: ['chest pain', 'chest ache', 'chest tight', 'chest pressure', 'heart', 'cardiac', 'सीने में दर्द', 'ఛాతీ నొప్పి', 'seene mein dard'] },
+  { key: 'headache',       patterns: ['headache', 'head pain', 'migraine', 'head ache', 'head hurts', 'skull', 'सिरदर्द', 'सर दर्द', 'తలనొప్పి', 'sar dard', 'sir dard', 'sirdard', 'talanoppi', 'talai vali'] },
+  { key: 'abdominal_pain', patterns: ['stomach', 'abdomen', 'abdominal', 'belly', 'tummy', 'gut', 'bowel', 'diarrhea', 'loose motion', 'acidity', 'constipat', 'पेट दर्द', 'कब्ज', 'दस्त', 'కడుపు నొప్పి', 'pet dard', 'kadupu noppi'] },
+  { key: 'back_pain',      patterns: ['back pain', 'backache', 'lumbar', 'spine', 'back ache', 'back hurts', 'कमर दर्द', 'పీఠం నొప్పి', 'నడుము నొప్పి', 'kamar dard', 'nadumu noppi'] },
+  { key: 'breathlessness', patterns: ['breath', 'breathless', 'dyspnea', 'shortness', 'wheeze', 'asthma', 'सांस', 'శ్వాస'] },
+  { key: 'fever',          patterns: ['fever', 'temperature', 'febrile', 'chills', 'rigor', 'बुखार', 'జ్వరం', 'காய்ச்சல்', 'ಜ್ವರ', 'പനി', 'bukhar', 'bukhaar', 'jwaram', 'kaichal', 'jvara', 'pani'] },
+  { key: 'cough',          patterns: ['cough', 'coughing', 'खांसी', 'दग्गु', 'దగ్గు', 'khansi', 'daggu', 'irumal'] },
+  { key: 'dizziness',      patterns: ['dizzy', 'dizziness', 'vertigo', 'lightheaded', 'faint', 'spinning', 'चक्कर', 'తలతిరగడం', 'chakkar'] },
+  { key: 'joint_pain',     patterns: ['joint', 'knee', 'hip', 'shoulder', 'wrist', 'ankle', 'arthritis', 'rheumat', 'जोड़ों', 'కీళ్ల నొప్పి'] },
   { key: 'hypoglycemia',   patterns: ['shaking', 'sweating', 'hypo', 'low blood sugar', 'low sugar', 'confused', 'faint'] },
   { key: 'hyperglycemia',  patterns: ['thirsty', 'thirst', 'urination', 'peeing a lot', 'high blood sugar', 'high sugar', 'blurry vision', 'blurred vision'] },
   { key: 'diabetic_neuropathy', patterns: ['tingling', 'numb', 'numbness', 'burning feet', 'foot pain', 'pins and needles'] },
@@ -59,6 +60,13 @@ export class SymptomPriorityService {
     const lower = symptomName.toLowerCase().trim();
     for (const { key, patterns } of SYMPTOM_KEYWORD_MAP) {
       if (patterns.some((p) => lower.includes(p))) return key;
+    }
+    const multi = detectMultilingualSymptom(symptomName);
+    if (multi) {
+      for (const { key, patterns } of SYMPTOM_KEYWORD_MAP) {
+        if (patterns.some((p) => multi.includes(p) || p.includes(multi))) return key;
+      }
+      if (multi === 'stomach pain') return 'abdominal_pain';
     }
     return 'default';
   }
@@ -230,13 +238,16 @@ export class SymptomPriorityService {
   }
 
   isSymptomReport(text = '') {
-    const lower = text.toLowerCase();
+    const lower = String(text || '').toLowerCase();
     const symptomKeywords = [
       'pain', 'ache', 'hurt', 'fever', 'cough', 'breathless', 'dizzy',
       'nausea', 'vomit', 'swelling', 'rash', 'bleeding', 'chest', 'headache',
       'migraine', 'fatigue', 'tired', 'weak', 'palpitation', 'shortness',
       'sore', 'discharge', 'itching', 'burning', 'cramp', 'spasm', 'loose motion',
       'diarrhea', 'constipation', 'acidity', 'gas',
+      // Hindi / Telugu / Tamil / Kannada / Malayalam / Hinglish symptom words
+      'dard', 'bukhar', 'bukhaar', 'khansi', 'chakkar', 'talanoppi', 'jwaram', 'daggu', 'noppi', 'kaichal', 'thalaivali', 'jvara', 'talenovu', 'pani', 'thalavedana',
+      'दर्द', 'बुखार', 'खांसी', 'चक्कर', 'सिरदर्द', 'తలనొప్పి', 'జ్వరం', 'దగ్గు', 'కడుపు నొప్పి', 'నొప్పి', 'காய்ச்சல்', 'தலைவலி', 'ಜ್ವರ', 'ತಲೆನೋವು', 'പനി', 'തലവേദന',
     ];
     return symptomKeywords.some((kw) => lower.includes(kw));
   }

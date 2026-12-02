@@ -1,4 +1,5 @@
 import { round1 } from '../../util/text.js';
+import { lookupIndianFood } from '../../integrations/food/indian-foods.js';
 
 const FIELDS = ['calories', 'proteinG', 'carbsG', 'fatG', 'fiberG', 'sugarG', 'sodiumMg'];
 
@@ -98,9 +99,18 @@ function normalizeFallbackPer100g(per100g, foodType) {
  */
 export async function estimateMeal(items, database) {
   const resolved = await Promise.all(items.map(async (item) => {
-    const match = database ? await database.lookup(item.databaseQuery).catch(() => null) : null;
-    const useDatabase = trustworthy(match, item.per100g);
-    const per100g = useDatabase ? match.per100g : normalizeFallbackPer100g(item.per100g, item.foodType);
+    const indianCandidate = database
+      ? (lookupIndianFood(item.name) || lookupIndianFood(item.databaseQuery))
+      : null;
+    const usdaMatch = (!database || (indianCandidate && indianCandidate.score >= 0.9))
+      ? null
+      : await database.lookup(item.databaseQuery).catch(() => null);
+    const useUsda = trustworthy(usdaMatch, item.per100g);
+    const preferIndian = Boolean(indianCandidate) && (!useUsda || (indianCandidate.score >= 0.85 && indianCandidate.score > (usdaMatch?.score ?? 0.6)));
+    const indianMatch = preferIndian ? indianCandidate : null;
+    const useDatabase = Boolean(indianMatch) || useUsda;
+    const activeMatch = indianMatch || usdaMatch;
+    const per100g = useDatabase ? activeMatch.per100g : normalizeFallbackPer100g(item.per100g, item.foodType);
     const portion = calibratePortionGrams(item);
     return {
       name: item.name,
@@ -116,9 +126,11 @@ export async function estimateMeal(items, database) {
       ...(item.estimatedDepthCm != null ? { estimatedDepthCm: Math.round(item.estimatedDepthCm * 10) / 10 } : {}),
       ...(item.scaleReference ? { scaleReference: item.scaleReference } : {}),
       confidence: Math.round(item.confidence * 100) / 100,
-      source: useDatabase
-        ? { type: 'usda', fdcId: match.fdcId, description: match.description, dataType: match.dataType }
-        : { type: 'ai_estimate', note: match ? 'The closest database entry did not look like the same food' : 'No close match in the food database' },
+      source: indianMatch
+        ? { type: 'indian_food_db', description: indianMatch.description, dataType: indianMatch.dataType }
+        : useUsda
+          ? { type: 'usda', fdcId: usdaMatch.fdcId, description: usdaMatch.description, dataType: usdaMatch.dataType }
+          : { type: 'ai_estimate', note: usdaMatch ? 'The closest database entry did not look like the same food' : 'No close match in the food database' },
       per100g,
       nutrition: atWeight(per100g, portion.grams),
       low: atWeight(per100g, item.gramsLow),
@@ -127,8 +139,9 @@ export async function estimateMeal(items, database) {
   }));
 
   const nutrition = sumNutrition(resolved.map((i) => i.nutrition));
+  const totalWeightG = Math.round(resolved.reduce((sum, i) => sum + (i.grams || 0), 0));
   const totalKcal = nutrition.calories || 1;
-  const fromDatabase = resolved.filter((i) => i.source.type === 'usda');
+  const fromDatabase = resolved.filter((i) => i.source.type === 'usda' || i.source.type === 'indian_food_db');
   const coverage = Math.round((fromDatabase.reduce((sum, i) => sum + i.nutrition.calories, 0) / totalKcal) * 100);
   const lowestConfidence = Math.min(...resolved.map((i) => i.confidence), 1);
   const weightSpread = nutrition.calories > 0
@@ -148,6 +161,7 @@ export async function estimateMeal(items, database) {
   return {
     items: resolved.map(({ low, high, ...item }) => item),
     composition,
+    totalWeightG,
     nutrition,
     range: { calories: [sumNutrition(resolved.map((i) => i.low)).calories, sumNutrition(resolved.map((i) => i.high)).calories] },
     reliability: {
@@ -155,7 +169,7 @@ export async function estimateMeal(items, database) {
       databaseCoveragePercent: coverage,
       foodsFromDatabase: fromDatabase.length,
       foodsTotal: resolved.length,
-      note: `${fromDatabase.length} of ${resolved.length} foods matched to USDA data${fromDatabase.length < resolved.length ? '; the rest use the AI estimate' : ''}. Weights are estimated from the photo, so check them.`,
+      note: `${fromDatabase.length} of ${resolved.length} foods matched to USDA data${fromDatabase.some((i) => i.source.type === 'indian_food_db') ? ' / Indian DB' : ''}${fromDatabase.length < resolved.length ? '; the rest use the AI estimate' : ''}. Weights are estimated from the photo, so check them.`,
     },
   };
 }

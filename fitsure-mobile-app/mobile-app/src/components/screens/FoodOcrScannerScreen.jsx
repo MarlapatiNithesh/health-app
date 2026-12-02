@@ -145,6 +145,7 @@ export default function FoodOcrScannerScreen({ onOpenScreen, onMealLogged }) {
   const [protein, setProtein] = useState('');
   const [carbs, setCarbs] = useState('');
   const [fat, setFat] = useState('');
+  const [fiber, setFiber] = useState('');
   const [byHand, setByHand] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
@@ -207,7 +208,7 @@ export default function FoodOcrScannerScreen({ onOpenScreen, onMealLogged }) {
 
   const retake = () => {
     setStage('camera'); setFile(null); setPreview(null); setPreviewCheck(null); setScan(null); setItems([]); setProblem(''); setByHand(false);
-    setTitle(''); setCalories(''); setProtein(''); setCarbs(''); setFat(''); setSaveError(''); setHint(''); setTurns(0);
+    setTitle(''); setCalories(''); setProtein(''); setCarbs(''); setFat(''); setFiber(''); setSaveError(''); setHint(''); setTurns(0);
     setTimeout(openCamera, 200);
   };
 
@@ -217,6 +218,7 @@ export default function FoodOcrScannerScreen({ onOpenScreen, onMealLogged }) {
     setProtein(r1(list.reduce((s, i) => s + at(i, 'proteinG'), 0)));
     setCarbs(r1(list.reduce((s, i) => s + at(i, 'carbsG'), 0)));
     setFat(r1(list.reduce((s, i) => s + at(i, 'fatG'), 0)));
+    setFiber(r1(list.reduce((s, i) => s + at(i, 'fiberG'), 0)));
   };
 
   // Send the (rotated, compressed) photo to the AI; an optional note says what the food is
@@ -235,7 +237,7 @@ export default function FoodOcrScannerScreen({ onOpenScreen, onMealLogged }) {
         if (list.length && list.every((i) => i.per100g)) syncTotals(list);
         else {
           setCalories(res.nutrition.calories ?? ''); setProtein(res.nutrition.proteinG ?? '');
-          setCarbs(res.nutrition.carbsG ?? ''); setFat(res.nutrition.fatG ?? '');
+          setCarbs(res.nutrition.carbsG ?? ''); setFat(res.nutrition.fatG ?? ''); setFiber(res.nutrition.fiberG ?? '');
         }
       } else {
         setScan(null); setItems([]);
@@ -252,6 +254,33 @@ export default function FoodOcrScannerScreen({ onOpenScreen, onMealLogged }) {
     const next = items.map((i, n) => (n === index ? { ...i, grams: value === '' ? '' : Math.max(0, Math.min(3000, Number(value) || 0)) } : i));
     setItems(next);
     syncTotals(next);
+  };
+  const setItemName = (index, name) => {
+    setItems((prev) => prev.map((i, n) => (n === index ? { ...i, name } : i)));
+  };
+  const addBlankItem = () => {
+    const empty = { name: '', grams: 100, original: 100, foodType: 'other', per100g: { calories: 130, proteinG: 4, carbsG: 20, fatG: 3, fiberG: 2, sugarG: 1, sodiumMg: 120 }, source: { type: 'manual' } };
+    const next = [...items, empty];
+    setItems(next);
+    syncTotals(next);
+  };
+  const recalculateEditedItems = async () => {
+    const valid = items.filter((i) => i.name?.trim() && Number(i.grams) > 0);
+    if (!valid.length) return;
+    try {
+      const calc = await api.calculateFoodNutrition(valid.map((i) => ({ name: i.name.trim(), grams: Math.round(Number(i.grams)) })));
+      if (calc?.items?.length) {
+        const merged = valid.map((orig, idx) => {
+          const hit = calc.items[idx];
+          if (!hit?.matched) return orig;
+          return { ...orig, name: hit.name, grams: hit.grams, per100g: hit.per100g, source: hit.source };
+        });
+        setItems(merged);
+        syncTotals(merged);
+      }
+    } catch {
+      syncTotals(items);
+    }
   };
   const nudge = (index, factor) => setGrams(index, Math.max(1, Math.round((Number(items[index].grams) || 0) * factor)));
   const removeItem = (index) => {
@@ -275,6 +304,7 @@ export default function FoodOcrScannerScreen({ onOpenScreen, onMealLogged }) {
         proteinG: num(protein),
         carbsG: num(carbs),
         fatG: num(fat),
+        fiberG: num(fiber),
         source: scan ? 'food_photo' : 'manual',
         ...(payloadItems.length ? { items: payloadItems } : {}),
         ...(scan?.photoUrl ? { photoUrl: scan.photoUrl } : {}),
@@ -291,6 +321,7 @@ export default function FoodOcrScannerScreen({ onOpenScreen, onMealLogged }) {
 
   const showForm = stage === 'review' && (scan || byHand);
   const edited = items.some((i) => Number(i.grams) !== Number(i.original));
+  const totalWeightG = Math.round(items.reduce((sum, i) => sum + (Number(i.grams) || 0), 0)) || scan?.totalWeightG || 0;
   const range = scan?.range?.calories;
   const unsure = scan && scan.confidence < 0.55;
 
@@ -432,16 +463,21 @@ export default function FoodOcrScannerScreen({ onOpenScreen, onMealLogged }) {
               <div className="space-y-2.5">
                 {scan && (
                   <div className={`rounded-2xl px-3.5 py-2.5 border ${unsure ? 'bg-amber-50 border-amber-200' : 'bg-limeSoft border-limeBright/40'}`}>
-                    <p className={`text-sm font-bold ${unsure ? 'text-amber-950' : 'text-emerald-950'}`}>
-                      {unsure
-                        ? 'We are not fully sure. Please check the amounts.'
-                        : `We found ${items.length} ${items.length === 1 ? 'food' : 'foods'} on your plate.`}
-                    </p>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className={`text-sm font-bold ${unsure ? 'text-amber-950' : 'text-emerald-950'}`}>
+                        {unsure
+                          ? 'Low confidence — please review foods & weights.'
+                          : `Found ${items.length} ${items.length === 1 ? 'item' : 'items'} · Est. ${totalWeightG} g`}
+                      </p>
+                      <span className={`text-[10px] font-black px-2 py-0.5 rounded-full shrink-0 ${
+                        unsure ? 'bg-amber-200/80 text-amber-950' : 'bg-white text-emerald-900'
+                      }`}>
+                        {Math.round((scan.confidence ?? 0.5) * 100)}% confidence
+                      </span>
+                    </div>
                     <p className="text-[11px] font-semibold text-slate-600 mt-0.5">
-                      {scan.depth3d
-                        ? `3D scan (${scan.depth3d.estimatedProfile.replace('_', ' ')}${scan.depth3d.peakHeightCm ? ` · ~${scan.depth3d.peakHeightCm} cm tall` : ''}${scan.depth3d.estimatedVolumeCm3 ? ` · ~${scan.depth3d.estimatedVolumeCm3} cm³` : ''}) · `
-                        : 'Estimated from your photo · '}
-                      {range && range[0] !== range[1] ? `about ${range[0]} to ${range[1]} kcal` : `${calories} kcal`}. Adjust grams if needed.
+                      2D photo estimate (not scale-measured){' · '}
+                      {range && range[0] !== range[1] ? `est. ${range[0]}–${range[1]} kcal` : `est. ${calories} kcal`}. Edit names or grams if needed.
                     </p>
                   </div>
                 )}
@@ -452,7 +488,7 @@ export default function FoodOcrScannerScreen({ onOpenScreen, onMealLogged }) {
                       {unsure ? 'What is this food, and how much is there?' : 'Wrong food detected? Tell FitSure & re-check'}
                     </p>
                     <div className="flex flex-wrap gap-1.5">
-                      {['Oats bowl', 'Chocolate oats', 'Ragi malt', 'Cooked rice', 'Dal curry', 'Salad'].map((chip) => (
+                      {['Dal & Rice', 'Roti & Sabzi', 'Idli Sambar', 'Paneer curry', 'Oats bowl', 'Salad'].map((chip) => (
                         <button
                           key={chip}
                           type="button"
@@ -469,7 +505,7 @@ export default function FoodOcrScannerScreen({ onOpenScreen, onMealLogged }) {
                                 if (list.length && list.every((it) => it.per100g)) syncTotals(list);
                                 else {
                                   setCalories(res.nutrition.calories ?? ''); setProtein(res.nutrition.proteinG ?? '');
-                                  setCarbs(res.nutrition.carbsG ?? ''); setFat(res.nutrition.fatG ?? '');
+                                  setCarbs(res.nutrition.carbsG ?? ''); setFat(res.nutrition.fatG ?? ''); setFiber(res.nutrition.fiberG ?? '');
                                 }
                               } else {
                                 setScan(null); setItems([]);
@@ -515,28 +551,48 @@ export default function FoodOcrScannerScreen({ onOpenScreen, onMealLogged }) {
                     />
                   </div>
 
-                  {/* every food found, one by one: change the grams and the calories follow */}
-                  {items.length > 0 && (
-                    <div>
-                      <div className="text-[11px] font-bold uppercase tracking-wide text-slate-500 mb-1.5">On the plate</div>
+                  {/* every food found, one by one: edit name or weight (grams) and nutrients follow */}
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                        On the plate {totalWeightG > 0 ? `· ${totalWeightG} g total` : ''}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {items.length > 0 && (
+                          <button type="button" onClick={recalculateEditedItems} className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 cursor-pointer">
+                            Recalculate
+                          </button>
+                        )}
+                        <button type="button" onClick={addBlankItem} className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-lime-100 text-emerald-900 cursor-pointer">
+                          + Add food
+                        </button>
+                      </div>
+                    </div>
+                    {items.length > 0 && (
                       <div className="space-y-1.5">
                         {items.map((i, idx) => (
                           <div key={idx} className="bg-slate-50 rounded-xl px-3 py-2 border border-slate-100">
                             <div className="flex items-start justify-between gap-2">
-                              <div className="min-w-0">
+                              <div className="min-w-0 flex-1">
                                 <div className="flex items-center gap-1.5 min-w-0">
-                                  <span className="text-xs font-bold text-slate-900 truncate">{i.name}</span>
+                                  <input
+                                    type="text"
+                                    value={i.name}
+                                    onChange={(e) => setItemName(idx, e.target.value)}
+                                    onBlur={() => { if (i.name?.trim()) recalculateEditedItems(); }}
+                                    placeholder="Food name (e.g. Chapati)"
+                                    className="text-xs font-bold text-slate-900 bg-transparent border-b border-transparent focus:border-lime-500 focus:bg-white rounded px-1 py-0.5 w-full min-w-0 outline-none"
+                                  />
                                   {i.foodType && (
                                     <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 shrink-0">
                                       {FOOD_TYPE_LABELS[i.foodType] || i.foodType}
                                     </span>
                                   )}
                                 </div>
-                                <div className="text-[10px] font-semibold text-slate-500">
-                                  {i.household || ''}{i.household ? ' · ' : ''}
-                                  {i.volumeCm3 ? `~${i.volumeCm3} cm³ · ` : ''}
-                                  {i.estimatedDepthCm ? `${i.estimatedDepthCm} cm deep · ` : ''}
-                                  {i.source?.type === 'usda' ? 'USDA match' : '3D Gemini estimate'}
+                                <div className="text-[10px] font-semibold text-slate-500 mt-0.5">
+                                  {i.household ? `${i.household} · ` : ''}
+                                  P {r1(at(i, 'proteinG'))}g · C {r1(at(i, 'carbsG'))}g · F {r1(at(i, 'fatG'))}g · Fibre {r1(at(i, 'fiberG'))}g ·{' '}
+                                  {i.source?.type === 'usda' ? 'USDA DB' : i.source?.type === 'indian_food_db' ? 'Indian Food DB' : 'AI 2D estimate'}
                                 </div>
                               </div>
                               <div className="flex items-center gap-1.5 shrink-0">
@@ -560,25 +616,25 @@ export default function FoodOcrScannerScreen({ onOpenScreen, onMealLogged }) {
                             </div>
                           </div>
                         ))}
+                        <p className="text-[10px] font-medium text-slate-500 mt-1.5">
+                          {edited ? 'Amounts updated — nutrition recalculated automatically.' : 'Tap any food name or adjust grams before logging.'}
+                        </p>
                       </div>
-                      <p className="text-[10px] font-medium text-slate-500 mt-1.5">
-                        {edited ? 'You changed the amounts, so the totals below are updated.' : 'A photo cannot show the exact weight. Weigh it or change the grams for a better number.'}
-                      </p>
-                    </div>
-                  )}
+                    )}
+                  </div>
 
-                  <div className="grid grid-cols-4 gap-2">
-                    {[['Calories', calories, setCalories, 'kcal', 'bg-slate-50 border-slate-200'], ['Protein', protein, setProtein, 'g', 'bg-emerald-50 border-emerald-200'], ['Carbs', carbs, setCarbs, 'g', 'bg-sky-50 border-sky-200'], ['Fat', fat, setFat, 'g', 'bg-violet-50 border-violet-200']].map(([label, value, set, unit, tone]) => (
-                      <div key={label} className={`rounded-xl border px-2 py-2 ${tone}`}>
-                        <div className="text-[10px] font-bold text-slate-500">{label}</div>
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {[['Calories', calories, setCalories, 'kcal', 'bg-slate-50 border-slate-200'], ['Protein', protein, setProtein, 'g', 'bg-emerald-50 border-emerald-200'], ['Carbs', carbs, setCarbs, 'g', 'bg-sky-50 border-sky-200'], ['Fat', fat, setFat, 'g', 'bg-violet-50 border-violet-200'], ['Fibre', fiber, setFiber, 'g', 'bg-amber-50 border-amber-200']].map(([label, value, set, unit, tone]) => (
+                      <div key={label} className={`rounded-xl border px-1.5 py-2 ${tone}`}>
+                        <div className="text-[9px] font-bold text-slate-500 truncate">{label}</div>
                         <input
                           type="number"
                           inputMode="decimal"
                           value={value}
                           onChange={(e) => set(e.target.value)}
-                          className="w-full bg-transparent text-base font-black text-slate-900 focus:outline-none"
+                          className="w-full bg-transparent text-sm font-black text-slate-900 focus:outline-none"
                         />
-                        <div className="text-[10px] font-semibold text-slate-400">{unit}</div>
+                        <div className="text-[9px] font-semibold text-slate-400">{unit}</div>
                       </div>
                     ))}
                   </div>

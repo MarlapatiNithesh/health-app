@@ -533,5 +533,86 @@ describe('personalized diet plan, fast vision fallback, and bright plate toleran
     assert.match(afterSummary, /Cholesterol/i);
     assert.match(afterSummary, /Breakfast not logged yet|Lunch not logged yet|Dinner not logged yet/i);
   });
+
+  it('calculates personalised macros, water & 4-meal schedule by goal + activityLevel, handles Indian foods with totalWeightG, and stops 30-min reminders on log', async () => {
+    const member = await env.createUser({ name: 'Asha Patel' });
+    await env.api('POST', '/me/consents', member.token, { type: 'data_access', granted: true });
+
+    // Weight Loss + Sedentary vs Weight Gain + Very Active
+    await env.api('PATCH', '/me/profile', member.token, {
+      dob: '1995-04-10', gender: 'female', heightCm: 162, weightKg: 58, activityLevel: 'sedentary', goal: 'weight_loss',
+    });
+    const lossDay = (await env.api('GET', '/me/nutrition/day', member.token)).body;
+    assert.equal(lossDay.dietPlan.activityLevel, 'sedentary');
+    assert.equal(lossDay.dietPlan.goalKey, 'weight_loss');
+    assert.equal(lossDay.dietPlan.mealSchedule.length, 4);
+    assert.deepEqual(lossDay.dietPlan.mealSchedule.map((s) => s.mealType), ['breakfast', 'lunch', 'snack', 'dinner']);
+
+    await env.api('PATCH', '/me/profile', member.token, { activityLevel: 'very_active', goal: 'weight_gain' });
+    const gainDay = (await env.api('GET', '/me/nutrition/day', member.token)).body;
+    assert.equal(gainDay.dietPlan.activityLevel, 'very_active');
+    assert.equal(gainDay.dietPlan.goalKey, 'weight_gain');
+    assert.ok(gainDay.energy.targetKcal > lossDay.energy.targetKcal + 600, `weight_gain very_active (${gainDay.energy.targetKcal}) should exceed weight_loss sedentary (${lossDay.energy.targetKcal})`);
+    assert.ok(gainDay.water.targetMl >= 2000 && gainDay.macros.fiber.targetGrams >= 25);
+
+    // Multi-item Indian thali recalculation returns totalWeightG & IFCT/NIN Indian nutrition values
+    const calc = await env.api('POST', '/me/nutrition/calculate', member.token, {
+      foods: [
+        { name: 'Whole Wheat Roti', grams: 70 },
+        { name: 'Yellow Dal Tadka', grams: 160 },
+        { name: 'Palak Paneer', grams: 150 },
+      ],
+    });
+    assert.equal(calc.status, 200);
+    assert.equal(calc.body.totalWeightG, 380);
+    assert.equal(calc.body.items.filter((i) => i.matched).length, 3);
+    assert.ok(calc.body.nutrition.calories > 450 && calc.body.nutrition.proteinG >= 24);
+
+    // Missed Evening Snack (16:30) repeats every 30 minutes at 17:02 & 17:32, then stops immediately once logged
+    await env.api('PUT', '/me/alarms', member.token, {
+      mealWindows: {
+        breakfast: { start: '08:00', end: '09:30', reminderMinutesBefore: 15 },
+        lunch: { start: '12:30', end: '14:00', reminderMinutesBefore: 15 },
+        snack: { start: '16:30', end: '17:30', reminderMinutesBefore: 15 },
+        dinner: { start: '19:30', end: '21:00', reminderMinutesBefore: 15 },
+      },
+    });
+    env.setNow(await env.instant(0, '17:02'));
+    await env.app.locals.dailyChrono.sweep();
+    env.setNow(await env.instant(0, '17:32'));
+    await env.app.locals.dailyChrono.sweep();
+
+    let notifs = (await env.api('GET', '/notifications', member.token)).body.notifications;
+    const snackReminders = notifs.filter((n) => n.metadata?.phase === 'patient_missed_meal' && n.metadata?.mealType === 'snack');
+    assert.equal(snackReminders.length, 2, '30m and 60m snack reminders both fired');
+
+    // User logs Evening Snack -> updates remaining calories & cancels future 30m snack reminders
+    const logged = await env.api('POST', '/me/nutrition/meals', member.token, {
+      title: 'Roasted Makhana & Fruit',
+      calories: 180,
+      proteinG: 5,
+      carbsG: 32,
+      fatG: 3,
+      loggedAt: (await env.instant(0, '17:35')).toISOString(),
+    });
+    assert.equal(logged.status, 201);
+    assert.equal(logged.body.meal.mealType, 'snack');
+    assert.equal(logged.body.day.energy.remainingKcal, gainDay.energy.targetKcal - 180);
+
+    // Advance +30m to 18:05: NO new snack reminder emitted
+    env.setNow(await env.instant(0, '18:05'));
+    await env.app.locals.dailyChrono.sweep();
+    notifs = (await env.api('GET', '/notifications', member.token)).body.notifications;
+    const afterSnackReminders = notifs.filter((n) => n.metadata?.phase === 'patient_missed_meal' && n.metadata?.mealType === 'snack');
+    assert.equal(afterSnackReminders.length, 0, 'logged snack reminders stopped and cleared immediately');
+
+    // Edit & Delete keep remaining targets automatically updated
+    const edited = await env.api('PATCH', `/me/nutrition/meals/${logged.body.meal.id}`, member.token, { calories: 250 });
+    assert.equal(edited.status, 200);
+    assert.equal(edited.body.day.energy.remainingKcal, gainDay.energy.targetKcal - 250);
+    const deleted = await env.api('DELETE', `/me/nutrition/meals/${logged.body.meal.id}`, member.token);
+    assert.equal(deleted.status, 200);
+    assert.equal(deleted.body.day.energy.consumedKcal, 0);
+  });
 });
 

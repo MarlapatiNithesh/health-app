@@ -244,14 +244,73 @@ export class NotificationRepository {
   }
 
   async markFailed(notificationId, reason) {
-    await this.pool.query(
+    const { rows } = await this.pool.query(
       `UPDATE notifications
        SET status = 'failed',
            metadata = COALESCE(metadata, '{}'::jsonb) || $2::jsonb,
            updated_at = now()
-       WHERE id = $1`,
-      [notificationId, JSON.stringify({ failReason: reason })],
+       WHERE id = $1
+       RETURNING *`,
+      [notificationId, JSON.stringify({ failReason: reason, failedAt: new Date().toISOString() })],
     );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Schedules exponential-backoff retry by moving transiently failed deliveries
+   * back to 'deferred' (picked up later by pollDue) up to maxRetries without duplicating rows.
+   */
+  async recordRetryableFailure(notificationId, reason, { maxRetries = 3, baseDelayMs = 60_000 } = {}) {
+    const { rows: existing } = await this.pool.query(
+      `SELECT id, COALESCE((metadata->>'retryCount')::int, 0) AS retry_count FROM notifications WHERE id = $1`,
+      [notificationId],
+    );
+    const currentRetries = Number(existing[0]?.retry_count ?? 0);
+    const nextRetry = currentRetries + 1;
+
+    if (nextRetry <= maxRetries) {
+      const delayMs = baseDelayMs * Math.pow(2, nextRetry - 1);
+      const nextRetryAt = new Date(Date.now() + delayMs).toISOString();
+      const { rows } = await this.pool.query(
+        `UPDATE notifications
+         SET status = 'deferred',
+             scheduled_at = now() + ($2::bigint * INTERVAL '1 millisecond'),
+             metadata = COALESCE(metadata, '{}'::jsonb) || $3::jsonb,
+             updated_at = now()
+         WHERE id = $1
+           AND status IN ('pending', 'enqueued', 'deferred', 'scheduled')
+         RETURNING *`,
+        [
+          notificationId,
+          Math.round(delayMs),
+          JSON.stringify({ retryCount: nextRetry, lastError: reason, nextRetryAt }),
+        ],
+      );
+      return { retried: true, retryCount: nextRetry, notification: rows[0] ?? null };
+    }
+
+    const failed = await this.markFailed(notificationId, `${reason} (after ${currentRetries} retries)`);
+    return { retried: false, retryCount: currentRetries, notification: failed };
+  }
+
+  async claimForDelivery(notificationId) {
+    const { rows } = await this.pool.query(
+      `UPDATE notifications
+       SET status = 'enqueued', updated_at = now()
+       WHERE id = $1 AND status IN ('pending', 'deferred', 'scheduled', 'enqueued')
+       RETURNING *`,
+      [notificationId],
+    );
+    return rows[0] ?? null;
+  }
+
+  async isCareTaskResolved(sourceType, sourceRefId) {
+    if (sourceType !== 'care_task' || !sourceRefId) return false;
+    const { rows } = await this.pool.query(
+      `SELECT status FROM care_tasks WHERE id::text = $1 LIMIT 1`,
+      [String(sourceRefId)],
+    );
+    return Boolean(rows[0] && (rows[0].status === 'done' || rows[0].status === 'skipped'));
   }
 
   async defer(notificationId, scheduledAt) {
@@ -315,13 +374,19 @@ export class NotificationRepository {
 
   async pollDue(limit = 100) {
     const { rows } = await this.pool.query(
-      `SELECT * FROM notifications
-       WHERE status IN ('pending', 'deferred', 'scheduled')
-         AND (scheduled_at IS NULL OR scheduled_at <= now())
-         AND (expires_at IS NULL OR expires_at > now())
+      `SELECT n.* FROM notifications n
+       WHERE n.status IN ('pending', 'deferred', 'scheduled')
+         AND (n.scheduled_at IS NULL OR n.scheduled_at <= now())
+         AND (n.expires_at IS NULL OR n.expires_at > now())
+         AND NOT EXISTS (
+           SELECT 1 FROM care_tasks ct
+           WHERE n.source_type = 'care_task'
+             AND ct.id::text = n.source_ref_id
+             AND ct.status IN ('done', 'skipped')
+         )
        ORDER BY
-         CASE priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END,
-         created_at ASC
+         CASE n.priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END,
+         n.created_at ASC
        LIMIT $1
        FOR UPDATE SKIP LOCKED`,
       [limit],

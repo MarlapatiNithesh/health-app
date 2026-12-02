@@ -30,6 +30,7 @@ export function startWorkers(app, c, config) {
 
   app.locals.stopWorkers = async () => {
     app.locals.guardianAlertWorker?.stop?.();
+    app.locals.dailyChronoWorker?.stop?.();
     app.locals.doseEscalationWorker?.stop?.();
     app.locals.notificationSchedulerWorker?.stop?.();
     await shutdownWorkers();

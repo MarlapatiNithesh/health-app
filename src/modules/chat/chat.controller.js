@@ -11,7 +11,7 @@ export class ChatController {
   }
 
   chat = asyncHandler(async (req, res) => {
-    const { encounterId, message, intent, stream, answers, field, answerValue } = req.body ?? {};
+    const { encounterId, message, intent, stream, answers, field, answerValue, language, voiceMode } = req.body ?? {};
     if (!message || typeof message !== 'string' || !message.trim()) {
       throw new ApplicationError('Message text is required', 400, 'validation_error');
     }
@@ -37,6 +37,8 @@ export class ChatController {
           answers,
           field,
           answerValue,
+          language,
+          voiceMode: Boolean(voiceMode),
           onProgress,
         });
         res.write(`data: ${JSON.stringify({ event: 'complete', data: response })}\n\n`);
@@ -56,6 +58,8 @@ export class ChatController {
       answers,
       field,
       answerValue,
+      language,
+      voiceMode: Boolean(voiceMode),
     });
 
     res.json(response);

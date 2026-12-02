@@ -12,7 +12,7 @@ export const alarmSettingsBody = z.object({
   medicationTones: z.record(z.string().uuid(), z.object({
     tone: z.enum(['high_priority', 'gentle', 'silent']), haptic: z.boolean().default(true),
   }).strict()),
-  mealWindows: z.object({ breakfast: mealWindow, lunch: mealWindow, dinner: mealWindow }).partial().strict(),
+  mealWindows: z.object({ breakfast: mealWindow, lunch: mealWindow, snack: mealWindow, dinner: mealWindow }).partial().strict(),
   fastingStartsAt: clockTime,
   hydration: z.object({
     enabled: z.boolean(), everyMinutes: z.number().int().min(15).max(480),
