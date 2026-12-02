@@ -6,6 +6,7 @@ export default function AddMedicineScreen({ onBack, onOpenScreen, onAddSuccess }
   const [medName, setMedName] = useState('');
   const [dosage, setDosage] = useState('');
   const [time, setTime] = useState('08:00 AM');
+  const [daysLeft, setDaysLeft] = useState('');
   const [instructions, setInstructions] = useState('');
   const [toastText, setToastText] = useState('');
   const [saving, setSaving] = useState(false);
@@ -40,10 +41,12 @@ export default function AddMedicineScreen({ onBack, onOpenScreen, onAddSuccess }
     }
     setSaving(true);
     try {
+      const remaining = Number(daysLeft);
       await api.createCareMedication({
         name: medName.trim(),
         ...(dosage.trim() ? { dose: dosage.trim() } : {}),
         schedule: [{ time: clock, ...(instructions.trim() ? { note: instructions.trim() } : {}) }],
+        ...(Number.isFinite(remaining) && remaining > 0 ? { supply: { remaining: Math.round(remaining), perDose: 1, unit: 'tablet' } } : {}),
       });
       setToastText('Medicine added to your daily plan');
       setTimeout(() => {
@@ -183,14 +186,29 @@ export default function AddMedicineScreen({ onBack, onOpenScreen, onAddSuccess }
             </div>
           </div>
 
-          <div>
-            <label className="text-[11px] text-slate-600 font-bold block mb-1">Clinical Instructions</label>
-            <input
-              type="text"
-              value={instructions}
-              onChange={(e) => setInstructions(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-lime-500"
-            />
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="text-[11px] text-slate-600 font-bold block mb-1">Days / Tablets Left</label>
+              <input
+                type="number"
+                inputMode="numeric"
+                min="1"
+                value={daysLeft}
+                placeholder="e.g. 3 (low stock)"
+                onChange={(e) => setDaysLeft(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-900 focus:outline-none focus:border-lime-500"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] text-slate-600 font-bold block mb-1">Clinical Instructions</label>
+              <input
+                type="text"
+                value={instructions}
+                placeholder="After food"
+                onChange={(e) => setInstructions(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-lime-500"
+              />
+            </div>
           </div>
 
           <button

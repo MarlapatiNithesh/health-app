@@ -18,6 +18,7 @@ export const DEFAULT_MISSED_DOSE = Object.freeze({
   repeatForMinutes: 120,
   maxReminders: 3,
   notifyCaregiverAfterMinutes: 120,
+  criticalNotifyAfterMinutes: 30,
   preReminderMinutes: 15,
   caregiverContactId: null,
 });

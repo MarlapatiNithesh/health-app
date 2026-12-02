@@ -53,39 +53,40 @@ export class GuardianAlertService {
     const breaches = status.breached.filter((b) => b.key !== 'missed_medication' && b.key !== 'missed_meal');
     if (breaches.length === 0) return 0;
 
-    const [guardians, member] = await Promise.all([this.repo.listGuardians(memberId), this.members.getMemberName(memberId)]);
+    const [guardians, member, accounts] = await Promise.all([
+      this.repo.listGuardians(memberId),
+      this.members.getMemberName(memberId),
+      this.notificationRepo && this.repo.listGuardianAccounts
+        ? this.repo.listGuardianAccounts(memberId).catch(() => [])
+        : Promise.resolve([]),
+    ]);
     const patientName = member ?? 'A FitSure member';
     const reachable = guardians.filter((g) => g.email && g.alertChannels.includes('email'));
-    if (reachable.length === 0) return 0; // nobody to tell yet: do not use up the cool-down
+    if (reachable.length === 0 && accounts.length === 0) return 0; // nobody to tell yet: do not use up the cool-down
     let sent = 0;
 
     for (const breach of breaches) {
-      const claim = await this.repo.claimGuardianAlert(memberId, breach.subject ? `${breach.key}:${breach.subject}` : breach.key, breach.detail, this.now(), ALERT_COOLDOWN_MS);
-      if (!claim) continue;
+      const triggerKeyWithSubject = breach.subject ? `${breach.key}:${breach.subject}` : breach.key;
+      const claim = await this.repo.claimGuardianAlert(memberId, triggerKeyWithSubject, breach.detail, this.now(), ALERT_COOLDOWN_MS);
       const outcomes = [];
-      for (const guardian of reachable) {
-        try {
-          const result = await this.email.sendEmergencyAlert(guardian.email, {
-            recipientName: guardian.name, patientName, symptom: `Safety alert: ${breach.title}`, mapsUrl: null,
-            vitalsSummary: breach.detail, medicalSummary: '', occurredAt: 'Just now',
-          });
-          outcomes.push({ guardianId: guardian.id, channel: 'email', status: result?.delivered ? 'sent' : 'not_configured' });
-        } catch (err) {
-          outcomes.push({ guardianId: guardian.id, channel: 'email', status: 'failed' });
-          logger.error('[GuardianAlerts] email failed', { memberId, err: err.message });
+      if (claim) {
+        for (const guardian of reachable) {
+          try {
+            const result = await this.email.sendEmergencyAlert(guardian.email, {
+              recipientName: guardian.name, patientName, symptom: `Safety alert: ${breach.title}`, mapsUrl: null,
+              vitalsSummary: breach.detail, medicalSummary: '', occurredAt: 'Just now',
+            });
+            outcomes.push({ guardianId: guardian.id, channel: 'email', status: result?.delivered ? 'sent' : 'not_configured' });
+          } catch (err) {
+            outcomes.push({ guardianId: guardian.id, channel: 'email', status: 'failed' });
+            logger.error('[GuardianAlerts] email failed', { memberId, err: err.message });
+          }
         }
       }
-      if (outcomes.length > 0 && outcomes.every((o) => o.status === 'failed')) {
-        await this.repo.releaseGuardianAlert(claim); // nothing got through: allow a retry on the next sweep
-      } else {
-        await this.repo.recordGuardianAlertRecipients(claim, outcomes);
-        sent += outcomes.filter((o) => o.status === 'sent').length;
-      }
 
-      // Sync an in-app notification to any guardian who holds a FitSure account
-      if (this.notificationRepo && this.repo.listGuardianAccounts) {
+      // Sync an in-app notification (strictly 1 per guardian + patient + trigger/medicine per day via idempotencyKey)
+      if (this.notificationRepo && accounts.length > 0) {
         try {
-          const accounts = await this.repo.listGuardianAccounts(memberId);
           const day = this.now().toISOString().slice(0, 10);
           for (const acc of accounts) {
             const created = await this.notificationRepo.createNotification({
@@ -93,25 +94,41 @@ export class GuardianAlertService {
               category: breach.key === 'low_medicine' ? 'medication_reminder' : 'safety_alert',
               priority: breach.key === 'biometric_vitals' ? 'critical' : 'high',
               title: breach.key === 'low_medicine'
-                ? `💊 Refill Needed for ${patientName}`
+                ? `💊 Low Stock: ${breach.subject || 'Medicine'} (${patientName})`
                 : `🛡️ ${patientName}: ${breach.plainTitle || breach.title}`,
               body: `${patientName}: ${breach.detail}`,
               actionLabel: breach.key === 'low_medicine' ? 'Order Refill' : 'View Alert',
               sourceType: 'guardian_alert',
               sourceRefId: memberId,
-              idempotencyKey: `guardian_alert_${acc.guardianMemberId}_${memberId}_${breach.subject ? `${breach.key}:${breach.subject}` : breach.key}_${day}`,
+              idempotencyKey: `guardian_alert_${acc.guardianMemberId}_${memberId}_${triggerKeyWithSubject}_${day}`,
               metadata: {
                 type: breach.key === 'low_medicine' ? 'guardian_refill' : 'guardian_alert',
                 patientId: memberId,
                 patientName,
                 triggerKey: breach.key,
+                medicineName: breach.key === 'low_medicine' ? (breach.subject ?? null) : null,
+                subject: breach.subject ?? null,
               },
             });
-            if (created) await this.notificationService?.enqueue?.(created.id).catch(() => {});
+            if (created) {
+              outcomes.push({ guardianId: acc.guardianMemberId, channel: 'push', status: 'sent' });
+              await this.notificationService?.enqueue?.(created.id).catch(() => {});
+            }
           }
         } catch (err) {
           logger.warn('[GuardianAlerts] in-app guardian sync failed', { memberId, err: err.message });
         }
+      }
+
+      if (claim) {
+        if (outcomes.length > 0 && outcomes.every((o) => o.status === 'failed')) {
+          await this.repo.releaseGuardianAlert(claim); // nothing got through: allow a retry on the next sweep
+        } else {
+          await this.repo.recordGuardianAlertRecipients(claim, outcomes);
+          sent += outcomes.filter((o) => o.status === 'sent').length;
+        }
+      } else {
+        sent += outcomes.filter((o) => o.status === 'sent').length;
       }
     }
     return sent;

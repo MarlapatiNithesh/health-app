@@ -36,6 +36,8 @@ const MEMBER_AUTH_SELECT = `
   password_hash    AS "passwordHash",
   full_name        AS "fullName",
   avatar_url       AS "avatarUrl",
+  primary_role     AS "primaryRole",
+  phone_e164       AS "phoneE164",
   status,
   created_at       AS "createdAt"
 `;
@@ -78,15 +80,35 @@ export class AuthRepository {
     return rows[0] ?? null;
   }
 
-  async createWithEmail({ email, passwordHash, fullName }, client = this.pool) {
+  async createWithEmail({ email, passwordHash, fullName, primaryRole = 'patient', phoneE164 = null }, client = this.pool) {
     const { rows } = await client.query(
-      `INSERT INTO members (email, password_hash, full_name, status, email_verified)
-       VALUES (lower($1), $2, $3, 'active', false)
+      `INSERT INTO members (email, password_hash, full_name, primary_role, phone_e164, status, email_verified)
+       VALUES (lower($1), $2, $3, $4, $5, 'active', false)
        ON CONFLICT DO NOTHING
        RETURNING ${MEMBER_AUTH_SELECT}`,
-      [email.trim(), passwordHash, fullName ?? null],
+      [email.trim(), passwordHash, fullName ?? null, primaryRole, phoneE164],
     );
     return rows[0] ?? null;
+  }
+
+  async claimPendingGuardianLinks({ memberId, email = null, phoneE164 = null }, client = this.pool) {
+    if (!email && !phoneE164) return 0;
+    const { rowCount } = await client.query(
+      `UPDATE guardian_links
+          SET guardian_member_id = $1,
+              status = CASE WHEN status = 'invited' THEN 'active' ELSE status END,
+              accepted_at = COALESCE(accepted_at, now()),
+              updated_at = now()
+        WHERE guardian_member_id IS NULL
+          AND patient_id <> $1
+          AND status IN ('invited', 'active')
+          AND (
+            ($2::text IS NOT NULL AND invite_email IS NOT NULL AND lower(invite_email) = lower($2::text))
+            OR ($3::text IS NOT NULL AND invite_phone_e164 IS NOT NULL AND invite_phone_e164 = $3::text)
+          )`,
+      [memberId, email ? email.trim() : null, phoneE164 ?? null],
+    );
+    return rowCount;
   }
 
   async createWithOAuth({ email, fullName, avatarUrl, provider, oauthProfile }, client = this.pool) {
@@ -214,7 +236,7 @@ export class AuthRepository {
   /* ─── Session version: bumping it invalidates every refresh token the member holds ─── */
 
   async getSessionVersion(memberId, client = this.pool) {
-    const { rows } = await client.query('SELECT session_version AS "version", status FROM members WHERE id = $1', [memberId]);
+    const { rows } = await client.query('SELECT session_version AS "version", status, primary_role AS "primaryRole" FROM members WHERE id = $1', [memberId]);
     return rows[0] ?? null;
   }
 

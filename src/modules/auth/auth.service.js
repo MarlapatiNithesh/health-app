@@ -10,6 +10,7 @@ import { ApplicationError } from '../../errors/application-error.js';
 import { withTransaction } from '../../database/pool.js';
 import { logger } from '../../logger.js';
 import { assertEmailVerified } from '../../integrations/oauth2/oauth2.service.js';
+import { normalizePhoneE164 } from '../../util/phone.js';
 
 const RESET_CODE_TTL_SECONDS = 10 * 60;
 const RESET_TOKEN_TTL_SECONDS = 10 * 60;
@@ -67,6 +68,8 @@ function memberDto(member) {
     fullName: member.fullName ?? null,
     avatarUrl,
     emailVerified: member.emailVerified ?? false,
+    primaryRole: member.primaryRole ?? 'patient',
+    phoneE164: member.phoneE164 ?? null,
     status: member.status,
   };
 }
@@ -111,9 +114,11 @@ export class AuthService {
   }
 
   async #issueTokens(memberId) {
-    const { version } = await this.repo.getSessionVersion(memberId);
+    const session = await this.repo.getSessionVersion(memberId);
+    const version = session?.version ?? 0;
+    const role = session?.primaryRole ?? 'patient';
     return {
-      accessToken: createAccessToken(memberId, this.jwtSecret, this.accessTtl),
+      accessToken: createAccessToken(memberId, this.jwtSecret, this.accessTtl, { role }),
       refreshToken: createRefreshToken(memberId, this.jwtSecret, this.refreshTtl, version),
       tokenType: 'Bearer',
       expiresIn: this.accessTtl,
@@ -136,13 +141,16 @@ export class AuthService {
     await this.#grantTermsConsent(memberId);
   }
 
-  async signup({ email, password, fullName = null, acceptTerms = false, phone = null, goal = null }, meta = {}) {
+  async signup({ email, password, fullName = null, acceptTerms = false, phone = null, goal = null, primaryRole = 'patient' }, meta = {}) {
     const cleanEmail = validateEmail(email);
     validatePassword(password);
     const termsPassed = acceptTerms === true || process.env.NODE_ENV === 'development';
     if (!termsPassed) {
       throw new ApplicationError('You must accept the Privacy Policy and HIPAA Telemetry Terms', 422, 'terms_required');
     }
+
+    const safeRole = primaryRole === 'guardian' ? 'guardian' : 'patient';
+    const cleanPhoneE164 = normalizePhoneE164(phone);
 
     const existing = await this.repo.findByEmail(cleanEmail);
     if (existing) throw new ApplicationError('Email already registered', 409, 'email_taken');
@@ -157,16 +165,19 @@ export class AuthService {
     // Commit member creation, profile metadata, terms acceptance, and verification token atomically.
     const member = await this.#runInTransaction(async (client) => {
       const created = await this.repo.createWithEmail(
-        { email: cleanEmail, passwordHash, fullName: cleanFullName },
+        { email: cleanEmail, passwordHash, fullName: cleanFullName, primaryRole: safeRole, phoneE164: cleanPhoneE164 },
         client,
       );
       if (!created) throw new ApplicationError('Email already registered', 409, 'email_taken');
       if (typeof this.repo.saveSignupIdentity === 'function') {
         await this.repo.saveSignupIdentity(
           created.id,
-          { avatarUrl: defaultAvatar, identity: { phone, goal, signupMethod: 'email' } },
+          { avatarUrl: defaultAvatar, identity: { phone, phoneE164: cleanPhoneE164, goal: safeRole === 'guardian' ? null : goal, signupMethod: 'email', primaryRole: safeRole } },
           client,
         );
+      }
+      if (typeof this.repo.claimPendingGuardianLinks === 'function') {
+        await this.repo.claimPendingGuardianLinks({ memberId: created.id, email: cleanEmail, phoneE164: cleanPhoneE164 }, client).catch(() => {});
       }
       await this.repo.markTermsAccepted(created.id, client);
       await this.repo.saveVerificationToken(created.id, tokenHash, client);
@@ -213,6 +224,7 @@ export class AuthService {
     }
 
     await this.repo.recordLogin(member.id);
+    await this.repo.claimPendingGuardianLinks?.({ memberId: member.id, email: member.email, phoneE164: member.phoneE164 }).catch(() => {});
     try {
       await this.onLogin?.(member.id);
     } catch (err) {

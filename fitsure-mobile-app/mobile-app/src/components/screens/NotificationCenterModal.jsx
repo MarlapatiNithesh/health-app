@@ -8,7 +8,26 @@ function cleanBrandText(text = '') {
   return String(text || '').replace(/MediBot\s*Care/gi, 'FitSure Care').replace(/MediBot/gi, 'FitSure');
 }
 
-export function NotificationCenterModal({ isOpen, onClose, onOpenSos, onUnreadCountChange, onVoiceTrigger }) {
+function isGuardianNotif(n) {
+  const st = String(n?.sourceType || '');
+  const mt = String(n?.metadata?.type || '');
+  return st.startsWith('guardian_') || mt.startsWith('guardian_');
+}
+
+function alertDedupeKey(n) {
+  if (!n) return null;
+  if (n.sourceType === 'care_task' && n.sourceRefId) {
+    return `care_task:${n.sourceRefId}`;
+  }
+  if (isGuardianNotif(n)) {
+    const m = n.metadata || {};
+    const itemId = m.doseId || m.mealTaskId || m.medicineName || m.subject || m.triggerKey || (n.sourceType === 'guardian_sos_missed_dose' || n.sourceType === 'guardian_missed_meal' ? n.sourceRefId : null) || n.sourceType || n.id;
+    return `guardian:${m.patientId || n.sourceRefId || ''}:${itemId}`;
+  }
+  return null;
+}
+
+export function NotificationCenterModal({ isOpen, isGuardianMode = false, onClose, onOpenSos, onUnreadCountChange, onVoiceTrigger }) {
   const [activeTab, setActiveTab] = useState('all'); // 'all', 'stream1', 'stream2', 'stream3', 'stream4'
   const [notifications, setNotifications] = useState([]);
   const [dueDoses, setDueDoses] = useState([]);
@@ -62,39 +81,43 @@ export function NotificationCenterModal({ isOpen, onClose, onOpenSos, onUnreadCo
     try {
       setLoading(true);
       const [notifsRes, careRes] = await Promise.all([
-        api.getNotifications({ limit: 50 }).catch(() => ({ notifications: [] })),
-        api.getCarePlan().catch(() => null),
+        api.getNotifications({ limit: 80 }).catch(() => ({ notifications: [] })),
+        isGuardianMode ? Promise.resolve(null) : api.getCarePlan().catch(() => null),
       ]);
-      const rawItems = (notifsRes?.notifications || []).filter(
+      const baseRaw = (notifsRes?.notifications || []).filter(
         (n) => n.status !== 'suppressed' && n.status !== 'failed'
       );
-      // Collapse repeated unread escalation reminders for the same dose
-      const seenActiveDoseIds = new Set();
+      const rawItems = isGuardianMode ? baseRaw.filter(isGuardianNotif) : baseRaw;
+
+      // Collapse repeated notifications for the exact same medicine dose, meal task, or patient alert -> 1 notification per item
+      const seenKeys = new Set();
+      const seenActiveCareIds = new Set();
       const items = [];
       for (const n of rawItems) {
-        if (
-          n.status !== 'read' &&
-          n.status !== 'dismissed' &&
-          n.sourceRefId &&
-          (n.category === 'medication_reminder' || n.category === 'chrono_regimen')
-        ) {
-          if (seenActiveDoseIds.has(n.sourceRefId)) continue;
-          seenActiveDoseIds.add(n.sourceRefId);
+        const key = alertDedupeKey(n);
+        if (key) {
+          if (seenKeys.has(key)) continue;
+          seenKeys.add(key);
+        }
+        if (n.status !== 'read' && n.status !== 'dismissed' && n.sourceType === 'care_task' && n.sourceRefId) {
+          seenActiveCareIds.add(n.sourceRefId);
         }
         items.push(n);
       }
-      const pending = (careRes?.medication?.items || []).filter((d) => d.status === 'due' || d.status === 'overdue' || d.status === 'snoozed');
+      const pending = isGuardianMode
+        ? []
+        : (careRes?.medication?.items || []).filter((d) => d.status === 'due' || d.status === 'overdue' || d.status === 'snoozed');
       setNotifications(items);
       setDueDoses(pending);
       const unread = items.filter((n) => n.status !== 'read' && n.status !== 'dismissed').length;
-      const uncoveredPending = pending.filter((d) => !seenActiveDoseIds.has(d.id)).length;
+      const uncoveredPending = pending.filter((d) => !seenActiveCareIds.has(d.id)).length;
       onUnreadCountChange?.(unread + uncoveredPending);
     } catch (err) {
       console.warn('Failed to fetch notifications:', err);
     } finally {
       setLoading(false);
     }
-  }, [onUnreadCountChange]);
+  }, [isGuardianMode, onUnreadCountChange]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -303,6 +326,11 @@ export function NotificationCenterModal({ isOpen, onClose, onOpenSos, onUnreadCo
           : await api.startGuardianOrderForPatient(notif.metadata?.patientId || notif.sourceRefId, { urgency: 'critical' });
         await api.recordNotificationEngagement(notif.id, 'read').catch(() => {});
         setGuardianPortalData({ token: res.token, initialData: res });
+        return;
+      } else if (isGuardianNotif(notif)) {
+        await api.recordNotificationEngagement(notif.id, 'read').catch(() => {});
+        onVoiceTrigger?.(notif);
+        onClose?.();
         return;
       }
 

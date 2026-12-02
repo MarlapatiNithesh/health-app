@@ -163,26 +163,8 @@ export class DailyChronoService {
           out.preReminders += 1;
           await this.notificationService?.enqueue?.(created.id).catch(() => {});
         }
-      } else if (minsOverdue >= 30 && minsOverdue <= 240) {
-        const slot = Math.floor(minsOverdue / 30);
-        const created = await this.notificationRepo.createNotification({
-          memberId: member.id,
-          category: 'nutrition_reminder',
-          priority: 'high',
-          title: `🍽️ ${mealTitle} not logged yet${slot > 1 ? ` (Reminder #${slot})` : ''}`,
-          body: `You haven't logged ${mealTitle} (${Math.round(minsOverdue)}m past ${localTime(meal.dueAt, tz)}).${slotCue}${dietCue || ' Log what you ate to stop 30-min reminders.'}`,
-          actionLabel: 'Log Meal',
-          deepLink: 'health://goals/nutrition',
-          sourceType: 'care_task',
-          sourceRefId: meal.id,
-          idempotencyKey: `meal:${meal.id}:missed_30m:${slot}`,
-          metadata: { phase: 'patient_missed_meal', taskKind: 'meal', mealType, repeatSlot: slot },
-        });
-        if (created) {
-          out.preReminders += 1;
-          await this.notificationService?.enqueue?.(created.id).catch(() => {});
-        }
       }
+      // Overdue meal follow-ups (strictly 2-3 reminders total, then 1h guardian alert) are handled solely by DoseEscalationService.
     }
 
     // 3b. Daily nutrition targets/shortfall + disease-specific food rules

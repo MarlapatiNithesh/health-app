@@ -22,6 +22,8 @@ const MEMBER_SELECT = `
   health_baseline        AS "healthBaseline",
   identity->>'goal'      AS "goal",
   identity->>'activityLevel' AS "activityLevel",
+  primary_role           AS "primaryRole",
+  phone_e164             AS "phoneE164",
   last_login_at          AS "lastLoginAt",
   created_at             AS "createdAt",
   updated_at             AS "updatedAt"
@@ -56,6 +58,8 @@ export class MemberRepository {
       healthBaseline: row.healthBaseline ?? {},
       goal: row.goal ?? null,
       activityLevel: row.activityLevel ?? row.healthBaseline?.activityLevel ?? null,
+      primaryRole: row.primaryRole ?? 'patient',
+      phoneE164: row.phoneE164 ?? null,
       profile: {
         fullName: row.fullName ?? null,
         avatarUrl: row.avatarUrl ?? null,

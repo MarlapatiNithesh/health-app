@@ -374,7 +374,11 @@ export class MedicationService {
       details,
     });
     if (endsOn) await this.medicationRepo.setMedicationEnd(memberId, record.id, endOfLocalDay(endsOn, (await this.#context(memberId)).timeZone));
-    return { medication: medicationDto({ ...record, startAt: record.startAt, details }) };
+    const dto = medicationDto({ ...record, startAt: record.startAt, details });
+    if (dto.tracksStock && dto.supply?.daysLeft != null && dto.supply.daysLeft <= REFILL_ALERT_DAYS) {
+      Promise.resolve(this.onLowStock?.(memberId)).catch(() => {});
+    }
+    return { medication: dto };
   }
 
   /** "I do not take this (any more)": the medicine leaves every list, its coming doses are removed, the history stays. */
@@ -410,6 +414,8 @@ export class MedicationService {
       const { daysLeft } = supplyInfo(updated.details);
       if (daysLeft == null || daysLeft > REFILL_ALERT_DAYS) {
         await this.medicationRepo.clearRefillRequest(memberId, medicationId);
+      } else {
+        Promise.resolve(this.onLowStock?.(memberId)).catch(() => {});
       }
     }
     const requested = await this.medicationRepo.listOpenRefillMedicationIds(memberId);

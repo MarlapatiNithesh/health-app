@@ -39,6 +39,8 @@ export function AddMedicineModal({ isOpen, onClose, onAddSuccess }) {
   const [frequency, setFrequency] = useState('Once Daily');
   const [times, setTimes] = useState(FREQUENCIES['Once Daily'].times);
   const [mealRule, setMealRule] = useState('With Food / Dinner');
+  const [daysLeftInput, setDaysLeftInput] = useState('');
+  const [tabletsLeftInput, setTabletsLeftInput] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [scanning, setScanning] = useState(false);
@@ -117,8 +119,14 @@ export function AddMedicineModal({ isOpen, onClose, onAddSuccess }) {
     if (new Set(times).size !== times.length) { setError('Each dose needs a different time.'); return; }
     const schedule = times.map((t, i) => ({ time: t, note: plan.notes ? plan.notes[i] : FOOD.find((f) => f.key === mealRule)?.label }));
 
-    // the pack count comes from the photo or the AI, never typed: a photo's count is sent, otherwise the server finds it
-    const remaining = Number((scan?.medicines?.[picked] ?? scan?.draft)?.packSize?.count) || 0;
+    const scannedCount = Number((scan?.medicines?.[picked] ?? scan?.draft)?.packSize?.count) || 0;
+    const typedTablets = Number(tabletsLeftInput);
+    const typedDays = Number(daysLeftInput);
+    const remaining = (Number.isFinite(typedTablets) && typedTablets > 0)
+      ? Math.round(typedTablets)
+      : (Number.isFinite(typedDays) && typedDays > 0)
+        ? Math.max(1, Math.round(typedDays * schedule.length))
+        : scannedCount;
     const payload = {
       name,
       ...(doseText ? { dose: doseText } : {}),
@@ -139,7 +147,7 @@ export function AddMedicineModal({ isOpen, onClose, onAddSuccess }) {
     setSaving(false);
     if (onAddSuccess) onAddSuccess({ name, dosage: doseText, form, frequency, time: times.map(to12h).join(', '), mealRule });
     // start fresh next time
-    setMedName(''); setDosage(''); setCustomDose(''); setScan(null); chooseFrequency('Once Daily');
+    setMedName(''); setDosage(''); setCustomDose(''); setDaysLeftInput(''); setTabletsLeftInput(''); setScan(null); chooseFrequency('Once Daily');
     onClose();
   };
 
@@ -343,19 +351,66 @@ export function AddMedicineModal({ isOpen, onClose, onAddSuccess }) {
             {plan.notes && <p className="text-[11px] font-semibold text-slate-500">Each dose is marked: {plan.notes.join(', ').toLowerCase()}.</p>}
           </Step>
 
-          <section className="bg-lime-50 rounded-2xl p-3.5 border border-lime-200 flex items-start space-x-2.5">
-            <span className="material-symbols-outlined text-[20px] text-emerald-700">inventory_2</span>
-            <div>
-              <h5 className="text-xs font-bold text-neutral-900">We count the tablets for you</h5>
-              <p className="text-[11px] text-neutral-600 leading-snug mt-0.5">
-                {(() => {
-                  const ps = (scan?.medicines?.[picked] ?? scan?.draft)?.packSize;
-                  if (ps) return `${ps.count} ${form.toLowerCase()}s in this pack (${ps.source === 'printed' ? 'read from the pack' : 'usual pack size, found by AI'}). It goes down each time you take one, and we warn you before it runs out.`;
-                  return 'When you save, FitSure finds how many tablets a normal pack of this medicine holds. It goes down each time you take one, and we warn you before it runs out. You do not need to type it.';
-                })()}
-              </p>
+          <Step n="6" title="How many days of medicine do you have left?">
+            <div className="grid grid-cols-4 gap-1.5">
+              {[3, 7, 15, 30].map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => {
+                    setDaysLeftInput(String(d));
+                    setTabletsLeftInput(String(d * times.length));
+                  }}
+                  className={`py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                    daysLeftInput === String(d)
+                      ? 'bg-[#97E432] border-[#7cc81f] text-slate-950'
+                      : 'bg-slate-50 border-slate-200 text-slate-700'
+                  }`}
+                >
+                  {d} days
+                </button>
+              ))}
             </div>
-          </section>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="text-[11px] font-semibold text-slate-600">
+                Days remaining
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min="1"
+                  value={daysLeftInput}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setDaysLeftInput(val);
+                    const n = Number(val);
+                    setTabletsLeftInput(Number.isFinite(n) && n > 0 ? String(Math.round(n * times.length)) : '');
+                  }}
+                  placeholder="e.g. 3"
+                  className="mt-1 w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm font-bold text-slate-900 focus:outline-none focus:border-[#7cc81f]"
+                />
+              </label>
+              <label className="text-[11px] font-semibold text-slate-600">
+                Or {form.toLowerCase()}s left
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min="1"
+                  value={tabletsLeftInput}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setTabletsLeftInput(val);
+                    const n = Number(val);
+                    setDaysLeftInput(Number.isFinite(n) && n > 0 && times.length > 0 ? String(Math.max(1, Math.floor(n / times.length))) : '');
+                  }}
+                  placeholder={`e.g. ${3 * times.length}`}
+                  className="mt-1 w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm font-bold text-slate-900 focus:outline-none focus:border-[#7cc81f]"
+                />
+              </label>
+            </div>
+            <p className="text-[11px] text-neutral-500 leading-snug">
+              When supply drops to 3 days or fewer, FitSure warns you and alerts your CloseOne Guardian to refill. Leave blank to auto-estimate standard pack size.
+            </p>
+          </Step>
 
           <div className="bg-amber-50 rounded-2xl p-3.5 border border-amber-200 flex items-start space-x-2.5">
             <span className="material-symbols-outlined text-[20px] text-amber-700">shield</span>

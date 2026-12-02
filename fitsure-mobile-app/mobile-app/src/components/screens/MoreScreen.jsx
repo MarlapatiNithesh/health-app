@@ -120,15 +120,31 @@ export function MoreScreen({ openPdfModal, openLogoutModal, onOpenScreen }) {
   };
 
   const addCaregiver = async () => {
-    if (!g.name.trim() || !/^\S+@\S+\.\S+$/.test(g.email.trim())) { notify({ title: 'Add a name and an email', message: 'Medicine and safety alerts are sent to this email address.' }); return; }
+    const cleanEmail = g.email.trim();
+    const cleanPhone = g.phone.trim();
+    if (!g.name.trim() || (!cleanEmail && !cleanPhone)) {
+      notify({ title: 'Add name & phone or email', message: 'Enter at least a mobile number or email address for alerts & linking.' });
+      return;
+    }
+    if (cleanEmail && !/^\S+@\S+\.\S+$/.test(cleanEmail)) {
+      notify({ title: 'Invalid email', message: 'Check the email format or leave it blank if using phone.' });
+      return;
+    }
     setBusy('guardian');
     try {
-      const res = await api.addGuardian({ name: g.name.trim(), email: g.email.trim(), ...(g.phone.trim() ? { phone: g.phone.trim() } : {}), ...(g.relationship.trim() ? { relationship: g.relationship.trim() } : {}), alertChannels: ['email'] });
+      const res = await api.addGuardian({
+        name: g.name.trim(),
+        ...(cleanEmail ? { email: cleanEmail } : {}),
+        ...(cleanPhone ? { phone: cleanPhone } : {}),
+        ...(g.relationship.trim() ? { relationship: g.relationship.trim() } : {}),
+        accessLevel: 'clinical',
+        alertChannels: ['email', 'push'],
+      });
       setG({ name: '', relationship: '', email: '', phone: '' }); setAdding(false); reload?.();
       const who = g.name.trim();
-      notify({ title: `${who} added`, message: res?.invite?.sent
-        ? (res.invite.hasAccount ? `${who} already uses FitSure, so this is linked to their account. We also emailed them.` : `We emailed ${who} to say they are your caregiver. They will get an email when your medicine runs low or a dose is missed.`)
-        : `${who} is saved. The email could not be sent just now, so please tell them yourself.` });
+      notify({ title: `${who} added`, message: res?.invite?.hasAccount
+        ? `${who} already uses FitSure, so this is linked to their Guardian Mode account.`
+        : `${who} is saved. Ask them to sign up on FitSure as a Guardian with that phone or email.` });
     } catch (err) {
       notify({ title: 'Caregiver not saved', message: err.message || 'Please try again.' });
     } finally { setBusy(''); }
@@ -293,6 +309,19 @@ export function MoreScreen({ openPdfModal, openLogoutModal, onOpenScreen }) {
           <button type="button" onClick={toggleLow} className="w-full flex items-center justify-between rounded-xl border border-neutral-100 px-3 py-2 cursor-pointer text-left">
             <span className="text-[11px] font-semibold text-neutral-800">Tell them when my medicine is running low</span>
             <span className={`w-9 h-5 rounded-full p-0.5 transition ${lowOn ? 'bg-[#97E432]' : 'bg-neutral-300'}`}><span className={`block w-4 h-4 rounded-full bg-white transition ${lowOn ? 'translate-x-4' : ''}`} /></span>
+          </button>
+        )}
+        {typeof onOpenScreen === 'function' && (
+          <button
+            type="button"
+            onClick={() => onOpenScreen('guardian_setup')}
+            className="w-full py-2 rounded-xl bg-neutral-50 border border-neutral-200 text-neutral-800 font-bold text-xs flex items-center justify-between px-3 hover:bg-neutral-100 transition cursor-pointer"
+          >
+            <span className="flex items-center gap-1.5">
+              <span className="material-symbols-outlined text-[16px] text-emerald-700">shield_person</span>
+              <span>CloseOne Guardian Rules &amp; Delivery Address</span>
+            </span>
+            <span className="material-symbols-outlined text-[16px] text-neutral-400">chevron_right</span>
           </button>
         )}
       </div>

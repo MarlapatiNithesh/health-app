@@ -22,8 +22,8 @@ function sign(claims, secret) {
 
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 
-export function createAccessToken(memberId, secret, expiresInSeconds = 3600) {
-  return sign({ sub: memberId, iat: nowSeconds(), exp: nowSeconds() + expiresInSeconds }, secret);
+export function createAccessToken(memberId, secret, expiresInSeconds = 3600, extraClaims = {}) {
+  return sign({ ...extraClaims, sub: memberId, iat: nowSeconds(), exp: nowSeconds() + expiresInSeconds }, secret);
 }
 
 /** Long-lived token for getting new access tokens. `version` must match members.session_version. */

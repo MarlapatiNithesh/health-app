@@ -24,6 +24,7 @@ import CalorieCounterScreen from './components/screens/CalorieCounterScreen';
 import HydrationPacingScreen from './components/screens/HydrationPacingScreen';
 import DeviceDiagnosticsScreen from './components/screens/DeviceDiagnosticsScreen';
 import GuardianSetupScreen from './components/screens/GuardianSetupScreen';
+import GuardianDashboardScreen from './components/screens/GuardianDashboardScreen';
 import PhysicianDossierScreen from './components/screens/PhysicianDossierScreen';
 import HealthAnalyticsDossierScreen from './components/screens/HealthAnalyticsDossierScreen';
 import ClinicalAlarmsScreen from './components/screens/ClinicalAlarmsScreen';
@@ -54,6 +55,9 @@ import { toNative } from './native/nativeBridge';
 
 export default function App() {
   const { isAuthenticated, member, token } = useAuth();
+  const isGuardianAccount = member?.primaryRole === 'guardian';
+  const [guardianMode, setGuardianMode] = useState(false);
+  const [guardianPatientId, setGuardianPatientId] = useState(null);
   const [currentTab, setCurrentTab] = useState('today');
   // If user is already authenticated with a saved session, go straight to the dashboard tabs!
   const [activeScreen, setActiveScreen] = useState(() => (isAuthenticated ? null : 'landing'));
@@ -63,7 +67,23 @@ export default function App() {
     if (isAuthenticated && (activeScreen === 'landing' || activeScreen === 'auth' || activeScreen === 'signup_dedicated')) {
       setActiveScreen(null);
     }
-  }, [isAuthenticated]);
+    if (isAuthenticated && isGuardianAccount) {
+      setGuardianMode(true);
+    }
+    if (!isAuthenticated) {
+      setGuardianMode(false);
+    }
+  }, [isAuthenticated, isGuardianAccount]);
+
+  useEffect(() => {
+    const openGuardian = (e) => {
+      setGuardianPatientId(e?.detail?.patientId || null);
+      setActiveScreen(null);
+      setGuardianMode(true);
+    };
+    window.addEventListener('fitsure:open-guardian-mode', openGuardian);
+    return () => window.removeEventListener('fitsure:open-guardian-mode', openGuardian);
+  }, []);
 
   // A login that has ended (expired for good, signed out, account removed) goes back to sign-in
   useEffect(() => {
@@ -78,16 +98,17 @@ export default function App() {
   // Getting started continues where the person left off: the body details come before the health sheet, and come back after closing the app
   const [aboutSkipped, setAboutSkipped] = useState(false);
   useEffect(() => { try { setAboutSkipped(localStorage.getItem(aboutYouSkipKey(healthMemberId)) === 'true'); } catch { setAboutSkipped(false); } }, [healthMemberId]);
-  const needsGoal = isAuthenticated && activeScreen === null && 'heightCm' in (member || {}) && !member?.goal;
-  const needsAbout = isAuthenticated && activeScreen === null && 'heightCm' in (member || {}) && aboutYouMissing(member) && !aboutSkipped;
+  const inGuardianShell = isGuardianAccount || guardianMode;
+  const needsGoal = !inGuardianShell && isAuthenticated && activeScreen === null && 'heightCm' in (member || {}) && !member?.goal;
+  const needsAbout = !inGuardianShell && isAuthenticated && activeScreen === null && 'heightCm' in (member || {}) && aboutYouMissing(member) && !aboutSkipped;
   let healthConfigured = false;
   try { healthConfigured = localStorage.getItem(getHealthConsentStorageKeys(healthMemberId).configured) === 'true'; } catch { /* ignore */ }
   useEffect(() => {
-    if (!isAuthenticated || !member || activeScreen !== null || needsAbout || needsGoal) return;
+    if (inGuardianShell || !isAuthenticated || !member || activeScreen !== null || needsAbout || needsGoal) return;
     try {
       if (localStorage.getItem(getHealthConsentStorageKeys(healthMemberId).configured) !== 'true') setShowHealthSetup(true);
     } catch {}
-  }, [isAuthenticated, member, activeScreen, healthMemberId, needsAbout, needsGoal]);
+  }, [inGuardianShell, isAuthenticated, member, activeScreen, healthMemberId, needsAbout, needsGoal]);
 
   // Home (or any screen) can ask for the health sheet again when sharing is off: signed-up members are reminded, not forced
   useEffect(() => {
@@ -113,9 +134,33 @@ export default function App() {
   const [showLogoutModal, setShowLogoutModal] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
   const [unreadNotifCount, setUnreadNotifCount] = useState(0);
+  const [guardianQuickAction, setGuardianQuickAction] = useState(null);
   const seenNotifIds = useRef(new Set());
   const firstNotifPoll = useRef(true);
   const [activeVoiceAlert, setActiveVoiceAlert] = useState(null); // { type, title, subtitle, notif }
+
+  const isGuardianPush = (notif) => {
+    const st = String(notif?.sourceType || '');
+    const mt = String(notif?.metadata?.type || '');
+    return st.startsWith('guardian_') || mt.startsWith('guardian_');
+  };
+
+  const routeGuardianNotification = (notif) => {
+    const meta = notif?.metadata || {};
+    const targetPatientId = meta.patientId || notif?.sourceRefId || null;
+    const nType = String(meta.type || notif?.sourceType || '');
+    if (targetPatientId) setGuardianPatientId(targetPatientId);
+    setActiveScreen(null);
+    setGuardianMode(true);
+    setShowNotifications(false);
+    if (nType === 'guardian_sos') {
+      setGuardianQuickAction({ ts: Date.now(), type: 'sos', patientId: targetPatientId });
+    } else if (nType === 'guardian_refill' || nType === 'guardian_low_medicine' || nType === 'guardian_watch') {
+      setGuardianQuickAction({ ts: Date.now(), type: 'pharmacy', patientId: targetPatientId });
+    } else {
+      setGuardianQuickAction({ ts: Date.now(), type: 'alerts', patientId: targetPatientId });
+    }
+  };
 
   const voiceTypeForNotif = (notif) => {
     const cat = notif?.category || '';
@@ -130,6 +175,10 @@ export default function App() {
 
   const openVoiceForNotification = (notif) => {
     if (!notif) return;
+    if (isGuardianPush(notif)) {
+      routeGuardianNotification(notif);
+      return;
+    }
     setActiveVoiceAlert({
       type: voiceTypeForNotif(notif),
       title: notif.title || 'Medicine Reminder',
@@ -143,6 +192,15 @@ export default function App() {
 
   const handleNotificationAction = async (notif, label) => {
     if (!notif) return;
+    if (isGuardianPush(notif)) {
+      if (!String(notif.id || '').startsWith('test-') && !String(notif.id || '').startsWith('dose_')) {
+        await api.recordNotificationEngagement(notif.id, 'dismissed').catch(() => {});
+      }
+      routeGuardianNotification(notif);
+      window.dispatchEvent(new CustomEvent('fitsure:dismiss-heads-up', { detail: { id: notif.id } }));
+      window.dispatchEvent(new CustomEvent('fitsure:notifications-updated'));
+      return;
+    }
     const isTest = String(notif.id || '').startsWith('test-');
     const doseId = notif.doseId || notif.sourceRefId;
     try {
@@ -250,23 +308,34 @@ export default function App() {
       try {
         const [notifRes, careRes] = await Promise.all([
           api.getNotifications({ limit: 30 }).catch(() => ({ notifications: [] })),
-          api.getCarePlan().catch(() => null),
+          inGuardianShell ? Promise.resolve(null) : api.getCarePlan().catch(() => null),
         ]);
         if (cancelled) return;
-        const items = (notifRes?.notifications || []).filter(
+        const itemsRaw = (notifRes?.notifications || []).filter(
           (n) => n.status !== 'suppressed' && n.status !== 'failed'
         );
+        const items = inGuardianShell ? itemsRaw.filter((n) => isGuardianPush(n)) : itemsRaw;
         const allMedItems = careRes?.medication?.items || [];
         const dueMeds = allMedItems.filter((d) => d.status === 'due' || d.status === 'overdue');
         const unreadRaw = items.filter((n) => n.status !== 'read' && n.status !== 'dismissed');
 
-        // Collapse multiple escalation notifications for the exact same overdue dose so bell badge stays clean
+        // Collapse multiple reminders/escalations for the exact same entity -> strictly 1 notification per missing medicine/meal/alert
+        const seenAlertKeys = new Set();
         const unreadDoseIds = new Set();
         const unreadUnique = [];
         for (const n of unreadRaw) {
-          if (n.sourceRefId && (n.category === 'medication_reminder' || n.category === 'chrono_regimen')) {
-            if (unreadDoseIds.has(n.sourceRefId)) continue;
+          const isGuardian = isGuardianPush(n);
+          let key = null;
+          if (n.sourceType === 'care_task' && n.sourceRefId) {
+            key = `care:${n.sourceRefId}`;
             unreadDoseIds.add(n.sourceRefId);
+          } else if (isGuardian) {
+            const m = n.metadata || {};
+            key = `guardian:${m.patientId || n.sourceRefId || ''}:${m.doseId || m.mealTaskId || m.medicineName || m.subject || m.triggerKey || n.sourceType || n.id}`;
+          }
+          if (key) {
+            if (seenAlertKeys.has(key)) continue;
+            seenAlertKeys.add(key);
           }
           unreadUnique.push(n);
         }
@@ -325,10 +394,13 @@ export default function App() {
         if (dispatched) {
           const vs = voiceAlertService.getSettings();
           const isPreReminder = dispatched.metadata?.phase === 'pre_reminder';
+          const guardianAlert = isGuardianPush(dispatched) || inGuardianShell;
           const isVoiceWorthy =
-            dispatched.priority === 'critical' ||
-            dispatched.priority === 'high' ||
-            ['medication_reminder', 'chrono_regimen', 'emergency_protocol', 'safety_alert', 'health_alert', 'nutrition_reminder'].includes(dispatched.category);
+            !guardianAlert && (
+              dispatched.priority === 'critical' ||
+              dispatched.priority === 'high' ||
+              ['medication_reminder', 'chrono_regimen', 'emergency_protocol', 'safety_alert', 'health_alert', 'nutrition_reminder'].includes(dispatched.category)
+            );
           const willOpenVoiceModal = Boolean(vs.enabled && vs.autoPlayOnPush && isVoiceWorthy && !isPreReminder);
           const bannerPayload = willOpenVoiceModal ? { ...dispatched, __voiceHandledByModal: true } : dispatched;
 
@@ -336,7 +408,7 @@ export default function App() {
           if (typeof window !== 'undefined' && 'Notification' in window && window.Notification.permission === 'granted') {
             try { new window.Notification(dispatched.title, { body: dispatched.body, tag: dispatched.sourceRefId ? `dose:${dispatched.sourceRefId}` : dispatched.id }); } catch {}
           }
-          if (vs.enabled && isPreReminder) {
+          if (vs.enabled && (isPreReminder || guardianAlert)) {
             voiceAlertService.playChime(voiceTypeForNotif(dispatched));
           } else if (willOpenVoiceModal) {
             openVoiceForNotification(dispatched);
@@ -372,7 +444,7 @@ export default function App() {
       window.removeEventListener('fitsure:notifications-changed', onCareChanged);
       window.removeEventListener('fitsure:notifications-updated', onCareChanged);
     };
-  }, [isAuthenticated, member?.id, activeScreen, needsAbout, needsGoal]);
+  }, [isAuthenticated, member?.id, activeScreen, needsAbout, needsGoal, inGuardianShell]);
 
   // Screen routing handler
   const handleOpenScreen = (screenId) => {
@@ -392,6 +464,14 @@ export default function App() {
         }
         setActiveScreen(null);
         setCurrentTab(screenId === 'home' || screenId === 'dashboard' ? 'today' : screenId);
+        break;
+      case 'guardian_dashboard':
+        if (!isAuthenticated) {
+          setActiveScreen('auth');
+          break;
+        }
+        setActiveScreen(null);
+        setGuardianMode(true);
         break;
       case 'add_medicine':
         setShowAddMedModal(true);
@@ -620,12 +700,29 @@ export default function App() {
             </div>
           </div>
         )
+      ) : inGuardianShell ? (
+        <>
+          <GuardianDashboardScreen
+            initialPatientId={guardianPatientId}
+            quickAction={guardianQuickAction}
+            onExitGuardianMode={() => setGuardianMode(false)}
+            onOpenNotifications={() => setShowNotifications(true)}
+            onOpenLogout={() => setShowLogoutModal(true)}
+            unreadNotifCount={unreadNotifCount}
+          />
+          <HeadsUpNotificationBanner
+            onOpenNotificationCenter={() => setShowNotifications(true)}
+            onActionClick={handleNotificationAction}
+            onVoiceClick={openVoiceForNotification}
+          />
+        </>
       ) : (
         <MobileShell
           currentTab={currentTab}
           setCurrentTab={setCurrentTab}
           openSosModal={() => setShowSosModal(true)}
           openNotificationsModal={() => setShowNotifications(true)}
+          onOpenGuardianMode={() => setGuardianMode(true)}
           unreadNotifCount={unreadNotifCount}
         >
           {/* The tabs stay alive once opened (hidden, not removed), so coming back shows what you left and nothing is fetched again
@@ -736,8 +833,16 @@ export default function App() {
 
       <NotificationCenterModal
         isOpen={showNotifications}
+        isGuardianMode={inGuardianShell}
         onClose={() => setShowNotifications(false)}
-        onOpenSos={() => setShowSosModal(true)}
+        onOpenSos={() => {
+          if (inGuardianShell) {
+            setGuardianQuickAction({ ts: Date.now(), type: 'sos' });
+            setShowNotifications(false);
+          } else {
+            setShowSosModal(true);
+          }
+        }}
         onUnreadCountChange={(count) => setUnreadNotifCount(count)}
         onVoiceTrigger={openVoiceForNotification}
       />
