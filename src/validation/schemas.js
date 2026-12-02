@@ -111,6 +111,11 @@ export const medicationCreateBody = z.object({
   route: z.enum(['oral', 'sublingual', 'topical', 'iv', 'im', 'inhaled', 'other']).optional(),
   rxnormCode: optionalText(40),
   startedAt: isoInstant.optional(),
+  startedOn: dateOnly.optional(),
+  durationDays: z.coerce.number().int().min(1).max(365).optional(),
+  courseType: z.enum(['fixed', 'ongoing', 'unconfirmed']).optional(),
+  durationConfirmed: z.boolean().optional(),
+  prescribedQuantity: z.coerce.number().min(0).max(100000).optional(),
   schedule,
   supply: supply.optional(),
   purpose: optionalText(120),
@@ -122,7 +127,33 @@ export const medicationUpdateBody = z.object({
   supply: supply.partial().optional(),
   purpose: optionalText(120),
   endsOn: dateOnly.optional(),
+  durationDays: z.coerce.number().int().min(1).max(365).optional(),
+  courseType: z.enum(['fixed', 'ongoing', 'unconfirmed']).optional(),
+  durationConfirmed: z.boolean().optional(),
+  prescribedQuantity: z.coerce.number().min(0).max(100000).optional(),
 }).refine((value) => Object.keys(value).length > 0, 'Provide at least one field to update');
+
+export const medicationContinuationBody = z.object({
+  decision: z.enum(['end_as_prescribed', 'doctor_advised_continue', 'consult_doctor']),
+  note: optionalText(300),
+});
+
+export const medicationRenewBody = z.object({
+  doctorConfirmed: z.literal(true),
+  durationDays: z.coerce.number().int().min(1).max(365).optional(),
+  endsOn: dateOnly.optional(),
+  startedOn: dateOnly.optional(),
+  startedAt: isoInstant.optional(),
+  courseType: z.enum(['fixed', 'ongoing']).optional(),
+  frequency: optionalText(60),
+  schedule: schedule.optional(),
+  supply: supply.partial().optional(),
+  prescribedQuantity: z.coerce.number().min(0).max(100000).optional(),
+  note: optionalText(300),
+}).refine(
+  (value) => value.durationDays != null || value.endsOn != null || value.courseType === 'ongoing',
+  'Please provide a prescription duration, end date, or confirm ongoing doctor advice',
+);
 
 export const historyDaysQuery = z.object({
   days: z.coerce.number().int().min(1).max(90).default(14),

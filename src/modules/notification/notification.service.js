@@ -154,7 +154,8 @@ export class NotificationService {
     }
 
     const isClinicalDietSafety = ['diet_disease_guide', 'diet_guard'].includes(notification.sourceType);
-    if (!bypassAll && !isClinicalDietSafety) {
+    const isPrescribedDose = category === NOTIFICATION_CATEGORIES.MEDICATION_REMINDER && notification.metadata?.taskKind === 'medication';
+    if (!bypassAll && !isClinicalDietSafety && !isPrescribedDose) {
       const todayCount = await this.repo.getDailyCount(memberId, category);
       const effectiveCap = category === NOTIFICATION_CATEGORIES.NUTRITION_REMINDER ? Math.max(pref.max_per_day, 10) : pref.max_per_day;
       if (todayCount >= effectiveCap) {
@@ -951,6 +952,30 @@ export class NotificationService {
           streakProtected: true,
           status: 'Day successfully logged',
         };
+        break;
+      }
+
+      case 'My course ends as prescribed.':
+      case 'My doctor advised me to continue.':
+      case 'I need to consult my doctor.': {
+        const decisionMap = {
+          'My course ends as prescribed.': 'end_as_prescribed',
+          'My doctor advised me to continue.': 'doctor_advised_continue',
+          'I need to consult my doctor.': 'consult_doctor',
+        };
+        const medId = notif?.sourceRefId || notif?.metadata?.medicationId || payload.medicationId;
+        const decision = decisionMap[actionLabel];
+        if (medId && this.onContinuationDecision) {
+          const out = await this.onContinuationDecision(memberId, medId, { decision }).catch(() => null);
+          if (out) {
+            response.continuation = out;
+            response.feedbackToast = out.guidance || 'Preference recorded.';
+          }
+        } else {
+          response.feedbackToast = decision === 'consult_doctor'
+            ? 'Please contact your prescribing doctor before continuing or stopping your medication.'
+            : 'Saved. Please confirm updated prescription details before adding a new schedule.';
+        }
         break;
       }
 

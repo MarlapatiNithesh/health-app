@@ -7,6 +7,9 @@ export default function AddMedicineScreen({ onBack, onOpenScreen, onAddSuccess }
   const [dosage, setDosage] = useState('');
   const [time, setTime] = useState('08:00 AM');
   const [instructions, setInstructions] = useState('');
+  const [durationDays, setDurationDays] = useState('');
+  const [courseType, setCourseType] = useState('fixed');
+  const [quantity, setQuantity] = useState('');
   const [toastText, setToastText] = useState('');
   const [saving, setSaving] = useState(false);
   const [scanning, setScanning] = useState(false);
@@ -21,6 +24,11 @@ export default function AddMedicineScreen({ onBack, onOpenScreen, onAddSuccess }
       setScan(res);
       if (res?.draft?.name) setMedName(res.draft.name);
       if (res?.draft?.strength) setDosage(`${res.draft.strength.value} ${res.draft.strength.unit}`);
+      if (res?.draft?.durationDays) {
+        setCourseType('fixed');
+        setDurationDays(String(res.draft.durationDays));
+      }
+      if (res?.draft?.quantity != null) setQuantity(String(res.draft.quantity));
     } catch (err) {
       setScan(null);
       setToastText(err?.message || 'The photo could not be read. Enter the medicine by hand.');
@@ -38,12 +46,16 @@ export default function AddMedicineScreen({ onBack, onOpenScreen, onAddSuccess }
       setTimeout(() => setToastText(''), 3500);
       return;
     }
+    const parsedDuration = courseType === 'fixed' && durationDays.trim() !== '' ? Number(durationDays) : null;
+    const parsedQty = quantity.trim() !== '' ? Number(quantity) : null;
     setSaving(true);
     try {
       await api.createCareMedication({
         name: medName.trim(),
         ...(dosage.trim() ? { dose: dosage.trim() } : {}),
         schedule: [{ time: clock, ...(instructions.trim() ? { note: instructions.trim() } : {}) }],
+        ...(parsedDuration ? { durationDays: parsedDuration, courseType: 'fixed', durationConfirmed: true } : { courseType: courseType === 'ongoing' ? 'ongoing' : 'unconfirmed', durationConfirmed: courseType === 'ongoing' }),
+        ...(parsedQty != null && parsedQty > 0 ? { prescribedQuantity: parsedQty, supply: { remaining: parsedQty, perDose: 1, unit: 'tablet' } } : {}),
       });
       setToastText('Medicine added to your daily plan');
       setTimeout(() => {
@@ -191,6 +203,33 @@ export default function AddMedicineScreen({ onBack, onOpenScreen, onAddSuccess }
               onChange={(e) => setInstructions(e.target.value)}
               className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-lime-500"
             />
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="text-[11px] text-slate-600 font-bold block mb-1">Course Days</label>
+              <input
+                type="number"
+                min="1"
+                max="365"
+                value={durationDays}
+                onChange={(e) => { setDurationDays(e.target.value); if (e.target.value) setCourseType('fixed'); }}
+                placeholder="e.g. 5"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-900 focus:outline-none focus:border-lime-500"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] text-slate-600 font-bold block mb-1">Total Quantity</label>
+              <input
+                type="number"
+                min="0"
+                max="10000"
+                value={quantity}
+                onChange={(e) => setQuantity(e.target.value)}
+                placeholder="e.g. 15"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-900 focus:outline-none focus:border-lime-500"
+              />
+            </div>
           </div>
 
           <button

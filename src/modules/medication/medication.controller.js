@@ -4,7 +4,9 @@ import {
   careSettingsBody,
   historyDaysQuery,
   idParam,
+  medicationContinuationBody,
   medicationCreateBody,
+  medicationRenewBody,
   medicationUpdateBody,
   parse,
   sideEffectBody,
@@ -92,6 +94,18 @@ export class MedicationController {
   requestRefill = async (req, res) => {
     const { id } = parse(idParam, req.params);
     res.json({ status: 'ok', ...(await this.care.requestRefill(req.memberId, id)) });
+  };
+
+  respondToContinuation = async (req, res) => {
+    const { id } = parse(idParam, req.params);
+    const body = parse(medicationContinuationBody, req.body);
+    res.json({ status: 'ok', ...(await this.care.respondToContinuation(req.memberId, id, body)) });
+  };
+
+  renewPrescription = async (req, res) => {
+    const { id } = parse(idParam, req.params);
+    const body = parse(medicationRenewBody, req.body);
+    res.status(201).json({ status: 'ok', ...(await this.care.renewPrescription(req.memberId, id, body)) });
   };
 
   getDoseHistory = async (req, res) => {

@@ -12,6 +12,7 @@ const toDraft = (m) => ({
   strength: m.strengthValue != null && m.strengthUnit ? { value: m.strengthValue, unit: m.strengthUnit.toLowerCase() } : null,
   form: m.form === 'other' ? null : m.form,
   frequency: m.timesPerDay ? { label: FREQUENCY_LABEL[m.timesPerDay] ?? `${m.timesPerDay} times daily`, timesPerDay: m.timesPerDay } : null,
+  durationDays: m.durationDays ?? null,
   mealRule: m.mealRule === 'none' ? null : m.mealRule,
   expiry: m.expiryMonth && m.expiryYear ? { month: m.expiryMonth, year: m.expiryYear } : null,
   quantity: m.quantity ?? null,

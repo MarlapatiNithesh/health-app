@@ -378,3 +378,53 @@ export function toSpokenReply(text = '', { maxChars = 3000 } = {}) {
 export function toSpokenText(text = '', maxChars = 3000) {
   return toSpokenReply(text, { maxChars });
 }
+
+const UNCLEAR_FILLER_REGEX = /^(?:[.\-_?!~,*]+|\.{2,}|uh+|um+|hmm+|hm+|ah+|er+|mm+|mhm+|\[(?:inaudible|unintelligible|noise|silence)\]|noise)$/i;
+const GREETING_REGEX = /^(?:hi|hey|hello|namaste|vanakkam|namaskaram|good\s+(?:morning|afternoon|evening))$/i;
+
+export function isUnclearSpeechInput(text = '') {
+  const clean = String(text || '').trim();
+  if (!clean) return true;
+  if (GREETING_REGEX.test(clean)) return false;
+  if (UNCLEAR_FILLER_REGEX.test(clean)) return true;
+  const meaningful = clean.replace(/[\s\p{P}\p{S}]/gu, '');
+  return meaningful.length < 2;
+}
+
+export function buildClarificationPayload(langCode = 'en') {
+  const templates = {
+    hi: {
+      message: 'मुझे आपकी बात ठीक से सुनाई नहीं दी। कृपया दोबारा बताएं कि आप किस बारे में मदद चाहते हैं?',
+      question: 'आप किस विषय पर बात करना चाहते हैं?',
+      options: ['लक्षण या तबीयत के बारे में', 'दवा या प्रिस्क्रिप्शन के बारे में', 'खाना या पोषण के बारे में', 'व्यायाम या दिनचर्या के बारे में'],
+    },
+    te: {
+      message: 'మీరు చెప్పింది నాకు స్పష్టంగా వినిపించలేదు. దయచేసి మళ్ళీ చెప్పండి — దేని గురించి సహాయం కావాలి?',
+      question: 'మీరు దేని గురించి తెలుసుకోవాలనుకుంటున్నారు?',
+      options: ['లక్షణాలు లేదా ఆరోగ్య సమస్య', 'మందులు లేదా ప్రిస్క్రిప్షన్', 'ఆహారం మరియు పోషణ', 'వ్యాయామం మరియు నడక'],
+    },
+    ta: {
+      message: 'நீங்கள் கூறியது தெளிவாகக் கேட்கவில்லை. தயவுசெய்து மீண்டும் கூறவும் — எதைப் பற்றி உதவி வேண்டும்?',
+      question: 'நீங்கள் எதைப் பற்றி கேட்க விரும்புகிறீர்கள்?',
+      options: ['அறிகுறிகள் / உடல்நிலை', 'மருந்துகள் / மருந்துச்சீட்டு', 'உணவு மற்றும் ஊட்டச்சத்து', 'உடற்பயிற்சி / நடைபயிற்சி'],
+    },
+    en: {
+      message: "I didn't catch that clearly. Could you please repeat what you'd like help with?",
+      question: 'What would you like to talk about?',
+      options: ['Symptoms or how I feel', 'Medicines or prescription schedule', 'Food, meals, or nutrition', 'Exercise or daily activity'],
+    },
+  };
+  const chosen = templates[langCode] || templates.en;
+  return {
+    message: chosen.message,
+    spokenReply: `${chosen.message} ${chosen.question}`,
+    followUp: {
+      id: `q-clarify-${Date.now()}`,
+      type: 'single_choice',
+      field: 'clarify_topic',
+      question: chosen.question,
+      title: chosen.question,
+      options: chosen.options,
+    },
+  };
+}

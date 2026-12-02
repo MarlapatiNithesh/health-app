@@ -39,6 +39,10 @@ export function AddMedicineModal({ isOpen, onClose, onAddSuccess }) {
   const [frequency, setFrequency] = useState('Once Daily');
   const [times, setTimes] = useState(FREQUENCIES['Once Daily'].times);
   const [mealRule, setMealRule] = useState('With Food / Dinner');
+  const [courseMode, setCourseMode] = useState('fixed'); // 'fixed' | 'ongoing' | 'unconfirmed'
+  const [durationDays, setDurationDays] = useState('');
+  const [startedOn, setStartedOn] = useState(() => new Date().toLocaleDateString('en-CA'));
+  const [quantityText, setQuantityText] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [scanning, setScanning] = useState(false);
@@ -82,6 +86,12 @@ export function AddMedicineModal({ isOpen, onClose, onAddSuccess }) {
     if (d.frequency?.timesPerDay === 1) chooseFrequency('Once Daily');
     else if (d.frequency?.timesPerDay === 2) chooseFrequency('Twice Daily');
     else if (d.frequency?.timesPerDay === 3) chooseFrequency('With Meals');
+    if (d.durationDays) {
+      setCourseMode('fixed');
+      setDurationDays(String(d.durationDays));
+    }
+    const q = d.quantity ?? d.packSize?.count;
+    if (q != null && Number(q) > 0) setQuantityText(String(q));
     const rule = { with_food: 'With Food / Dinner', before_meal: 'Before Meal (30m)', after_meal: 'After Meal', empty_stomach: 'Empty Stomach' }[d.mealRule];
     if (rule) setMealRule(rule);
   };
@@ -118,14 +128,21 @@ export function AddMedicineModal({ isOpen, onClose, onAddSuccess }) {
     const schedule = times.map((t, i) => ({ time: t, note: plan.notes ? plan.notes[i] : FOOD.find((f) => f.key === mealRule)?.label }));
 
     // the pack count comes from the photo or the AI, never typed: a photo's count is sent, otherwise the server finds it
-    const remaining = Number((scan?.medicines?.[picked] ?? scan?.draft)?.packSize?.count) || 0;
+    const parsedDuration = courseMode === 'fixed' ? Number(durationDays) : null;
+    if (courseMode === 'fixed' && (!Number.isInteger(parsedDuration) || parsedDuration < 1 || parsedDuration > 365)) {
+      setError('Enter how many days this prescription lasts (e.g. 5 days), or choose Ongoing / Confirm later.');
+      return;
+    }
+    const parsedQty = quantityText.trim() !== '' ? Number(quantityText) : (Number((scan?.medicines?.[picked] ?? scan?.draft)?.packSize?.count) || 0);
     const payload = {
       name,
       ...(doseText ? { dose: doseText } : {}),
       frequency: frequency.toLowerCase(),
       route: form === 'Tablet' || form === 'Capsule' ? 'oral' : 'other',
       schedule,
-      ...(remaining > 0 ? { supply: { remaining, perDose: 1, unit: form.toLowerCase() } } : {}),
+      ...(startedOn ? { startedOn } : {}),
+      ...(courseMode === 'fixed' && parsedDuration ? { durationDays: parsedDuration, courseType: 'fixed', durationConfirmed: true } : { courseType: courseMode, durationConfirmed: courseMode === 'ongoing' }),
+      ...(parsedQty > 0 ? { prescribedQuantity: parsedQty, supply: { remaining: parsedQty, perDose: 1, unit: form.toLowerCase() } } : {}),
     };
 
     setSaving(true);
@@ -139,7 +156,7 @@ export function AddMedicineModal({ isOpen, onClose, onAddSuccess }) {
     setSaving(false);
     if (onAddSuccess) onAddSuccess({ name, dosage: doseText, form, frequency, time: times.map(to12h).join(', '), mealRule });
     // start fresh next time
-    setMedName(''); setDosage(''); setCustomDose(''); setScan(null); chooseFrequency('Once Daily');
+    setMedName(''); setDosage(''); setCustomDose(''); setScan(null); setDurationDays(''); setQuantityText(''); setCourseMode('fixed'); chooseFrequency('Once Daily');
     onClose();
   };
 
@@ -341,6 +358,76 @@ export function AddMedicineModal({ isOpen, onClose, onAddSuccess }) {
               ))}
             </div>
             {plan.notes && <p className="text-[11px] font-semibold text-slate-500">Each dose is marked: {plan.notes.join(', ').toLowerCase()}.</p>}
+          </Step>
+
+          <Step n="6" title="How long is this prescribed for?">
+            <div className="grid grid-cols-3 gap-2">
+              {[
+                { key: 'fixed', label: 'Fixed days' },
+                { key: 'ongoing', label: 'Ongoing' },
+                { key: 'unconfirmed', label: 'Ask me later' },
+              ].map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => setCourseMode(opt.key)}
+                  className={`py-2 px-2 rounded-xl text-[11px] font-bold transition cursor-pointer ${courseMode === opt.key ? 'bg-neutral-900 text-white' : 'bg-slate-50 border border-slate-200 text-slate-700'}`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            {courseMode === 'fixed' && (
+              <div className="space-y-2 pt-1">
+                <div className="flex flex-wrap gap-1.5">
+                  {[3, 5, 7, 10, 14, 30].map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => setDurationDays(String(d))}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${Number(durationDays) === d ? 'bg-[#97E432] text-neutral-950' : 'bg-slate-100 text-slate-700'}`}
+                    >
+                      {d} days
+                    </button>
+                  ))}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="block">
+                    <span className="text-[10px] font-bold text-slate-600 block mb-0.5">Total days</span>
+                    <input
+                      type="number"
+                      min="1"
+                      max="365"
+                      value={durationDays}
+                      onChange={(e) => setDurationDays(e.target.value)}
+                      placeholder="e.g. 5"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-900"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="text-[10px] font-bold text-slate-600 block mb-0.5">Start date</span>
+                    <input
+                      type="date"
+                      value={startedOn}
+                      onChange={(e) => setStartedOn(e.target.value)}
+                      className="w-full px-2.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-900"
+                    />
+                  </label>
+                </div>
+              </div>
+            )}
+            <label className="block pt-1">
+              <span className="text-[10px] font-bold text-slate-600 block mb-0.5">Available / prescribed quantity (optional)</span>
+              <input
+                type="number"
+                min="0"
+                max="10000"
+                value={quantityText}
+                onChange={(e) => setQuantityText(e.target.value)}
+                placeholder={`e.g. ${courseMode === 'fixed' && Number(durationDays) > 0 ? Number(durationDays) * times.length : 15}`}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-900"
+              />
+            </label>
           </Step>
 
           <section className="bg-lime-50 rounded-2xl p-3.5 border border-lime-200 flex items-start space-x-2.5">

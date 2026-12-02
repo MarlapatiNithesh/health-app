@@ -35,6 +35,26 @@ export class DoseEscalationService {
 
   async sweep() {
     const now = this.now();
+    // Automatically complete expired fixed-duration prescriptions and stop future reminders
+    if (typeof this.medicationRepo.completeExpiredMedications === 'function') {
+      const completedMeds = await this.medicationRepo.completeExpiredMedications(now).catch(() => []);
+      for (const med of completedMeds) {
+        const label = [med.name, med.dose].filter(Boolean).join(' ');
+        const created = await this.notificationRepo?.createNotification?.({
+          memberId: med.patientId,
+          category: 'medication_reminder',
+          priority: 'normal',
+          title: `Prescription completed: ${label}`,
+          body: `Your prescribed medicine course for ${label} is complete. Reminders have stopped automatically.`,
+          sourceType: 'clinical_record',
+          sourceRefId: med.id,
+          idempotencyKey: `course:${med.id}:completed`,
+          metadata: { phase: 'course_completed', medicationId: med.id, medicationName: label },
+        }).catch(() => null);
+        if (created) await this.notificationService?.enqueue?.(created.id).catch(() => { });
+      }
+    }
+
     const doses = await this.medicationRepo.listOverdueDoses(now, { maxAgeMinutes: MAX_AGE_MINUTES, limit: BATCH });
     const meals = this.taskRepo
       ? await this.taskRepo.listOverdueMealTasks(now, { maxAgeMinutes: MAX_AGE_MINUTES, limit: BATCH })
@@ -101,14 +121,19 @@ export class DoseEscalationService {
     const slot = Math.floor(minutesOverdue / intervalMins);
     if (slot > maxFollowups) return false;
 
+    if (typeof this.notificationRepo?.getPreferenceForCategory === 'function') {
+      const pref = await this.notificationRepo.getPreferenceForCategory(dose.memberId, 'medication_reminder').catch(() => null);
+      if (pref && pref.is_enabled === false) return false;
+    }
+
     const scheduledTime = localTime(dose.dueAt, dose.timezone || 'UTC');
     const medSubtitle = dose.subtitle ? ` (${dose.subtitle})` : '';
     const title = slot === 0
-      ? `💊 Time for ${dose.title}`
-      : `💊 Reminder ${slot}/${maxFollowups}: Take ${dose.title}`;
+      ?`💊 Time to take your medicine: ${dose.title}.`
+      : `💊 Gentle follow-up (${slot}/${maxFollowups}): ${dose.title}`;
     const body = slot === 0
-      ? `Scheduled at ${scheduledTime}${medSubtitle}. Tap Mark as taken once completed.`
-      : `Take ${dose.title} (scheduled ${scheduledTime}, ${minutesOverdue}m overdue). Tap Mark as taken to stop reminders.`;
+      ?`Scheduled at ${scheduledTime}${medSubtitle}. Mark as Taken, Remind Me Later, or Skip.`
+      : `Gentle follow-up reminder: take ${dose.title} (scheduled ${scheduledTime}, ${minutesOverdue}m overdue). Mark as Taken, Remind Me Later, or Skip.`;
 
     const created = await this.notificationRepo.createNotification({
       memberId: dose.memberId,
@@ -118,7 +143,7 @@ export class DoseEscalationService {
       body,
       sourceType: 'care_task',
       sourceRefId: dose.id,
-      actionLabel: 'Mark as taken',
+      actionLabel: 'Mark as Taken',
       idempotencyKey: `dose:${dose.id}:remind:${slot}`,
       metadata: {
         taskKind: 'medication',
@@ -128,10 +153,11 @@ export class DoseEscalationService {
         reminderNumber: slot,
         maxReminders: maxFollowups,
         minutesOverdue,
+        actions: ['Mark as Taken', 'Remind Me Later', 'Skip'],
       },
     });
     if (created) {
-      await this.notificationService?.enqueue?.(created.id).catch(() => {});
+      await this.notificationService?.enqueue?.(created.id).catch(() => { });
     }
     return Boolean(created);
   }
@@ -250,7 +276,7 @@ export class DoseEscalationService {
         if (gNotif) {
           anySuccess = true;
           outcomes.push({ guardianId: acc.guardianMemberId, channel: 'push', status: 'sent' });
-          await this.notificationService?.enqueue?.(gNotif.id).catch(() => {});
+          await this.notificationService?.enqueue?.(gNotif.id).catch(() => { });
         }
       }
     }
@@ -282,7 +308,7 @@ export class DoseEscalationService {
           status: 'missed_dose_sos',
         },
       }).catch(() => null);
-      if (pNotif) await this.notificationService?.enqueue?.(pNotif.id).catch(() => {});
+      if (pNotif) await this.notificationService?.enqueue?.(pNotif.id).catch(() => { });
     }
     if (this.emergencyRepo?.createEvent) {
       const ev = await this.emergencyRepo.createEvent(dose.memberId, {
@@ -297,7 +323,7 @@ export class DoseEscalationService {
         },
       }).catch(() => null);
       if (ev && this.emergencyRepo.setNotified) {
-        await this.emergencyRepo.setNotified(ev.id, outcomes).catch(() => {});
+        await this.emergencyRepo.setNotified(ev.id, outcomes).catch(() => { });
       }
     }
 

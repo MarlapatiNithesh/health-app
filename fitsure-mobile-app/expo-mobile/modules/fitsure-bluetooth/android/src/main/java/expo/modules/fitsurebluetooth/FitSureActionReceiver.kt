@@ -20,6 +20,7 @@ class FitSureActionReceiver : BroadcastReceiver() {
   companion object {
     const val ACTION_DOSE_TAKE = "expo.modules.fitsurebluetooth.ACTION_DOSE_TAKE"
     const val ACTION_DOSE_SNOOZE = "expo.modules.fitsurebluetooth.ACTION_DOSE_SNOOZE"
+    const val ACTION_DOSE_SKIP = "expo.modules.fitsurebluetooth.ACTION_DOSE_SKIP"
     const val ACTION_VOICE_REPLY = "expo.modules.fitsurebluetooth.ACTION_VOICE_REPLY"
     const val KEY_TEXT_REPLY = "fitsure_voice_reply"
 
@@ -40,6 +41,7 @@ class FitSureActionReceiver : BroadcastReceiver() {
     val command: String = when (intent.action) {
       ACTION_DOSE_TAKE -> "TAKE"
       ACTION_DOSE_SNOOZE -> "SNOOZE"
+      ACTION_DOSE_SKIP -> "SKIP"
       ACTION_VOICE_REPLY -> {
         val replyText = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(KEY_TEXT_REPLY)?.toString()?.lowercase()?.trim() ?: ""
         when {

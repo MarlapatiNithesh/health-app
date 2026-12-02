@@ -792,19 +792,24 @@ function Shell() {
                   }
                   await SecureStore.setItemAsync(histKey, JSON.stringify(hist)).catch(() => {});
 
-                  const cleanTitle = String(freshCand.title || 'FitSure Update').replace(/MediBot\s*(?:Care)?[:\-]*/gi, 'FitSure ').replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ').replace(/\s+/g, ' ').trim();
-                  const cleanBody = String(freshCand.body || '').replace(/MediBot/gi, 'FitSure').replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ').replace(/\s+/g, ' ').trim();
-                  const spoken = `${cleanTitle}. ${cleanBody}`.trim();
-                  if (Platform.OS === 'android') {
-                    await require('./modules/fitsure-bluetooth').showActionableNotification({
-                      title: cleanTitle,
-                      body: cleanBody,
-                      doseId: String(freshCand.doseId || freshCand.sourceRefId || freshCand.metadata?.doseId || ''),
-                      notifId: String(freshCand.id || ''),
-                      medName: String(freshCand.metadata?.medication || cleanTitle),
-                      isCritical: isCrit,
-                      spokenText: voiceSettingsRef.current.enabled ? spoken : '',
-                    });
+                const isCourseNotice = ['course_completed', 'course_ending_tomorrow', 'insufficient_supply', 'updated_prescription_needed'].includes(freshCand.metadata?.phase);
+                const isRealDose = (freshCand.category === 'medication_reminder' || freshCand.category === 'chrono_regimen') &&
+                  freshCand.sourceType === 'care_task' &&
+                  freshCand.metadata?.taskKind !== 'meal' &&
+                  !isCourseNotice;
+                const cleanTitle = String(freshCand.title || 'FitSure Update').replace(/MediBot\s*(?:Care)?[:\-]*/gi, 'FitSure ').replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ').replace(/\s+/g, ' ').trim();
+                const cleanBody = String(freshCand.body || '').replace(/MediBot/gi, 'FitSure').replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ').replace(/\s+/g, ' ').trim();
+                const spoken = `${cleanTitle}. ${cleanBody}`.trim();
+                if (Platform.OS === 'android') {
+                  await require('./modules/fitsure-bluetooth').showActionableNotification({
+                    title: cleanTitle,
+                    body: cleanBody,
+                    doseId: isRealDose ? String(freshCand.doseId || freshCand.sourceRefId || freshCand.metadata?.doseId || '') : '',
+                    notifId: String(freshCand.id || ''),
+                    medName: String(freshCand.metadata?.medication || cleanTitle),
+                    isCritical: isCrit,
+                    spokenText: voiceSettingsRef.current.enabled ? spoken : '',
+                  });
                   } else {
                     await popHeadsUpNotification({
                       title: freshCand.title,
@@ -1300,7 +1305,12 @@ function Shell() {
         const p = m.payload || {};
         const d = p.data || {};
         const isCrit = p.priority === 'critical' || p.category === 'emergency_protocol';
-        const doseId = String(d.doseId || d.sourceRefId || d.metadata?.doseId || '');
+        const isCourseNotice = ['course_completed', 'course_ending_tomorrow', 'insufficient_supply', 'updated_prescription_needed'].includes(d.metadata?.phase);
+        const isRealDose = (p.category === 'medication_reminder' || p.category === 'chrono_regimen') &&
+          (d.sourceType === 'care_task' || Boolean(d.doseId || d.metadata?.doseId)) &&
+          d.metadata?.taskKind !== 'meal' &&
+          !isCourseNotice;
+        const doseId = isRealDose ? String(d.doseId || d.sourceRefId || d.metadata?.doseId || '') : '';
         const notifId = String((d.id && !String(d.id).startsWith('dose_')) ? d.id : '');
         const medName = String(d.metadata?.medication || p.title || 'FitSure');
         try {

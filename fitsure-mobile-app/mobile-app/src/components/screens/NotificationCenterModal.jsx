@@ -307,21 +307,46 @@ export function NotificationCenterModal({ isOpen, onClose, onOpenSos, onUnreadCo
       }
 
       // If this notification corresponds to a medication or meal care task:
-      if (notif.sourceType === 'care_task' && notif.sourceRefId && /take|taken|mark|done|ले लिया|खा लिया/i.test(label || '')) {
+      if (notif.sourceType === 'care_task' && notif.sourceRefId) {
+        const lowerLabel = String(label || '').toLowerCase();
         const isMeal = notif.metadata?.taskKind === 'meal' || notif.category === 'nutrition_reminder';
-        if (isMeal) {
-          await api.completeCareMeal(notif.sourceRefId);
-        } else {
-          await api.takeCareDose(notif.sourceRefId);
+        if (lowerLabel === 'skip') {
+          if (isMeal) await api.skipCareMeal(notif.sourceRefId);
+          else await api.skipCareDose(notif.sourceRefId);
+          if (notif.id && !String(notif.id).startsWith('dose_')) {
+            await api.recordNotificationEngagement(notif.id, 'dismissed').catch(() => {});
+          }
+          setNotifications((prev) => prev.filter((n) => n.id !== notif.id && n.sourceRefId !== notif.sourceRefId));
+          window.dispatchEvent(new CustomEvent('fitsure:dismiss-heads-up', { detail: { id: notif.id, sourceRefId: notif.sourceRefId } }));
+          window.dispatchEvent(new CustomEvent('fitsure:notifications-updated'));
+          window.dispatchEvent(new Event('fitsure:care-updated'));
+          showToast(isMeal ? 'Meal skipped for today' : 'Dose skipped');
+          await loadNotifications();
+          return;
         }
-        await api.recordNotificationEngagement(notif.id, 'dismissed').catch(() => {});
-        setNotifications((prev) => prev.filter((n) => n.id !== notif.id && n.sourceRefId !== notif.sourceRefId));
-        window.dispatchEvent(new CustomEvent('fitsure:dismiss-heads-up', { detail: { id: notif.id, sourceRefId: notif.sourceRefId } }));
-        window.dispatchEvent(new CustomEvent('fitsure:notifications-updated'));
-        window.dispatchEvent(new Event('fitsure:care-updated'));
-        showToast(isMeal ? '✓ Meal logged & reminder cleared!' : '✓ Medicine marked as taken!');
-        await loadNotifications();
-        return;
+        if (/later|snooze/i.test(lowerLabel)) {
+          if (isMeal) await api.snoozeCareMeal(notif.sourceRefId, 15);
+          else await api.snoozeCareDose(notif.sourceRefId, 15);
+          setNotifications((prev) => prev.filter((n) => n.id !== notif.id && n.sourceRefId !== notif.sourceRefId));
+          window.dispatchEvent(new CustomEvent('fitsure:dismiss-heads-up', { detail: { id: notif.id, sourceRefId: notif.sourceRefId } }));
+          window.dispatchEvent(new CustomEvent('fitsure:notifications-updated'));
+          window.dispatchEvent(new Event('fitsure:care-updated'));
+          showToast('We will remind you again in 15 minutes');
+          await loadNotifications();
+          return;
+        }
+        if (/take|taken|mark|done|ले लिया|खा लिया/i.test(lowerLabel)) {
+          if (isMeal) await api.completeCareMeal(notif.sourceRefId);
+          else await api.takeCareDose(notif.sourceRefId);
+          await api.recordNotificationEngagement(notif.id, 'dismissed').catch(() => {});
+          setNotifications((prev) => prev.filter((n) => n.id !== notif.id && n.sourceRefId !== notif.sourceRefId));
+          window.dispatchEvent(new CustomEvent('fitsure:dismiss-heads-up', { detail: { id: notif.id, sourceRefId: notif.sourceRefId } }));
+          window.dispatchEvent(new CustomEvent('fitsure:notifications-updated'));
+          window.dispatchEvent(new Event('fitsure:care-updated'));
+          showToast(isMeal ? '✓ Meal logged & reminder cleared!' : '✓ Medicine marked as taken!');
+          await loadNotifications();
+          return;
+        }
       }
 
       const medName = String(notif.metadata?.medication || '').toLowerCase();
@@ -641,14 +666,21 @@ export function NotificationCenterModal({ isOpen, onClose, onOpenSos, onUnreadCo
                     onClick={() => handleTakeDose(dose)}
                     className="flex-1 py-2 rounded-xl bg-[#97E432] text-neutral-950 font-extrabold text-xs cursor-pointer"
                   >
-                    Take
+                    Mark as Taken
                   </button>
                   <button
                     type="button"
                     onClick={() => handleSnoozeDose(dose)}
-                    className="px-3.5 py-2 rounded-xl bg-neutral-100 text-neutral-700 font-bold text-xs cursor-pointer"
+                    className="px-3 py-2 rounded-xl bg-neutral-100 text-neutral-700 font-bold text-xs cursor-pointer"
                   >
-                    Snooze 15m
+                    Remind Me Later
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleAction({ sourceType: 'care_task', sourceRefId: dose.id, id: `dose_${dose.id}`, category: 'medication_reminder' }, 'Skip')}
+                    className="px-2.5 py-2 rounded-xl bg-white border border-neutral-200 text-neutral-600 font-bold text-xs cursor-pointer"
+                  >
+                    Skip
                   </button>
                 </div>
               </div>
@@ -757,21 +789,57 @@ export function NotificationCenterModal({ isOpen, onClose, onOpenSos, onUnreadCo
                     </div>
                   )}
 
+                  {/* Course-ending tomorrow interactive continuation options */}
+                  {notif.metadata?.phase === 'course_ending_tomorrow' && Array.isArray(notif.metadata?.options) && (
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {notif.metadata.options.map((opt) => (
+                        <button
+                          key={opt.key || opt.label}
+                          type="button"
+                          onClick={() => handleAction(notif, opt.label)}
+                          className="px-2.5 py-1 rounded-xl bg-sky-50 border border-sky-200 text-sky-950 font-bold text-[10px] cursor-pointer"
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
                   {/* Actions */}
                   <div className="mt-2.5 pt-2 border-t border-neutral-100 flex items-center justify-between gap-2">
                     {(notif.actionLabel || notif.action_label) ? (
-                      <button
-                        type="button"
-                        onClick={() => handleAction(notif, notif.actionLabel || notif.action_label)}
-                        className={`flex-1 py-1.5 px-3 rounded-xl font-bold text-xs transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer shadow-xs ${
-                          isCritical
-                            ? 'bg-red-600 hover:bg-red-700 text-white'
-                            : 'bg-[#97E432] hover:bg-limeAccent text-neutral-950 shadow-glow-lime'
-                        }`}
-                      >
-                        {isCritical ? <Zap size={13} /> : isChrono ? <Pill size={13} /> : <CheckCircle2 size={13} />}
-                        <span>{notif.actionLabel || notif.action_label}</span>
-                      </button>
+                      <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => handleAction(notif, notif.actionLabel || notif.action_label)}
+                          className={`flex-1 py-1.5 px-3 rounded-xl font-bold text-xs transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer shadow-xs ${
+                            isCritical
+                              ? 'bg-red-600 hover:bg-red-700 text-white'
+                              : 'bg-[#97E432] hover:bg-limeAccent text-neutral-950 shadow-glow-lime'
+                          }`}
+                        >
+                          {isCritical ? <Zap size={13} /> : isChrono ? <Pill size={13} /> : <CheckCircle2 size={13} />}
+                          <span>{notif.actionLabel || notif.action_label}</span>
+                        </button>
+                        {notif.sourceType === 'care_task' && notif.metadata?.taskKind === 'medication' && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleAction(notif, 'Remind Me Later')}
+                              className="px-2 py-1.5 rounded-xl bg-neutral-100 text-neutral-700 font-bold text-[10px] cursor-pointer"
+                            >
+                              Later
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleAction(notif, 'Skip')}
+                              className="px-2 py-1.5 rounded-xl bg-white border border-neutral-200 text-neutral-600 font-bold text-[10px] cursor-pointer"
+                            >
+                              Skip
+                            </button>
+                          </>
+                        )}
+                      </div>
                     ) : (
                       <span className="text-[10px] text-neutral-400">FitSure health update</span>
                     )}
