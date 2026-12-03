@@ -49,6 +49,8 @@ export class MemberMapper {
       weightKg,
       goal: member.goal ?? null,
       activityLevel: member.activityLevel ?? null,
+      primaryRole: member.primaryRole ?? member.primary_role ?? 'patient',
+      phoneE164: member.phoneE164 ?? member.phone_e164 ?? null,
       insuranceTier,
       wellnessScore,
       healthScore: wellnessScore,

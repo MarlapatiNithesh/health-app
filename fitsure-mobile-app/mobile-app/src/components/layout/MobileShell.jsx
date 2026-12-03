@@ -8,6 +8,7 @@ export function MobileShell({
   setCurrentTab,
   openSosModal,
   openNotificationsModal,
+  onOpenGuardianMode = null,
   unreadNotifications,
   unreadNotifCount,
   children,
@@ -22,6 +23,7 @@ export function MobileShell({
   useEffect(() => { setAvatarBroken(false); }, [avatarSrc]);
   // The line under the title says what is really connected
   const { data: syncState } = useLiveData(() => api.getVitals().then((v) => v.syncedLabel), []);
+  const { data: watchingCount } = useLiveData(() => api.getGuardedPatients().then((r) => (r?.patients?.length ?? 0)).catch(() => 0), []);
 
   const getTitle = () => {
     switch (currentTab) {
@@ -101,6 +103,18 @@ export function MobileShell({
           </div>
 
           <div className="flex items-center space-x-2">
+            {onOpenGuardianMode && Number(watchingCount) > 0 && (
+              <button
+                type="button"
+                onClick={() => onOpenGuardianMode()}
+                className="px-2 py-1 rounded-full bg-[#1b3306] text-[#cbf492] font-bold text-[10px] flex items-center gap-1 shadow-xs active:scale-95 transition cursor-pointer"
+                title="Switch to CloseOne Guardian Mode (Patient-Only View)"
+              >
+                <span className="material-symbols-outlined text-[13px]">shield_person</span>
+                <span>Guardian</span>
+              </button>
+            )}
+
             {/* Notifications Alert Center Button */}
             <button
               onClick={openNotificationsModal}

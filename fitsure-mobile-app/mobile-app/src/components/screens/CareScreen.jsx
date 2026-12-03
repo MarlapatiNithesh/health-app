@@ -263,6 +263,13 @@ export function CareScreen({ openAddMedModal }) {
                     {busyId === `watch:${p.patientId}` ? 'Loading…' : `Order Refill for ${p.patientName}`}
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => window.dispatchEvent(new CustomEvent('fitsure:open-guardian-mode', { detail: { patientId: p.patientId } }))}
+                  className="w-full mt-1.5 py-2 rounded-xl bg-[#1b3306] text-[#cbf492] font-bold text-[11px] cursor-pointer"
+                >
+                  Open {p.patientName}&apos;s Full Guardian View →
+                </button>
               </div>
             );
           })}
@@ -521,10 +528,10 @@ export function CareScreen({ openAddMedModal }) {
                     ) : (
                       <div className="flex items-center justify-between">
                         <p className={`text-xs font-bold ${row.state === 'low' || row.state === 'finished' ? 'text-red-600' : 'text-neutral-900'}`}>
-                          {row.remaining == null ? 'Counting tablets…' : `${plural(row.remaining, row.unit)} left`}
+                          {row.remaining == null ? 'Supply count not set' : `${plural(row.remaining, row.unit)} left`}
                           {row.daysLeft != null && row.remaining > 0 && <span className="text-[10px] font-semibold text-neutral-500"> · about {plural(row.daysLeft, 'day')}</span>}
                         </p>
-                        {row.remaining != null && <button onClick={() => { setEditing(row.med.id); setCountText(String(row.remaining)); }} className="text-[10px] font-bold text-emerald-700 cursor-pointer">Correct</button>}
+                        <button onClick={() => { setEditing(row.med.id); setCountText(row.remaining != null ? String(row.remaining) : '3'); }} className="text-[10px] font-bold text-emerald-700 cursor-pointer">{row.remaining != null ? 'Correct' : 'Set count'}</button>
                       </div>
                     ))}
                     <button onClick={() => handleGuardianRefill(row, row.state === 'low' || row.state === 'finished' ? 'critical' : 'routine')} disabled={busyId === `guardian:${row.med.id}`} className="w-full py-2 rounded-xl bg-gradient-to-r from-emerald-50 to-lime-50 border border-emerald-200 text-emerald-950 font-bold text-xs flex items-center justify-center gap-1.5 hover:shadow-xs active:scale-98 transition cursor-pointer">

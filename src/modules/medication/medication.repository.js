@@ -310,7 +310,7 @@ export class MedicationRepository {
           RETURNING id`,
         [ids, now],
       );
-      const deletedDoseIds = deletedDoses.map((d) => d.id);
+      const deletedDoseIds = deletedDoses.map((d) => String(d.id));
       if (deletedDoseIds.length > 0) {
         await client.query(
           `UPDATE notifications
@@ -318,7 +318,7 @@ export class MedicationRepository {
                   metadata = COALESCE(metadata, '{}'::jsonb) || '{"suppressReason":"prescription_completed"}'::jsonb,
                   updated_at = now()
             WHERE source_type = 'care_task'
-              AND source_ref_id = ANY($1::uuid[])
+              AND source_ref_id = ANY($1::text[])
               AND status IN ('scheduled', 'enqueued')`,
           [deletedDoseIds],
         );

@@ -24,6 +24,7 @@ export function requireAuthentication(jwtSecret, memberRepo = null) {
     }
 
     request.memberId = claims.sub;
+    request.memberRole = claims.role ?? 'patient';
     return next();
   };
 }

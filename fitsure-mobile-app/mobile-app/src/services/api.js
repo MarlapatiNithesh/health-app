@@ -1014,12 +1014,32 @@ export const api = {
   addGuardian: (g) => request('/me/guardians', { method: 'POST', body: JSON.stringify(g) }),
   removeGuardian: (id) => request(`/me/guardians/${id}`, { method: 'DELETE' }),
   setGuardianTriggers: (t) => request('/me/guardians/triggers', { method: 'PUT', body: JSON.stringify(t) }),
+  acceptGuardianInvite: (token) => request('/me/guardians/invites/accept', { method: 'POST', body: JSON.stringify({ token }) }),
   dispatchGuardianRefill: (data = {}) => request('/me/guardians/refill-dispatch', { method: 'POST', body: JSON.stringify(data) }),
   listGuardianRefills: () => request('/me/guardians/refill-requests'),
   getGuardedPatients: () => request('/me/guardians/watching'),
+  getGuardianPatientOverview: (patientId) => request(`/me/guardians/watching/${patientId}/overview`),
+  acknowledgeGuardianAlert: (patientId, data) => request(`/me/guardians/watching/${patientId}/acknowledge`, { method: 'POST', body: JSON.stringify(data) }),
+  assistedTakeDose: (patientId, doseId) => request(`/me/guardians/watching/${patientId}/doses/${doseId}/take`, { method: 'POST', body: '{}' }),
+  assistedCompleteMeal: (patientId, mealTaskId) => request(`/me/guardians/watching/${patientId}/meals/${mealTaskId}/complete`, { method: 'POST', body: '{}' }),
   startGuardianOrderForPatient: (patientId, data = {}) => request(`/me/guardians/watching/${patientId}/refill`, { method: 'POST', body: JSON.stringify(data) }),
+  deliverWatchingRefill: (patientId, refillId) => request(`/me/guardians/watching/${patientId}/refills/${refillId}/deliver`, { method: 'POST', body: '{}' }),
   getGuardianRefillByToken: (token) => request(`/shared/guardian/refill/${token}`),
   confirmGuardianRefillOrder: (token, data = {}) => request(`/shared/guardian/refill/${token}/confirm`, { method: 'POST', body: JSON.stringify(data) }),
+  deliverGuardianRefillOrder: (token) => request(`/shared/guardian/refill/${token}/deliver`, { method: 'POST', body: '{}' }),
+  getMyAddresses: () => request('/me/guardians/addresses'),
+  addMyAddress: (data) => request('/me/guardians/addresses', { method: 'POST', body: JSON.stringify(data) }),
+  deleteMyAddress: (id) => request(`/me/guardians/addresses/${id}`, { method: 'DELETE' }),
+  addPatientAddressAsGuardian: (patientId, data) => request(`/me/guardians/watching/${patientId}/addresses`, { method: 'POST', body: JSON.stringify(data) }),
+  getNearbyPharmacies: (patientId, { lat = null, lng = null, pincode = null } = {}) => {
+    const q = new URLSearchParams();
+    if (lat != null) q.set('lat', String(lat));
+    if (lng != null) q.set('lng', String(lng));
+    if (pincode) q.set('pincode', String(pincode));
+    const qs = q.toString();
+    return request(`/me/guardians/watching/${patientId}/pharmacies/nearby${qs ? `?${qs}` : ''}`);
+  },
+  savePatientPharmacy: (patientId, store) => request(`/me/guardians/watching/${patientId}/pharmacies`, { method: 'POST', body: JSON.stringify(store) }),
   getEmergency: () => request('/me/emergency'),
   saveWatch: (watch) => request('/me/devices/watch', { method: 'PUT', body: JSON.stringify(watch) }),
   forgetWatch: () => request('/me/devices/watch', { method: 'DELETE' }),

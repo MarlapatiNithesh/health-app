@@ -189,16 +189,22 @@ export function buildContainer(config) {
   const baselineService = new BaselineService({ nutritionRepo, alarmRepo, deviceRepo, caregiverRepo, vitalsRepo, memberRepo, now: config.now });
   const alarmService = new AlarmService({ alarmRepo, caregiverRepo, medicationRepo, vitalsRepo, nutritionRepo, settingsService, now: config.now });
   const guardianService = new GuardianService({
-    alarmRepo, caregiverRepo, medicationRepo, taskRepo, vitalsRepo, nutritionRepo, settingsService, notificationRepo, notificationService, now: config.now,
+    alarmRepo, caregiverRepo, medicationRepo, taskRepo, vitalsRepo, nutritionRepo, settingsService,
+    dashboardService, nutritionService,
+    notificationRepo, notificationService, recordsService, memberRepo,
+    appUrl: process.env.FRONTEND_URL || config.appUrl, now: config.now,
     notifier: {
-      // Email the new caregiver AND push an in-app FitSure notification if they have an account
+      // Email the new caregiver AND push an in-app FitSure notification if they have an account (email or phone match)
       inviteGuardian: async (memberId, guardian) => {
-        if (!guardian.email) return { sent: false, hasAccount: false };
-        const [{ rows }, patientName] = await Promise.all([
-          pool.query('SELECT id FROM members WHERE lower(email) = lower($1) AND status = \'active\' LIMIT 1', [guardian.email]),
+        const [accounts, patientName] = await Promise.all([
+          caregiverRepo.listGuardianAccounts(memberId),
           memberRepo.getMemberName(memberId),
         ]);
-        const guardianMemberId = rows[0]?.id ?? null;
+        const matchedAccount = accounts.find((a) =>
+          (guardian.email && a.email && a.email.toLowerCase() === guardian.email.toLowerCase())
+          || (guardian.id && a.contactId === guardian.id)
+        ) ?? accounts[0] ?? null;
+        const guardianMemberId = matchedAccount?.guardianMemberId ?? null;
         const hasAccount = Boolean(guardianMemberId);
         const safePatient = patientName ?? 'A FitSure member';
         if (guardianMemberId && guardianMemberId !== memberId) {
@@ -208,8 +214,8 @@ export function buildContainer(config) {
               category: 'medication_reminder',
               priority: 'high',
               title: `🛡️ Added as Guardian for ${safePatient}`,
-              body: `${safePatient} added you as their guardian. You will receive medicine refill and missed-dose alerts right here.`,
-              actionLabel: 'View Care',
+              body: `${safePatient} added you as their guardian. You will receive emergency, missed-dose, missed-meal, and refill alerts right here.`,
+              actionLabel: 'Open Guardian Mode',
               sourceType: 'guardian_invite',
               sourceRefId: memberId,
               idempotencyKey: `guardian_invite_${guardianMemberId}_${memberId}`,
@@ -218,35 +224,38 @@ export function buildContainer(config) {
             if (created) await notificationService.enqueue(created.id).catch(() => {});
           } catch {}
         }
-        const result = await emailService.sendEmergencyAlert(guardian.email, {
-          recipientName: guardian.name, patientName: safePatient, symptom: 'You were added as a caregiver',
-          mapsUrl: null, occurredAt: 'Just now', medicalSummary: '',
-          vitalsSummary: `${safePatient} added you as a caregiver. You will get an email when a medicine is running low or a dose is missed.${hasAccount ? ' Open FitSure with your own account to see this.' : ''}`,
-        });
-        return { sent: Boolean(result?.delivered) || hasAccount, hasAccount };
+        let delivered = false;
+        if (guardian.email) {
+          const result = await emailService.sendEmergencyAlert(guardian.email, {
+            recipientName: guardian.name, patientName: safePatient, symptom: 'You were added as a CloseOne Guardian',
+            mapsUrl: null, occurredAt: 'Just now', medicalSummary: '',
+            vitalsSummary: `${safePatient} added you as a CloseOne Guardian. You will be alerted on emergency, missed dose/meal (60m), or medicine shortage.${hasAccount ? ' Open FitSure Guardian Mode with your account.' : ''}`,
+          }).catch(() => null);
+          delivered = Boolean(result?.delivered);
+        }
+        return { sent: delivered || hasAccount, hasAccount };
       },
       sendRefillAlert: async (guardian, { patientId, patientName, urgency, medicineCount, medicines, refillToken, refillUrl }) => {
         const medListText = (medicines || []).map((m) => (
           `${m.name}${m.remaining != null ? ` (${m.remaining} ${m.unit || 'left'})` : ''}`
         )).join(', ');
+        const accounts = await caregiverRepo.listGuardianAccounts(patientId).catch(() => []);
+        for (const acc of accounts) {
+          const created = await notificationRepo.createNotification({
+            memberId: acc.guardianMemberId,
+            category: 'medication_reminder',
+            priority: urgency === 'critical' ? 'critical' : 'high',
+            title: `💊 Refill Needed for ${patientName}`,
+            body: `${patientName} needs ${medicineCount} medicine refill${medicineCount === 1 ? '' : 's'}: ${medListText || 'view details'}.`,
+            actionLabel: 'Order Refill',
+            sourceType: 'guardian_refill',
+            sourceRefId: patientId,
+            idempotencyKey: `guardian_refill_${acc.guardianMemberId}_${refillToken || `${patientId}_${Date.now()}`}`,
+            metadata: { type: 'guardian_refill', patientId, patientName, refillToken, refillUrl, medicines },
+          }).catch(() => null);
+          if (created) await notificationService.enqueue(created.id).catch(() => {});
+        }
         if (guardian.email) {
-          const { rows } = await pool.query('SELECT id FROM members WHERE lower(email) = lower($1) AND status = \'active\' LIMIT 1', [guardian.email]);
-          const guardianMemberId = rows[0]?.id ?? null;
-          if (guardianMemberId && guardianMemberId !== patientId) {
-            const created = await notificationRepo.createNotification({
-              memberId: guardianMemberId,
-              category: 'medication_reminder',
-              priority: urgency === 'critical' ? 'critical' : 'high',
-              title: `💊 Refill Needed for ${patientName}`,
-              body: `${patientName} needs ${medicineCount} medicine refill${medicineCount === 1 ? '' : 's'}: ${medListText || 'view details'}.`,
-              actionLabel: 'Order Refill',
-              sourceType: 'guardian_refill',
-              sourceRefId: patientId,
-              idempotencyKey: `guardian_refill_${guardianMemberId}_${refillToken || `${patientId}_${Date.now()}`}`,
-              metadata: { type: 'guardian_refill', patientId, patientName, refillToken, refillUrl, medicines },
-            }).catch(() => null);
-            if (created) await notificationService.enqueue(created.id).catch(() => {});
-          }
           await emailService.sendEmergencyAlert(guardian.email, {
             recipientName: guardian.name,
             patientName,

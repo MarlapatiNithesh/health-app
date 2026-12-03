@@ -574,6 +574,9 @@ export class MedicationService {
       { ...record, status: 'active', startAt: record.startAt, endAt: finalEndAt, details },
       { now, timeZone },
     );
+    if (dto.needsLowStockWarning || (dto.tracksStock && dto.supply?.daysLeft != null && dto.supply.daysLeft <= REFILL_ALERT_DAYS)) {
+      Promise.resolve(this.onLowStock?.(memberId)).catch(() => {});
+    }
     return { medication: dto };
   }
 
@@ -648,6 +651,8 @@ export class MedicationService {
     });
     if (!evaluation.needsLowStockWarning) {
       await this.medicationRepo.clearRefillRequest(memberId, medicationId);
+    } else {
+      Promise.resolve(this.onLowStock?.(memberId)).catch(() => {});
     }
     const requested = await this.medicationRepo.listOpenRefillMedicationIds(memberId);
     return {

@@ -463,6 +463,13 @@ export function HomeScreen({
                     {actionLoadingId === `guard-order:${p.patientId}` ? 'Opening refill…' : 'Order Refill for ' + p.patientName}
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => window.dispatchEvent(new CustomEvent('fitsure:open-guardian-mode', { detail: { patientId: p.patientId } }))}
+                  className="w-full mt-1.5 py-2 rounded-xl bg-[#1b3306] text-[#cbf492] font-bold text-[11px] cursor-pointer"
+                >
+                  Open {p.patientName}&apos;s Full Guardian View →
+                </button>
               </div>
             );
           })}
