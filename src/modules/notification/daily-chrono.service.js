@@ -1,5 +1,6 @@
 import { logger } from '../../logger.js';
 import { DEFAULT_MISSED_DOSE, DEFAULT_SLEEP_SCHEDULE, ML_PER_GLASS } from '../../constants/vitals.js';
+import { STOCK_STATUS, diffDaysYmd, evaluatePrescription } from '../../domain/medication.js';
 import { DEFAULT_HYDRATION, DEFAULT_MEAL_WINDOWS } from '../alarm/alarm.service.js';
 import { localDate, localTime, toMinutes } from '../../util/time.js';
 
@@ -85,12 +86,38 @@ export class DailyChronoService {
     const hydration = { ...DEFAULT_HYDRATION, ...(member.hydration ?? {}) };
     const preMins = member.preReminderMinutes ?? DEFAULT_MISSED_DOSE.preReminderMinutes;
 
-    // 1. Ensure today's doses & meal tasks exist in DB
+    // 1. Auto-complete expired fixed prescriptions, then ensure today's doses & meal tasks exist in DB
+    if (typeof this.medicationRepo.completeExpiredMedications === 'function') {
+      const completedMeds = await this.medicationRepo.completeExpiredMedications(now, member.id).catch(() => []);
+      for (const med of completedMeds) {
+        const label = [med.name, med.dose].filter(Boolean).join(' ');
+        const created = await this.notificationRepo.createNotification({
+          memberId: member.id,
+          category: 'medication_reminder',
+          priority: 'normal',
+          title: `Prescription completed: ${label}`,
+          body: `Your prescribed medicine course for ${label} is complete. Reminders have stopped automatically.`,
+          sourceType: 'clinical_record',
+          sourceRefId: med.id,
+          idempotencyKey: `course:${med.id}:completed`,
+          metadata: { phase: 'course_completed', medicationId: med.id, medicationName: label },
+        }).catch(() => null);
+        if (created) {
+          out.preReminders += 1;
+          await this.notificationService?.enqueue?.(created.id).catch(() => {});
+        }
+      }
+    }
     await this.medicationRepo.ensureDoses(member.id, today, today, tz);
     await this.taskRepo.ensureMealTasks(member.id, today, tz, mealWindows);
 
-    // 2. Medication T-15m pre-reminders
-    if (preMins > 0) {
+    // 2. Medication T-15m pre-reminders & scheduled-time trigger
+    const medPref = typeof this.notificationRepo?.getPreferenceForCategory === 'function'
+      ? await this.notificationRepo.getPreferenceForCategory(member.id, 'medication_reminder').catch(() => null)
+      : null;
+    const medNotifsEnabled = medPref?.is_enabled !== false;
+
+    if (medNotifsEnabled) {
       const doses = await this.medicationRepo.listDoses(member.id, today);
       for (const dose of doses) {
         if (dose.status !== 'pending' || !dose.dueAt) continue;
@@ -98,7 +125,7 @@ export class DailyChronoService {
         if (snoozedUntil && snoozedUntil > now) continue;
 
         const minsUntil = (new Date(dose.dueAt).getTime() - now.getTime()) / 60_000;
-        if (minsUntil > 0 && minsUntil <= preMins) {
+        if (preMins > 0 && minsUntil > 0 && minsUntil <= preMins) {
           const created = await this.notificationRepo.createNotification({
             memberId: member.id,
             category: 'medication_reminder',
@@ -110,9 +137,84 @@ export class DailyChronoService {
             sourceType: 'care_task',
             sourceRefId: dose.id,
             idempotencyKey: `dose:${dose.id}:pre`,
-            metadata: { phase: 'pre_reminder', taskKind: 'medication', preReminderMinutes: preMins },
+            metadata: { phase: 'pre_reminder', taskKind: 'medication', doseId: dose.id, preReminderMinutes: preMins },
           });
           if (created) out.preReminders += 1;
+        }
+      }
+
+      // 2b. Prescription duration ending tomorrow, insufficient supply, and unconfirmed-duration prompts
+      if (typeof this.medicationRepo.listMedications === 'function') {
+        const [activeMeds, doseCounts] = await Promise.all([
+          this.medicationRepo.listMedications(member.id, now).catch(() => []),
+          typeof this.medicationRepo.getDoseCountsByMedication === 'function'
+            ? this.medicationRepo.getDoseCountsByMedication(member.id, now, today).catch(() => new Map())
+            : new Map(),
+        ]);
+        for (const med of activeMeds) {
+          const counts = doseCounts.get(med.id) ?? null;
+          const baseEval = evaluatePrescription(med, { takenDosesCount: counts?.taken ?? 0, timeZone: tz, now });
+          let remainingDoses = baseEval.remainingScheduledDoses;
+          if (counts && baseEval.courseType === 'fixed' && baseEval.endsOn) {
+            const daysAfterToday = Math.max(0, diffDaysYmd(today, baseEval.endsOn) ?? 0);
+            remainingDoses = Number(counts.todayPending ?? 0) + daysAfterToday * (med.details?.schedule?.length || 0);
+          }
+          const ev = evaluatePrescription(med, {
+            remainingScheduledDoses: remainingDoses,
+            takenDosesCount: counts?.taken ?? 0,
+            timeZone: tz,
+            now,
+          });
+          const label = [med.name, med.dose].filter(Boolean).join(' ');
+
+          if (ev.endsTomorrow && !ev.continuationDecision && ev.continuationPrompt) {
+            const created = await this.notificationRepo.createNotification({
+              memberId: member.id,
+              category: 'medication_reminder',
+              priority: 'high',
+              title: `Your medicine course ends tomorrow: ${label}`,
+              body: ev.continuationPrompt.message,
+              actionLabel: 'Review Course',
+              sourceType: 'clinical_record',
+              sourceRefId: med.id,
+              idempotencyKey: `course:${med.id}:ending_tomorrow:${today}`,
+              metadata: {
+                phase: 'course_ending_tomorrow',
+                medicationId: med.id,
+                medicationName: label,
+                options: ev.continuationPrompt.options,
+              },
+            }).catch(() => null);
+            if (created) {
+              out.preReminders += 1;
+              await this.notificationService?.enqueue?.(created.id).catch(() => {});
+            }
+          }
+
+          if (ev.stockStatus === STOCK_STATUS.INSUFFICIENT_FOR_COURSE) {
+            const created = await this.notificationRepo.createNotification({
+              memberId: member.id,
+              category: 'medication_reminder',
+              priority: 'high',
+              title: `Insufficient medicine quantity: ${label}`,
+              body: `Your supply (${ev.availableQuantity} ${med.details?.supply?.unit || 'units'}) may not cover the remaining ${ev.requiredRemainingQuantity} prescribed doses. Please check your remaining medicine.`,
+              actionLabel: 'Check Supply',
+              sourceType: 'clinical_record',
+              sourceRefId: med.id,
+              idempotencyKey: `course:${med.id}:insufficient:${today}`,
+              metadata: {
+                phase: 'insufficient_supply',
+                medicationId: med.id,
+                medicationName: label,
+                availableQuantity: ev.availableQuantity,
+                requiredRemainingQuantity: ev.requiredRemainingQuantity,
+              },
+            }).catch(() => null);
+            if (created) {
+              out.preReminders += 1;
+              await this.notificationService?.enqueue?.(created.id).catch(() => {});
+            }
+          }
         }
       }
     }

@@ -46,6 +46,8 @@ export function CareScreen({ openAddMedModal }) {
   const [openMed, setOpenMed] = useState(null);       // one medicine's details
   const [editing, setEditing] = useState(null);
   const [countText, setCountText] = useState('');
+  const [renewTarget, setRenewTarget] = useState(null); // { med, durationDays, quantity, doctorConfirmed }
+  const [showCompleted, setShowCompleted] = useState(false);
   const [voiceAlertTarget, setVoiceAlertTarget] = useState(null); // { type, title, subtitle, dose }
   const [guardianPortalData, setGuardianPortalData] = useState(null); // { token, initialData }
 
@@ -75,21 +77,23 @@ export function CareScreen({ openAddMedModal }) {
   const rows = medicines.map((med) => {
     const remaining = med.supply?.remaining ?? null;
     const daysLeft = med.supply?.daysLeft ?? null;
-    const finished = remaining != null && remaining <= 0;
-    // a short course that ends before the tablets run out is never "running low"
-    const endsFirst = med.courseDaysLeft != null && daysLeft != null && daysLeft >= med.courseDaysLeft;
-    const low = !finished && !endsFirst && daysLeft != null && daysLeft <= LOW_DAYS;
+    const presc = med.prescription || {};
+    const finished = remaining != null && remaining <= 0 && presc.courseStatus !== 'COMPLETED';
+    const low = Boolean(presc.needsLowStockWarning) && !finished;
     const mine = doses.filter((d) => d.medicationId === med.id);
     return {
       med, label: tidyLabel(med.label), remaining, daysLeft, tracks: med.tracksStock !== false,
       unit: med.supply?.unit || 'tablet', perDose: med.supply?.perDose ?? 1,
       times: (med.schedule ?? []).map((s) => s.time),
       rule: foodRule((med.schedule ?? []).find((s) => foodRule(s.note))?.note),
-      state: finished ? 'finished' : low ? 'low' : remaining == null ? 'unknown' : 'ok',
+      presc,
+      state: finished ? 'finished' : low ? 'low' : presc.needsEndingSoonNotice ? 'ending_soon' : remaining == null ? 'unknown' : 'ok',
       taken: mine.filter((d) => d.status === 'taken').length, total: mine.length,
     };
   });
   const lowRows = rows.filter((r) => r.tracks && (r.state === 'finished' || r.state === 'low')).sort((a, b) => (a.remaining ?? 0) - (b.remaining ?? 0));
+  const courseNotices = plan?.courseNotices ?? [];
+  const completedCourses = plan?.completedCourses ?? [];
   const byId = Object.fromEntries(rows.map((r) => [r.med.id, r]));
   const nextDose = doses.find((d) => d.status === 'due' || d.status === 'snoozed') ?? doses.find((d) => d.status === 'upcoming') ?? null;
   const defaultPart = nextDose ? partOfDay(nextDose.time) : null;
@@ -293,11 +297,131 @@ export function CareScreen({ openAddMedModal }) {
         </section>
       )}
 
-      {/* Running low: one line, opens to the list */}
+      {/* Prescription course notices (ending soon, continuation check, or confirm duration — distinct from low stock) */}
+      {courseNotices.length > 0 && (
+        <section className="space-y-2">
+          {courseNotices.map((notice) => (
+            <div key={`${notice.medicationId}:${notice.type}`} className="bg-sky-50/90 border border-sky-200 rounded-2xl p-3.5 space-y-2">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h4 className="text-xs font-bold text-sky-950">{notice.title}</h4>
+                  <p className="text-[11px] text-sky-900 mt-0.5 leading-snug">{notice.message}</p>
+                </div>
+              </div>
+              {notice.continuationPrompt?.options && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {notice.continuationPrompt.options.map((opt) => (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      disabled={busyId === `cont:${notice.medicationId}`}
+                      onClick={() => {
+                        if (opt.key === 'doctor_advised_continue') {
+                          const medObj = rows.find((r) => r.med.id === notice.medicationId)?.med || { id: notice.medicationId, name: notice.name, dose: notice.dose };
+                          act(`cont:${notice.medicationId}`, () => api.respondCareMedicationContinuation(notice.medicationId, { decision: opt.key }), 'Please confirm the new prescription details below');
+                          setRenewTarget({ med: medObj, durationDays: String(medObj.durationDays || 5), quantity: '', doctorConfirmed: false });
+                        } else {
+                          act(
+                            `cont:${notice.medicationId}`,
+                            () => api.respondCareMedicationContinuation(notice.medicationId, { decision: opt.key }),
+                            opt.key === 'consult_doctor' ? 'Please contact your prescribing doctor before continuing or stopping.' : 'Course set to end as prescribed.',
+                          );
+                        }
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl bg-white border border-sky-300 text-sky-950 font-bold text-[11px] cursor-pointer"
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {notice.type === 'duration_unconfirmed' && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {[5, 7, 14].map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => act(`dur:${notice.medicationId}`, () => api.updateCareMedication(notice.medicationId, { durationDays: d, courseType: 'fixed', durationConfirmed: true }), `Saved ${d}-day prescription duration`)}
+                      className="px-2.5 py-1 rounded-lg bg-white border border-sky-300 text-sky-950 font-bold text-[11px] cursor-pointer"
+                    >
+                      {d} days
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => act(`dur:${notice.medicationId}`, () => api.updateCareMedication(notice.medicationId, { courseType: 'ongoing', durationConfirmed: true }), 'Marked as ongoing prescription')}
+                    className="px-2.5 py-1 rounded-lg bg-white border border-sky-300 text-sky-950 font-bold text-[11px] cursor-pointer"
+                  >
+                    Ongoing
+                  </button>
+                </div>
+              )}
+            </div>
+          ))}
+        </section>
+      )}
+
+      {/* Explicit doctor-confirmed prescription renewal form (never auto-extended) */}
+      {renewTarget && (
+        <section className="bg-white border-2 border-emerald-300 rounded-2xl p-3.5 space-y-2.5 shadow-soft">
+          <div className="flex items-center justify-between">
+            <h4 className="text-xs font-black text-neutral-900">Confirm New Prescription: {tidyLabel(renewTarget.med.label || renewTarget.med.name)}</h4>
+            <button type="button" onClick={() => setRenewTarget(null)} className="text-xs font-bold text-neutral-500 cursor-pointer">✕</button>
+          </div>
+          <p className="text-[11px] text-neutral-600">New reminders will only start after you confirm your updated medical advice or prescription.</p>
+          <div className="grid grid-cols-2 gap-2">
+            <input
+              type="number"
+              min="1"
+              max="365"
+              value={renewTarget.durationDays}
+              onChange={(e) => setRenewTarget((p) => ({ ...p, durationDays: e.target.value }))}
+              placeholder="New duration (days)"
+              className="px-3 py-1.5 rounded-xl border border-neutral-300 text-xs font-bold"
+            />
+            <input
+              type="number"
+              min="1"
+              max="1000"
+              value={renewTarget.quantity}
+              onChange={(e) => setRenewTarget((p) => ({ ...p, quantity: e.target.value }))}
+              placeholder="New quantity (optional)"
+              className="px-3 py-1.5 rounded-xl border border-neutral-300 text-xs font-bold"
+            />
+          </div>
+          <label className="flex items-center gap-2 text-[11px] font-semibold text-neutral-800 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={Boolean(renewTarget.doctorConfirmed)}
+              onChange={(e) => setRenewTarget((p) => ({ ...p, doctorConfirmed: e.target.checked }))}
+            />
+            <span>I have confirmed this continuation with my prescribing doctor</span>
+          </label>
+          <button
+            type="button"
+            disabled={!renewTarget.doctorConfirmed || busyId === 'renew-submit'}
+            onClick={() => {
+              const daysNum = Number(renewTarget.durationDays);
+              if (!Number.isInteger(daysNum) || daysNum < 1) { showToast('Enter valid number of days'); return; }
+              const qtyNum = renewTarget.quantity ? Number(renewTarget.quantity) : undefined;
+              act('renew-submit', () => api.renewCareMedication(renewTarget.med.id, {
+                doctorConfirmed: true,
+                durationDays: daysNum,
+                ...(qtyNum ? { prescribedQuantity: qtyNum, supply: { remaining: qtyNum, perDose: renewTarget.med.supply?.perDose || 1, unit: renewTarget.med.supply?.unit || 'tablet' } } : {}),
+              }), 'New prescription confirmed and scheduled').then(() => setRenewTarget(null));
+            }}
+            className="w-full py-2 rounded-xl bg-[#97E432] disabled:opacity-50 text-neutral-950 font-extrabold text-xs cursor-pointer"
+          >
+            Confirm & Start New Schedule
+          </button>
+        </section>
+      )}
+
+      {/* Running low / insufficient for course: one line, opens to the list */}
       {lowRows.length > 0 && (
         <Fold
           tone="bg-red-50/90 border-red-200"
-          title={<span className="text-red-700">{plural(lowRows.length, 'medicine')} {lowRows.some((r) => r.state === 'finished') ? 'finished or low' : 'running low'}</span>}
+          title={<span className="text-red-700">{plural(lowRows.length, 'medicine')} {lowRows.some((r) => r.presc?.stockStatus === 'INSUFFICIENT_FOR_COURSE') ? 'short for course' : lowRows.some((r) => r.state === 'finished') ? 'finished or low' : 'running low'}</span>}
           open={showLow}
           onToggle={() => setShowLow((v) => !v)}
         >
@@ -305,7 +429,13 @@ export function CareScreen({ openAddMedModal }) {
             <div key={row.med.id} className="bg-white border border-red-100 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <p className="text-xs font-bold text-neutral-900 truncate">{row.label}</p>
-                <p className="text-[10px] font-semibold text-red-600">{row.state === 'finished' ? 'No tablets left' : `${plural(row.remaining, row.unit)} left · about ${plural(row.daysLeft, 'day')}`}</p>
+                <p className="text-[10px] font-semibold text-red-600">
+                  {row.presc?.stockStatus === 'INSUFFICIENT_FOR_COURSE'
+                    ? `${plural(row.remaining, row.unit)} available · ${row.presc.requiredRemainingQuantity} needed for remaining course`
+                    : row.state === 'finished'
+                      ? 'No tablets left'
+                      : `${plural(row.remaining, row.unit)} left · about ${plural(row.daysLeft, 'day')}`}
+                </p>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
                 <button onClick={() => handleGuardianRefill(row, 'critical')} disabled={busyId === `guardian:${row.med.id}`} className="px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] shadow-sm flex items-center gap-1 active:scale-95 transition cursor-pointer" title="Ask CloseOne Guardian to Order">
@@ -413,6 +543,27 @@ export function CareScreen({ openAddMedModal }) {
               </div>
             );
           })}
+        </Fold>
+      )}
+
+      {/* Completed prescriptions (reminders stopped; renew only with doctor confirmation) */}
+      {completedCourses.length > 0 && (
+        <Fold title="Completed courses" right={<span>{completedCourses.length}</span>} open={showCompleted} onToggle={() => setShowCompleted((v) => !v)}>
+          {completedCourses.map((c) => (
+            <div key={c.id} className="rounded-xl border border-neutral-200 bg-neutral-50 px-3 py-2.5 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-neutral-900 truncate">{tidyLabel(c.label || c.name)}</p>
+                <p className="text-[10px] text-emerald-700 font-semibold">Course completed{c.endsOn ? ` on ${niceDay(c.endsOn)}` : ''} · Reminders stopped</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRenewTarget({ med: c, durationDays: String(c.durationDays || 5), quantity: '', doctorConfirmed: false })}
+                className="px-2.5 py-1.5 rounded-lg bg-white border border-emerald-300 text-emerald-900 font-bold text-[10px] shrink-0 cursor-pointer"
+              >
+                Renew with Rx
+              </button>
+            </div>
+          ))}
         </Fold>
       )}
 

@@ -18,9 +18,12 @@ export class MemberService {
   }
 
   async updateProfile(memberId, input) {
-    await this.requireMember(memberId);
+    const current = await this.requireMember(memberId);
     const validProfile = validateProfileUpdate(input);
     const updated = await this.memberRepo.updateProfile(memberId, validProfile);
+    if (validProfile.timezone && validProfile.timezone !== current.timezone) {
+      await Promise.resolve(this.onTimezoneChange?.(memberId, validProfile.timezone)).catch(() => {});
+    }
     return MemberMapper.toProfileUpdateDto(updated);
   }
 

@@ -3,7 +3,7 @@ import { TASK_SELECT } from '../dashboard/task.repository.js';
 
 
 const MEDICATION_SELECT = `
-  id, name, dose, frequency, route, code, start_at AS "startAt", end_at AS "endAt", details
+  id, name, dose, frequency, route, code, status, start_at AS "startAt", end_at AS "endAt", details
 `;
 
 const DECREMENT_SUPPLY_SQL = `
@@ -56,7 +56,15 @@ export class MedicationRepository {
                             THEN cr.details -> 'schedule' ELSE '[]'::jsonb END) AS e
             ) s
             CROSS JOIN LATERAL generate_series(
-              GREATEST($2::date, (cr.created_at AT TIME ZONE $4::text)::date)::timestamp,
+              GREATEST(
+                $2::date,
+                CASE
+                  WHEN cr.details #>> '{prescription,courseType}' = 'fixed'
+                    AND NULLIF(cr.details #>> '{prescription,startedOn}', '') IS NOT NULL
+                  THEN (cr.details #>> '{prescription,startedOn}')::date
+                  ELSE (cr.created_at AT TIME ZONE $4::text)::date
+                END
+              )::timestamp,
               $3::date::timestamp,
               interval '1 day'
             ) AS d(day)
@@ -65,6 +73,7 @@ export class MedicationRepository {
               AND s.slot_time IS NOT NULL
               AND cr.start_at < (($3::date + 1)::timestamp AT TIME ZONE $4::text)
               AND (cr.end_at IS NULL OR cr.end_at >= ($2::date)::timestamp AT TIME ZONE $4::text)
+              AND (cr.end_at IS NULL OR ((d.day::date + s.slot_time::time) AT TIME ZONE $4::text) <= cr.end_at)
          ) slot
        ON CONFLICT (member_id, source_key) WHERE source_key IS NOT NULL DO NOTHING`,
       [memberId, fromDate, toDate, timeZone],
@@ -157,17 +166,23 @@ export class MedicationRepository {
 
   // Pending doses that are overdue right now, across all members, for the
   // escalation worker. Served by idx_care_tasks_due_doses (partial, on due_at).
+  // Never returns doses belonging to stopped, completed, or expired prescriptions.
   async listOverdueDoses(now, { maxAgeMinutes, limit }, client = this.pool) {
     const { rows } = await client.query(
       `SELECT ct.id, ct.member_id AS "memberId", ct.title, ct.subtitle, ct.due_at AS "dueAt", ct.metadata,
               m.timezone, m.full_name AS "fullName", m.care_settings #> '{missedDose}' AS "missedDose"
          FROM care_tasks ct
          JOIN members m ON m.id = ct.member_id
+         LEFT JOIN clinical_records cr
+                ON cr.id::text = ct.metadata ->> 'medicationId'
+               AND cr.patient_id = ct.member_id
+               AND cr.record_type = 'medication'
         WHERE ct.kind = 'medication' AND ct.status = 'pending'
           AND ct.due_at <= $1::timestamptz
           AND ct.due_at > $1::timestamptz - make_interval(mins => $2::int)
           AND COALESCE(m.care_settings #>> '{missedDose,enabled}', 'true') <> 'false'
           AND m.status = 'active'
+          AND (cr.id IS NULL OR (cr.status = 'active' AND cr.deleted_at IS NULL AND (cr.end_at IS NULL OR cr.end_at >= ct.due_at)))
         ORDER BY ct.due_at
         LIMIT $3`,
       [now, maxAgeMinutes, limit],
@@ -228,17 +243,121 @@ export class MedicationRepository {
 
   /* ── medications (clinical_records) ────────────────────────────── */
 
-  async listMedications(patientId, now, client = this.pool) {
-    const { rows } = await client.query(
-      `SELECT ${MEDICATION_SELECT}
-         FROM clinical_records
-        WHERE patient_id = $1 AND record_type = 'medication' AND status = 'active'
-          AND deleted_at IS NULL AND start_at <= $2::timestamptz
-          AND (end_at IS NULL OR end_at > $2::timestamptz)
-        ORDER BY start_at, name`,
-      [patientId, now],
-    );
+  async listMedications(patientId, now, { includeInactive = false } = {}, client = this.pool) {
+    const activeOnly = !includeInactive;
+    const sql = activeOnly
+      ? `SELECT ${MEDICATION_SELECT}
+           FROM clinical_records
+          WHERE patient_id = $1 AND record_type = 'medication' AND status = 'active'
+            AND deleted_at IS NULL AND start_at <= $2::timestamptz
+            AND (end_at IS NULL OR end_at > $2::timestamptz)
+          ORDER BY start_at, name`
+      : `SELECT ${MEDICATION_SELECT}
+           FROM clinical_records
+          WHERE patient_id = $1 AND record_type = 'medication'
+            AND status IN ('active', 'completed', 'expired')
+            AND deleted_at IS NULL AND start_at <= $2::timestamptz
+          ORDER BY (status = 'active') DESC, start_at DESC, name`;
+    const { rows } = await client.query(sql, [patientId, now]);
     return rows;
+  }
+
+  async getDoseCountsByMedication(memberId, now, today = null, client = this.pool) {
+    const todayDate = today || now.toISOString().slice(0, 10);
+    const { rows } = await client.query(
+      `SELECT ct.metadata ->> 'medicationId' AS "medicationId",
+              count(*) FILTER (WHERE ct.status = 'done')::int AS taken,
+              count(*) FILTER (WHERE ct.status = 'skipped')::int AS skipped,
+              count(*) FILTER (WHERE ct.status = 'pending' AND ct.for_date = $3::date)::int AS "todayPending",
+              count(*) FILTER (WHERE ct.status = 'pending' AND ct.due_at >= $2::timestamptz)::int AS "futurePending"
+         FROM care_tasks ct
+        WHERE ct.member_id = $1 AND ct.kind = 'medication'
+          AND ct.metadata ? 'medicationId'
+        GROUP BY ct.metadata ->> 'medicationId'`,
+      [memberId, now, todayDate],
+    );
+    return new Map(rows.map((r) => [r.medicationId, r]));
+  }
+
+  /**
+   * Transitions expired fixed-duration prescriptions to 'completed', removes any pending
+   * future doses past end_at, suppresses open notifications, and clears refill requests.
+   */
+  async completeExpiredMedications(now, memberId = null) {
+    return withTransaction(this.pool, async (client) => {
+      const { rows: expired } = await client.query(
+        `UPDATE clinical_records
+            SET status = 'completed',
+                updated_at = now()
+          WHERE record_type = 'medication'
+            AND status = 'active'
+            AND deleted_at IS NULL
+            AND end_at IS NOT NULL
+            AND end_at <= $1::timestamptz
+            AND ($2::uuid IS NULL OR patient_id = $2::uuid)
+          RETURNING id, patient_id AS "patientId", name, dose, frequency, start_at AS "startAt", end_at AS "endAt", details`,
+        [now, memberId],
+      );
+      if (expired.length === 0) return [];
+
+      const ids = expired.map((m) => m.id);
+      const { rows: deletedDoses } = await client.query(
+        `DELETE FROM care_tasks
+          WHERE kind = 'medication'
+            AND status = 'pending'
+            AND (metadata ->> 'medicationId') = ANY($1::text[])
+            AND due_at > $2::timestamptz
+          RETURNING id`,
+        [ids, now],
+      );
+      const deletedDoseIds = deletedDoses.map((d) => String(d.id));
+      if (deletedDoseIds.length > 0) {
+        await client.query(
+          `UPDATE notifications
+              SET status = 'suppressed',
+                  metadata = COALESCE(metadata, '{}'::jsonb) || '{"suppressReason":"prescription_completed"}'::jsonb,
+                  updated_at = now()
+            WHERE source_type = 'care_task'
+              AND source_ref_id = ANY($1::text[])
+              AND status IN ('scheduled', 'enqueued')`,
+          [deletedDoseIds],
+        );
+      }
+      await client.query(
+        `DELETE FROM care_tasks
+          WHERE kind = 'refill'
+            AND (metadata ->> 'medicationId') = ANY($1::text[])`,
+        [ids],
+      );
+      return expired;
+    });
+  }
+
+  /** Re-aligns uncompleted doses from `fromDate` forward when a user changes timezones. */
+  async realignDosesForTimezone(memberId, fromDate, newTimeZone) {
+    return withTransaction(this.pool, async (client) => {
+      const { rows: removed } = await client.query(
+        `DELETE FROM care_tasks
+          WHERE member_id = $1 AND kind = 'medication' AND status = 'pending'
+            AND for_date >= $2::date
+          RETURNING id`,
+        [memberId, fromDate],
+      );
+      if (removed.length > 0) {
+        await client.query(
+          `UPDATE notifications
+              SET status = 'suppressed',
+                  metadata = COALESCE(metadata, '{}'::jsonb) || '{"suppressReason":"timezone_changed"}'::jsonb,
+                  updated_at = now()
+            WHERE member_id = $1 AND source_type = 'care_task'
+              AND source_ref_id = ANY($2::uuid[])
+              AND status = 'scheduled'`,
+          [memberId, removed.map((r) => r.id)],
+        );
+      }
+      await this.ensureDoses(memberId, fromDate, fromDate, newTimeZone, client);
+      return removed.length;
+    });
   }
 
   async getMedication(patientId, medicationId, client = this.pool) {

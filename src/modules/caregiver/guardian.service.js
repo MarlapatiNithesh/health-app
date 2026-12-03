@@ -2,7 +2,7 @@ import { ApplicationError } from '../../errors/application-error.js';
 import { MAX_GUARDIANS } from './caregiver.repository.js';
 import { ML_PER_GLASS } from '../../constants/vitals.js';
 import { withTransaction } from '../../database/pool.js';
-import { doseDto, medicationDto, supplyInfo } from '../../domain/medication.js';
+import { STOCK_STATUS, doseDto, evaluatePrescription, medicationDto, supplyInfo } from '../../domain/medication.js';
 import { TRIGGER_KEYS } from './guardian.validation.js';
 import { PharmacyFulfillmentService } from './pharmacy-fulfillment.service.js';
 import { DEFAULT_MEAL_WINDOWS } from '../alarm/alarm.service.js';
@@ -220,12 +220,29 @@ export class GuardianService {
       && (at - new Date(t.dueAt)) / 60_000 >= by.missed_meal.threshold);
     for (const mealTask of overdueMeals) flag('missed_meal', `${mealTask.title} not logged for ${Math.round((at - new Date(mealTask.dueAt)) / 60_000)} minutes`, mealTask.metadata?.mealType || mealTask.title);
 
+    const doseCounts = this.medicationRepo.getDoseCountsByMedication
+      ? await this.medicationRepo.getDoseCountsByMedication(memberId, at).catch(() => new Map())
+      : new Map();
     for (const med of meds) {
+      const counts = doseCounts.get(med.id) ?? null;
+      const ev = evaluatePrescription(med, {
+        takenDosesCount: counts?.taken ?? 0,
+        timeZone,
+        now: at,
+      });
+      if (!ev.reminderEligible || med.details?.noCount) continue;
+      if (ev.stockStatus === STOCK_STATUS.INSUFFICIENT_FOR_COURSE) {
+        flag(
+          'low_medicine',
+          `${med.name} supply (${ev.availableQuantity} ${med.details?.supply?.unit || 'units'}) may not cover the remaining ${ev.requiredRemainingQuantity} prescribed doses`,
+          med.name,
+        );
+        continue;
+      }
       const supply = supplyInfo(med.details);
-      const courseDaysLeft = med.endAt ? Math.ceil((new Date(med.endAt) - at) / 86_400_000) : null;
-      if (med.details?.noCount || supply.daysLeft == null || supply.daysLeft > by.low_medicine.threshold) continue;
-      if (courseDaysLeft != null && supply.daysLeft >= courseDaysLeft) continue;
-      flag('low_medicine', `${med.name} has ${supply.daysLeft <= 0 ? 'run out' : `about ${supply.daysLeft} ${supply.daysLeft === 1 ? 'day' : 'days'} of tablets left`}`, med.name);
+      if (ev.courseType !== 'fixed' && supply.daysLeft != null && supply.daysLeft <= by.low_medicine.threshold) {
+        flag('low_medicine', `${med.name} has ${supply.daysLeft <= 0 ? 'run out' : `about ${supply.daysLeft} ${supply.daysLeft === 1 ? 'day' : 'days'} of tablets left`}`, med.name);
+      }
     }
 
     const glasses = (totals.hydration ?? 0) / ML_PER_GLASS;
@@ -290,10 +307,13 @@ export class GuardianService {
     const qtyByMedId = new Map(
       (customItems || []).filter((i) => i.medicationId).map((i) => [i.medicationId, i]),
     );
-
+    const doseCounts = this.medicationRepo.getDoseCountsByMedication
+      ? await this.medicationRepo.getDoseCountsByMedication(memberId, now).catch(() => new Map())
+      : new Map();
     const items = meds.map((m) => {
       const supply = supplyInfo(m.details);
       const override = qtyByMedId.get(m.id);
+      const ev = evaluatePrescription(m, { takenDosesCount: doseCounts.get(m.id)?.taken ?? 0, now });
       return {
         id: m.id,
         name: m.name,
@@ -306,12 +326,14 @@ export class GuardianService {
         packQuantity: override?.packQuantity ?? 1,
         unitsPerPack: override?.unitsPerPack ?? 10,
         useGenericSubstitute: Boolean(override?.useGenericSubstitute),
+        stockStatus: ev.stockStatus,
+        needsLowStockWarning: ev.needsLowStockWarning,
       };
     });
 
     const targetMeds = (medicineIds && medicineIds.length > 0)
       ? items.filter((i) => medicineIds.includes(i.id))
-      : items.filter((i) => (i.daysLeft != null && i.daysLeft <= 7) || (i.remaining != null && i.remaining <= 10));
+      : items.filter((i) => i.needsLowStockWarning);
 
     const selectedMeds = targetMeds.length > 0 ? targetMeds : items;
     const patientName = member.fullName || 'Family Member';
@@ -554,6 +576,7 @@ export class GuardianService {
         .filter((m) => m.details?.noCount !== true)
         .map((m) => {
           const s = supplyInfo(m.details);
+          const ev = evaluatePrescription(m, { now: at });
           return {
             id: m.id,
             name: m.name,
@@ -561,9 +584,11 @@ export class GuardianService {
             remaining: s.remaining,
             daysLeft: s.daysLeft,
             unit: s.unit || 'tablet',
+            stockStatus: ev.stockStatus,
+            needsLowStockWarning: ev.needsLowStockWarning,
           };
         })
-        .filter((m) => m.daysLeft != null && m.daysLeft <= 7);
+        .filter((m) => m.needsLowStockWarning);
 
       const breached = status?.breached || [];
       const overdueDoses = breached.filter((b) => b.key === 'missed_medication').map((b) => ({ title: b.plainTitle, detail: b.detail, subject: b.subject }));

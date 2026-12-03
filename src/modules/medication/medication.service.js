@@ -3,7 +3,16 @@ import { ApplicationError, notFound } from '../../errors/application-error.js';
 import { logger } from '../../logger.js';
 import { REFILL_ALERT_DAYS } from '../../constants/care.js';
 import { missedDoseRules } from '../../domain/care-settings.js';
-import { daysLeftPhrase, doseDto, medicationDto, supplyInfo } from '../../domain/medication.js';
+import {
+  COURSE_STATUS,
+  STOCK_STATUS,
+  daysLeftPhrase,
+  diffDaysYmd,
+  doseDto,
+  evaluatePrescription,
+  medicationDto,
+  supplyInfo,
+} from '../../domain/medication.js';
 import {
   addDays,
   dayOfMonth,
@@ -11,6 +20,13 @@ import {
   localDate,
   weekdayName,
 } from '../../util/time.js';
+
+// the first moment of a calendar date in the member's own time zone
+function startOfLocalDay(date, timeZone) {
+  const guess = new Date(`${date}T00:00:00Z`);
+  const local = new Date(guess.toLocaleString('en-US', { timeZone }));
+  return new Date(guess.getTime() + (guess.getTime() - local.getTime()));
+}
 
 // the last moment of a calendar date in the member's own time zone
 function endOfLocalDay(date, timeZone) {
@@ -55,7 +71,39 @@ export class MedicationService {
   }
 
   async ensureDoses(memberId, fromDate, toDate, timeZone) {
+    const expired = await this.medicationRepo.completeExpiredMedications(this.now(), memberId);
+    await this.notifyCompletedCourses(expired);
     await this.medicationRepo.ensureDoses(memberId, fromDate, toDate, timeZone);
+  }
+
+  async realignForTimezone(memberId, timeZone) {
+    const now = this.now();
+    const today = localDate(timeZone || 'UTC', now);
+    await this.medicationRepo.realignDosesForTimezone(memberId, today, timeZone || 'UTC');
+  }
+
+  async notifyCompletedCourses(expiredList = []) {
+    if (!Array.isArray(expiredList) || expiredList.length === 0) return 0;
+    let sent = 0;
+    for (const med of expiredList) {
+      const label = [med.name, med.dose].filter(Boolean).join(' ');
+      await this.#notify(med.patientId, {
+        category: 'medication_reminder',
+        priority: 'normal',
+        title: `Prescription completed: ${label}`,
+        body: `Your prescribed medicine course for ${label} is complete. Reminders have stopped automatically. Do not continue unless advised by your doctor.`,
+        sourceType: 'clinical_record',
+        sourceRefId: med.id,
+        idempotencyKey: `course:${med.id}:completed`,
+        metadata: {
+          phase: 'course_completed',
+          medicationId: med.id,
+          medicationName: label,
+        },
+      });
+      sent += 1;
+    }
+    return sent;
   }
 
   /* ── care plan ─────────────────────────────────────────────────── */
@@ -67,22 +115,37 @@ export class MedicationService {
     ]);
     const now = this.now();
     const today = localDate(timeZone, now);
-    await this.medicationRepo.ensureDoses(memberId, today, today, timeZone);
+    await this.ensureDoses(memberId, today, today, timeZone);
 
-    const [doses, medications, requested, appointments] = await Promise.all([
+    const [doses, allMedRows, requested, doseCounts, appointments] = await Promise.all([
       this.medicationRepo.listDoses(memberId, today),
-      this.medicationRepo.listMedications(memberId, now),
+      this.medicationRepo.listMedications(memberId, now, { includeInactive: true }),
       this.medicationRepo.listOpenRefillMedicationIds(memberId),
+      this.medicationRepo.getDoseCountsByMedication(memberId, now, today),
       this.appointmentService.listUpcoming(memberId, timeZone, now, { scope: 'upcoming', limit: 10 }),
     ]);
 
+    const medications = allMedRows.filter((m) => m.status === 'active' && (!m.endAt || new Date(m.endAt) > now));
+    const completedRows = allMedRows.filter((m) => m.status === 'completed' || m.status === 'expired' || (m.endAt && new Date(m.endAt) <= now));
+
     const items = doses.map((dose) => doseDto(dose, { timeZone, now }));
-    const alerts = this.#refillAlerts(medications, requested, appointments[0] ?? null, timeZone, now);
+    const alerts = this.#refillAlerts(medications, requested, appointments[0] ?? null, timeZone, now, doseCounts);
+    const courseNotices = this.#courseNotices(medications, timeZone, now, doseCounts);
+    const completedCourses = completedRows.slice(0, 10).map((med) =>
+      medicationDto(med, {
+        now,
+        timeZone,
+        remainingScheduledDoses: 0,
+        takenDosesCount: doseCounts.get(med.id)?.taken ?? 0,
+      }),
+    );
 
     return {
       date: today,
       refillAlert: alerts[0] ?? null,
       refillAlerts: alerts,
+      courseNotices,
+      completedCourses,
       medication: {
         taken: items.filter((item) => item.status === 'taken').length,
         total: items.length,
@@ -160,42 +223,122 @@ export class MedicationService {
 
   async getRefillAlerts(memberId, timeZone) {
     const now = this.now();
-    const [medications, requested, appointments] = await Promise.all([
+    const today = localDate(timeZone, now);
+    const [medications, requested, doseCounts, appointments] = await Promise.all([
       this.medicationRepo.listMedications(memberId, now),
       this.medicationRepo.listOpenRefillMedicationIds(memberId),
+      this.medicationRepo.getDoseCountsByMedication(memberId, now, today),
       this.appointmentService.listUpcoming(memberId, timeZone, now, { scope: 'upcoming', limit: 1 }),
     ]);
-    return this.#refillAlerts(medications, requested, appointments[0] ?? null, timeZone, now);
+    return this.#refillAlerts(medications, requested, appointments[0] ?? null, timeZone, now, doseCounts);
   }
 
-  #refillAlerts(medications, requested, nextAppointment, timeZone, now) {
+  #remainingCountForMed(med, counts, timeZone, now) {
+    const ev = evaluatePrescription(med, {
+      remainingScheduledDoses: null,
+      takenDosesCount: counts?.taken ?? 0,
+      timeZone,
+      now,
+    });
+    // Count only today's pending doses plus remaining future days' scheduled slots
+    if (counts && ev.courseType === 'fixed' && ev.endsOn) {
+      const today = localDate(timeZone, now);
+      const daysAfterToday = Math.max(0, diffDaysYmd(today, ev.endsOn) ?? 0);
+      const todayPending = Number(counts.todayPending ?? 0);
+      const futureDaysDoses = daysAfterToday * (med.details?.schedule?.length || 0);
+      return todayPending + futureDaysDoses;
+    }
+    return ev.remainingScheduledDoses;
+  }
+
+  #refillAlerts(medications, requested, nextAppointment, timeZone, now, doseCounts = new Map()) {
     return medications
-      .map((med) => ({ med, supply: supplyInfo(med.details) }))
-      .filter(({ med, supply }) => {
-        if (med.details?.noCount || supply.daysLeft == null || supply.daysLeft > REFILL_ALERT_DAYS) return false;
-        // a short course that ends before the tablets run out never needs a refill
-        const courseDaysLeft = med.endAt ? Math.ceil((new Date(med.endAt) - now) / 86_400_000) : null;
-        return !(courseDaysLeft != null && supply.daysLeft >= courseDaysLeft);
+      .map((med) => {
+        const counts = doseCounts.get(med.id) ?? null;
+        const remainingDoses = this.#remainingCountForMed(med, counts, timeZone, now);
+        const evaluation = evaluatePrescription(med, {
+          remainingScheduledDoses: remainingDoses,
+          takenDosesCount: counts?.taken ?? 0,
+          timeZone,
+          now,
+        });
+        return { med, supply: supplyInfo(med.details), evaluation };
       })
-      .sort((a, b) => a.supply.daysLeft - b.supply.daysLeft)
-      .map(({ med, supply }) => {
+      .filter(({ evaluation }) => evaluation.needsLowStockWarning)
+      .sort((a, b) => (a.supply.daysLeft ?? 0) - (b.supply.daysLeft ?? 0))
+      .map(({ med, supply, evaluation }) => {
         const isRequested = requested.has(med.id);
-        const runsOutAt = new Date(now.getTime() + supply.daysLeft * 86_400_000);
+        const isInsufficientFixed = evaluation.stockStatus === STOCK_STATUS.INSUFFICIENT_FOR_COURSE;
+        const effectiveDaysLeft = supply.daysLeft ?? evaluation.coveredDays ?? 0;
+        const runsOutAt = new Date(now.getTime() + effectiveDaysLeft * 86_400_000);
         const visitFirst = nextAppointment && new Date(nextAppointment.startsAt) < runsOutAt;
+
+        let title = `${med.name} runs out ${daysLeftPhrase(effectiveDaysLeft)}`;
         let message = 'Request a refill before it runs out.';
-        if (isRequested) message = 'Refill requested.';
-        else if (visitFirst) message = `Request a refill before ${weekdayName(nextAppointment.startsAt, timeZone)}'s visit.`;
+        if (isInsufficientFixed) {
+          title = `${med.name} supply short for course`;
+          message = isRequested
+            ? 'Refill requested.'
+            : 'Your medicine supply may not be sufficient to complete your prescribed course. Please check your remaining medicine.';
+        } else if (isRequested) {
+          message = 'Refill requested.';
+        } else if (visitFirst) {
+          message = `Request a refill before ${weekdayName(nextAppointment.startsAt, timeZone)}'s visit.`;
+        }
+
         return {
           medicationId: med.id,
           name: med.name,
           dose: med.dose ?? null,
           daysLeft: supply.daysLeft,
-          title: `${med.name} runs out ${daysLeftPhrase(supply.daysLeft)}`,
+          alertType: isInsufficientFixed ? 'insufficient_supply' : 'running_low',
+          stockStatus: evaluation.stockStatus,
+          availableQuantity: evaluation.availableQuantity,
+          requiredRemainingQuantity: evaluation.requiredRemainingQuantity,
+          shortageQuantity: evaluation.shortageQuantity,
+          title,
           message,
           requested: isRequested,
-          actionLabel: 'Refill',
+          actionLabel: isInsufficientFixed ? 'Check supply' : 'Refill',
         };
       });
+  }
+
+  #courseNotices(medications, timeZone, now, doseCounts = new Map()) {
+    const notices = [];
+    for (const med of medications) {
+      const counts = doseCounts.get(med.id) ?? null;
+      const remainingDoses = this.#remainingCountForMed(med, counts, timeZone, now);
+      const ev = evaluatePrescription(med, {
+        remainingScheduledDoses: remainingDoses,
+        takenDosesCount: counts?.taken ?? 0,
+        timeZone,
+        now,
+      });
+      if (ev.needsEndingSoonNotice) {
+        notices.push({
+          medicationId: med.id,
+          name: med.name,
+          dose: med.dose ?? null,
+          type: ev.needsContinuationPrompt ? 'course_ending_tomorrow' : 'course_ending_soon',
+          title: ev.endsTomorrow ? `${med.name} course ends tomorrow` : `${med.name} course ending soon`,
+          message: ev.continuationPrompt?.message || ev.statusMessage,
+          courseDaysRemaining: ev.courseDaysRemaining,
+          endsOn: ev.endsOn,
+          continuationPrompt: ev.continuationPrompt,
+        });
+      } else if (ev.needsDurationConfirmation) {
+        notices.push({
+          medicationId: med.id,
+          name: med.name,
+          dose: med.dose ?? null,
+          type: 'duration_unconfirmed',
+          title: `Confirm ${med.name} duration`,
+          message: 'Please provide the prescribed number of days or confirm if this is an ongoing medicine.',
+        });
+      }
+    }
+    return notices;
   }
 
   /* ── doses ─────────────────────────────────────────────────────── */
@@ -333,11 +476,19 @@ export class MedicationService {
   /* ── medications ───────────────────────────────────────────────── */
 
   async listMedications(memberId) {
+    const { timeZone } = await this.#context(memberId);
     const now = this.now();
-    const [medications, requested] = await Promise.all([
-      this.medicationRepo.listMedications(memberId, now),
+    const expired = await this.medicationRepo.completeExpiredMedications(now, memberId);
+    await this.notifyCompletedCourses(expired);
+
+    const [allMedRows, requested, doseCounts] = await Promise.all([
+      this.medicationRepo.listMedications(memberId, now, { includeInactive: true }),
       this.medicationRepo.listOpenRefillMedicationIds(memberId),
+      this.medicationRepo.getDoseCountsByMedication(memberId, now, localDate(timeZone, now)),
     ]);
+    const medications = allMedRows.filter((m) => m.status === 'active' && (!m.endAt || new Date(m.endAt) > now));
+    const completedRows = allMedRows.filter((m) => m.status === 'completed' || m.status === 'expired' || (m.endAt && new Date(m.endAt) <= now));
+
     // medicines that were saved without a tablet count get the usual pack size from the AI, once
     const missing = medications.filter((m) => !m.details?.noCount && !m.details?.supply?.remaining && m.details?.supply?.remaining !== 0
       && !(this.packTried.get(m.id) > Date.now() - 600_000)).slice(0, 6);
@@ -350,8 +501,20 @@ export class MedicationService {
         } catch { /* the count stays unknown; it is tried again later */ }
       }));
     }
-    const mapped = medications.map((med) => medicationDto(med, { refillRequested: requested.has(med.id), now }));
-    return { items: mapped, medications: mapped };
+    const mapMed = (med, inactive = false) => {
+      const counts = doseCounts.get(med.id) ?? null;
+      const remainingDoses = inactive ? 0 : this.#remainingCountForMed(med, counts, timeZone, now);
+      return medicationDto(med, {
+        refillRequested: requested.has(med.id),
+        now,
+        timeZone,
+        remainingScheduledDoses: remainingDoses,
+        takenDosesCount: counts?.taken ?? 0,
+      });
+    };
+    const mapped = medications.map((med) => mapMed(med, false));
+    const completedCourses = completedRows.map((med) => mapMed(med, true));
+    return { items: mapped, medications: mapped, completedCourses };
   }
 
   // A medicine saved with no tablet count: ask the AI for the usual pack size so the person never has to type it
@@ -362,20 +525,56 @@ export class MedicationService {
   }
 
   async createMedication(memberId, input, { skipSupplyLookup = false } = {}) {
-    const { schedule, purpose, startedAt, endsOn, ...base } = input;
+    const {
+      schedule, purpose, startedAt, startedOn, endsOn,
+      durationDays, courseType, durationConfirmed, prescribedQuantity,
+      ...base
+    } = input;
+    const { timeZone } = await this.#context(memberId);
+    const now = this.now();
+    const startDate = startedOn || localDate(timeZone, startedAt ?? now);
+    const effectiveEndDate = endsOn || (durationDays ? addDays(startDate, durationDays - 1) : null);
+    const effectiveDurationDays = durationDays
+      ?? (effectiveEndDate ? Math.max(1, (diffDaysYmd(startDate, effectiveEndDate) ?? 0) + 1) : null);
+    const resolvedCourseType = effectiveEndDate ? 'fixed' : (courseType ?? 'unconfirmed');
+    const isConfirmed = Boolean(effectiveEndDate || durationConfirmed || resolvedCourseType === 'ongoing');
+
     let { supply } = input;
+    if (supply === undefined && prescribedQuantity != null) {
+      supply = { remaining: prescribedQuantity, perDose: 1, unit: 'tablet' };
+    }
     if (supply === undefined && !skipSupplyLookup) supply = await this.#estimatedSupply(input.name, input.dose);
+
+    const prescription = {
+      courseType: resolvedCourseType,
+      durationConfirmed: isConfirmed,
+      ...(effectiveDurationDays != null ? { durationDays: effectiveDurationDays } : {}),
+      startedOn: startDate,
+      ...(effectiveEndDate ? { endsOn: effectiveEndDate } : {}),
+      ...(prescribedQuantity != null
+        ? { prescribedQuantity }
+        : (supply?.remaining != null ? { prescribedQuantity: supply.remaining } : {})),
+    };
+
     const details = Object.fromEntries(
-      Object.entries({ schedule, supply, purpose }).filter(([, value]) => value !== undefined),
+      Object.entries({ schedule, supply, purpose, prescription }).filter(([, value]) => value !== undefined),
     );
+    const effectiveStartAt = startedAt ?? (startedOn ? startOfLocalDay(startedOn, timeZone) : now);
     const record = await this.clinicalService.addMedication(memberId, {
       ...base,
-      startedAt: startedAt?.toISOString(),
+      startedAt: effectiveStartAt.toISOString(),
       details,
     });
-    if (endsOn) await this.medicationRepo.setMedicationEnd(memberId, record.id, endOfLocalDay(endsOn, (await this.#context(memberId)).timeZone));
-    const dto = medicationDto({ ...record, startAt: record.startAt, details });
-    if (dto.tracksStock && dto.supply?.daysLeft != null && dto.supply.daysLeft <= REFILL_ALERT_DAYS) {
+    let finalEndAt = null;
+    if (effectiveEndDate) {
+      finalEndAt = endOfLocalDay(effectiveEndDate, timeZone);
+      await this.medicationRepo.setMedicationEnd(memberId, record.id, finalEndAt);
+    }
+    const dto = medicationDto(
+      { ...record, status: 'active', startAt: record.startAt, endAt: finalEndAt, details },
+      { now, timeZone },
+    );
+    if (dto.needsLowStockWarning || (dto.tracksStock && dto.supply?.daysLeft != null && dto.supply.daysLeft <= REFILL_ALERT_DAYS)) {
       Promise.resolve(this.onLowStock?.(memberId)).catch(() => {});
     }
     return { medication: dto };
@@ -397,29 +596,201 @@ export class MedicationService {
     const existing = await this.medicationRepo.getMedication(memberId, medicationId);
     if (!existing) throw notFound('Medication');
 
+    const now = this.now();
+    const today = localDate(timeZone, now);
+    const prevPresc = existing.details?.prescription ?? {};
+    const startDate = prevPresc.startedOn || localDate(timeZone, new Date(existing.startAt));
+
     const next = {};
     if (patch.schedule) next.schedule = patch.schedule;
     if (patch.supply) next.supply = { ...(existing.details?.supply ?? {}), ...patch.supply };
     if (patch.purpose) next.purpose = patch.purpose;
-    if (patch.endsOn) await this.medicationRepo.setMedicationEnd(memberId, medicationId, endOfLocalDay(patch.endsOn, timeZone));
+
+    let effectiveEndDate = patch.endsOn ?? null;
+    if (!effectiveEndDate && patch.durationDays != null) {
+      effectiveEndDate = addDays(startDate, patch.durationDays - 1);
+    }
+
+    if (effectiveEndDate) {
+      await this.medicationRepo.setMedicationEnd(memberId, medicationId, endOfLocalDay(effectiveEndDate, timeZone));
+      await this.medicationRepo.removeOpenDoses(memberId, medicationId, addDays(effectiveEndDate, 1));
+    }
+
+    if (
+      patch.durationDays != null ||
+      effectiveEndDate != null ||
+      patch.courseType != null ||
+      patch.durationConfirmed != null ||
+      patch.prescribedQuantity != null
+    ) {
+      const nextDuration = patch.durationDays ?? (effectiveEndDate ? Math.max(1, (diffDaysYmd(startDate, effectiveEndDate) ?? 0) + 1) : prevPresc.durationDays);
+      const nextCourseType = effectiveEndDate ? 'fixed' : (patch.courseType ?? prevPresc.courseType ?? 'unconfirmed');
+      next.prescription = {
+        ...prevPresc,
+        courseType: nextCourseType,
+        durationConfirmed: Boolean(effectiveEndDate || patch.durationConfirmed || nextCourseType === 'ongoing' || prevPresc.durationConfirmed),
+        startedOn: startDate,
+        ...(nextDuration != null ? { durationDays: nextDuration } : {}),
+        ...(effectiveEndDate ? { endsOn: effectiveEndDate } : {}),
+        ...(patch.prescribedQuantity != null ? { prescribedQuantity: patch.prescribedQuantity } : {}),
+      };
+    }
 
     const updated = await this.medicationRepo.mergeMedicationDetails(memberId, medicationId, next);
-    const today = localDate(timeZone, this.now());
 
-    if (patch.schedule) {
+    if (patch.schedule || effectiveEndDate) {
       await this.medicationRepo.resetPendingDoses(memberId, medicationId, today);
       await this.medicationRepo.ensureDoses(memberId, today, today, timeZone);
     }
-    if (next.supply) {
-      const { daysLeft } = supplyInfo(updated.details);
-      if (daysLeft == null || daysLeft > REFILL_ALERT_DAYS) {
-        await this.medicationRepo.clearRefillRequest(memberId, medicationId);
-      } else {
-        Promise.resolve(this.onLowStock?.(memberId)).catch(() => {});
-      }
+    const counts = (await this.medicationRepo.getDoseCountsByMedication(memberId, now, today)).get(medicationId) ?? null;
+    const evaluation = evaluatePrescription(updated, {
+      remainingScheduledDoses: this.#remainingCountForMed(updated, counts, timeZone, now),
+      takenDosesCount: counts?.taken ?? 0,
+      timeZone,
+      now,
+    });
+    if (!evaluation.needsLowStockWarning) {
+      await this.medicationRepo.clearRefillRequest(memberId, medicationId);
+    } else {
+      Promise.resolve(this.onLowStock?.(memberId)).catch(() => {});
     }
     const requested = await this.medicationRepo.listOpenRefillMedicationIds(memberId);
-    return { medication: medicationDto(updated, { refillRequested: requested.has(medicationId) }) };
+    return {
+      medication: medicationDto(updated, {
+        refillRequested: requested.has(medicationId),
+        now,
+        timeZone,
+        remainingScheduledDoses: evaluation.remainingScheduledDoses,
+        takenDosesCount: counts?.taken ?? 0,
+      }),
+    };
+  }
+
+  /** Records patient response to course-ending prompt without auto-extending the prescription. */
+  async respondToContinuation(memberId, medicationId, { decision, note = null }) {
+    const { timeZone } = await this.#context(memberId);
+    const existing = await this.medicationRepo.getMedication(memberId, medicationId);
+    if (!existing) throw notFound('Medication');
+
+    const now = this.now();
+    const prevPresc = existing.details?.prescription ?? {};
+    const nextPresc = {
+      ...prevPresc,
+      continuationDecision: {
+        decision,
+        note: note ?? null,
+        decidedAt: now.toISOString(),
+      },
+    };
+    const updated = await this.medicationRepo.mergeMedicationDetails(memberId, medicationId, { prescription: nextPresc });
+    const label = [existing.name, existing.dose].filter(Boolean).join(' ');
+
+    if (decision === 'doctor_advised_continue' || decision === 'consult_doctor') {
+      await this.#notify(memberId, {
+        category: 'medication_reminder',
+        priority: 'high',
+        title: `Updated prescription needed: ${label}`,
+        body: decision === 'consult_doctor'
+          ? `Please consult your prescribing doctor before continuing or stopping ${label}.`
+          : `Please confirm your next medication schedule with your doctor and add the confirmed prescription before new reminders start.`,
+        actionLabel: 'Confirm schedule',
+        sourceType: 'clinical_record',
+        sourceRefId: medicationId,
+        idempotencyKey: `course:${medicationId}:renewal_needed:${decision}:${localDate(timeZone, now)}`,
+        metadata: {
+          phase: 'updated_prescription_needed',
+          medicationId,
+          medicationName: label,
+          decision,
+        },
+      });
+    }
+
+    return {
+      medicationId,
+      decision,
+      autoExtended: false,
+      requiresNewPrescription: decision === 'doctor_advised_continue',
+      doctorConsultRecommended: decision === 'consult_doctor',
+      guidance: decision === 'end_as_prescribed'
+        ? `Your ${label} course will end as prescribed with no extra reminders.`
+        : decision === 'doctor_advised_continue'
+        ? `Please confirm the updated prescription details (duration, dose times, and quantity) before starting new reminders for ${label}.`
+        : `Please contact your prescribing doctor before continuing or stopping ${label}. FitSure will not extend this course automatically.`,
+      medication: medicationDto(updated, { now, timeZone }),
+    };
+  }
+
+  /** Creates a new confirmed prescription schedule only after explicit confirmation. */
+  async renewPrescription(memberId, medicationId, input) {
+    const { timeZone } = await this.#context(memberId);
+    const existing = await this.medicationRepo.getMedication(memberId, medicationId);
+    if (!existing) throw notFound('Medication');
+
+    const now = this.now();
+    const startDate = input.startedOn || localDate(timeZone, input.startedAt ?? now);
+    const effectiveEndDate = input.endsOn || (input.durationDays ? addDays(startDate, input.durationDays - 1) : null);
+    const durationDays = input.durationDays
+      ?? (effectiveEndDate ? Math.max(1, (diffDaysYmd(startDate, effectiveEndDate) ?? 0) + 1) : null);
+    const schedule = input.schedule ?? existing.details?.schedule;
+    const supply = input.supply
+      ? { ...(existing.details?.supply ?? {}), ...input.supply }
+      : (input.prescribedQuantity != null
+        ? { ...(existing.details?.supply ?? {}), remaining: input.prescribedQuantity }
+        : existing.details?.supply);
+
+    const prevHistory = Array.isArray(existing.details?.prescription?.renewalHistory)
+      ? existing.details.prescription.renewalHistory
+      : [];
+    const renewalEntry = {
+      renewedFromMedicationId: existing.id,
+      confirmedAt: now.toISOString(),
+      doctorConfirmed: true,
+      durationDays,
+      endsOn: effectiveEndDate,
+      note: input.note ?? null,
+    };
+
+    // Close prior active course cleanly without disturbing history
+    if (existing.status === 'active') {
+      await this.medicationRepo.setMedicationEnd(memberId, existing.id, now, { stopped: false });
+      await this.medicationRepo.completeExpiredMedications(now, memberId);
+    }
+
+    const created = await this.createMedication(
+      memberId,
+      {
+        name: existing.name,
+        dose: existing.dose ?? undefined,
+        frequency: input.frequency ?? existing.frequency ?? undefined,
+        route: existing.route ?? undefined,
+        rxnormCode: existing.code ?? undefined,
+        startedAt: input.startedAt ?? startOfLocalDay(startDate, timeZone),
+        startedOn: startDate,
+        endsOn: effectiveEndDate ?? undefined,
+        durationDays: durationDays ?? undefined,
+        courseType: effectiveEndDate ? 'fixed' : (input.courseType ?? 'ongoing'),
+        durationConfirmed: true,
+        prescribedQuantity: input.prescribedQuantity ?? supply?.remaining,
+        schedule,
+        supply,
+        purpose: existing.details?.purpose ?? undefined,
+      },
+      { skipSupplyLookup: true },
+    );
+
+    const merged = await this.medicationRepo.mergeMedicationDetails(memberId, created.medication.id, {
+      prescription: {
+        ...created.medication.prescription,
+        renewalHistory: [renewalEntry, ...prevHistory].slice(0, 20),
+        renewedFromId: existing.id,
+      },
+    });
+    await this.ensureDoses(memberId, localDate(timeZone, now), localDate(timeZone, now), timeZone);
+    return {
+      medication: medicationDto(merged, { now, timeZone }),
+      previousMedicationId: existing.id,
+    };
   }
 
   async requestRefill(memberId, medicationId) {

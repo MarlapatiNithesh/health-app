@@ -366,50 +366,76 @@ export function MediBotScreen({ openSosModal }) {
       onResult: (transcript, recognizedTag) => {
         silenceCountRef.current = 0;
         setLiveTranscript('');
-          const cleanedSpeech = String(transcript || '').trim();
-          const nowMs = Date.now();
-          if (cleanedSpeech) {
-            if (cleanedSpeech.toLowerCase() === lastSubmittedRef.current.text && (nowMs - lastSubmittedRef.current.at) < 1600) {
-              setVoicePhase('idle');
-              return;
-            }
-            sendRef.current?.(cleanedSpeech, { fromVoice: true, recognizedTag });
-          } else if (voiceModeRef.current) {
-            startVoiceListen();
+        const cleanedSpeech = String(transcript || '').trim();
+        const meaningful = cleanedSpeech.replace(/[\s\p{P}\p{S}]/gu, '');
+        const nowMs = Date.now();
+        if (cleanedSpeech && meaningful.length >= 2) {
+          if (cleanedSpeech.toLowerCase() === lastSubmittedRef.current.text && (nowMs - lastSubmittedRef.current.at) < 1600) {
+            setVoicePhase('idle');
+            return;
+          }
+          sendRef.current?.(cleanedSpeech, { fromVoice: true, recognizedTag });
+        } else {
+          const promptMsg = 'I did not hear that clearly. Please repeat what you would like help with.';
+          setError(promptMsg);
+          if (voiceModeRef.current) {
+            speakBotTurn({
+              spokenText: promptMsg,
+              langCode: detectedLangRef.current?.code || 'en',
+              langTag: detectedLangRef.current?.tag || 'en-IN',
+              resumeAfter: true,
+            });
           } else {
             setVoicePhase('idle');
           }
-        },
-        onError: (err) => {
-          setLiveTranscript('');
-          if (err?.code === 'permission_denied') {
-            setError('Microphone permission is required for live voice conversation.');
-            voiceModeRef.current = false;
-            setVoiceMode(false);
-            setVoicePhase('idle');
-            return;
-          }
-          if (err?.code === 'backgrounded') {
-            voiceModeRef.current = false;
-            setVoiceMode(false);
-            setVoicePhase('idle');
-            return;
-          }
-          if (err?.code === 'no_speech' && voiceModeRef.current) {
-            silenceCountRef.current += 1;
-            if (silenceCountRef.current <= 5) {
-              clearVoiceTimers();
-              resumeTimerRef.current = setTimeout(() => {
-                if (voiceModeRef.current) startVoiceListen();
-              }, 350);
-              return;
-            }
-            setVoicePhase('idle');
-            return;
-          }
-          if (err?.message) setError(err.message);
+        }
+      },
+      onError: (err) => {
+        setLiveTranscript('');
+        if (err?.code === 'permission_denied') {
+          setError('Microphone permission is required for live voice conversation.');
+          voiceModeRef.current = false;
+          setVoiceMode(false);
           setVoicePhase('idle');
-        },
+          return;
+        }
+        if (err?.code === 'backgrounded') {
+          voiceModeRef.current = false;
+          setVoiceMode(false);
+          setVoicePhase('idle');
+          return;
+        }
+        if ((err?.code === 'no_speech' || err?.code === 'no_match') && voiceModeRef.current) {
+          silenceCountRef.current += 1;
+          if (silenceCountRef.current === 2) {
+            const repeatText = "I didn't catch that clearly. Please speak again whenever you're ready.";
+            setError(repeatText);
+            speakBotTurn({
+              spokenText: repeatText,
+              langCode: detectedLangRef.current?.code || 'en',
+              langTag: detectedLangRef.current?.tag || 'en-IN',
+              resumeAfter: true,
+            });
+            return;
+          }
+          if (silenceCountRef.current <= 5) {
+            clearVoiceTimers();
+            resumeTimerRef.current = setTimeout(() => {
+              if (voiceModeRef.current) startVoiceListen();
+            }, 350);
+            return;
+          }
+          setVoicePhase('idle');
+          return;
+        }
+        if (err?.code === 'no_speech' || err?.code === 'no_match' || err?.code === 'audio_error') {
+          setError("I couldn't catch that clearly. Please tap the mic and speak again.");
+          setVoicePhase('idle');
+          return;
+        }
+        if (err?.message) setError(err.message);
+        setVoicePhase('idle');
+      },
     });
   };
 
@@ -506,13 +532,14 @@ export function MediBotScreen({ openSosModal }) {
                   setDetectedLang(nextLang);
 
                   const contentText = cleanDisplayText(data?.content ?? data?.message ?? '');
+                  const spokenBase = cleanDisplayText(data?.spokenReply || '') || contentText;
                   const nextQuestion = data?.interactiveQuestions?.[0] ?? data?.interactiveQuestion ?? null;
                   const botMsgId = data?.messageId ?? `b-${Date.now()}`;
                   push({
                     id: botMsgId,
                     role: 'assistant',
                     text: contentText,
-                    spokenReply: contentText,
+                    spokenReply: spokenBase,
                     languageCode: nextLang.code,
                     languageTag: nextLang.tag,
                     risk: data?.riskLevel,
@@ -521,8 +548,8 @@ export function MediBotScreen({ openSosModal }) {
                   setQuestion(nextQuestion);
 
                   if (fromVoice || voiceModeRef.current) {
-                    // Speak displayed message cleanly without duplicating the question if already present in contentText
-                    let toSpeak = contentText;
+                    // Speak equivalent complete reply + follow-up question cleanly
+                    let toSpeak = spokenBase;
                       const qText = String(nextQuestion?.question || nextQuestion?.title || '').trim();
                       const normSpoken = toSpeak.toLowerCase().replace(/[^a-z0-9\u0900-\u0DFF]+/g, ' ');
                       const normQ = qText.toLowerCase().replace(/[^a-z0-9\u0900-\u0DFF]+/g, ' ').trim();

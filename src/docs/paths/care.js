@@ -67,6 +67,14 @@ export const carePaths = {
     delete: op({ summary: 'Remove a medication', tags: T, errors: [404, ...consent], params: [id] }),
   },
   '/me/care/medications/{id}/refill': { post: op({ summary: 'Request a refill for one medication', tags: T, errors: [404, ...consent], params: [id] }) },
+  '/me/care/medications/{id}/continuation': { post: op({
+    summary: 'Record continuation decision when a prescription course nears completion', tags: T, errors: [404, ...consent], params: [id],
+    body: obj({ decision: str({ enum: ['end_as_prescribed', 'doctor_advised_continue', 'consult_doctor'] }), note: str() }, ['decision']),
+  }) },
+  '/me/care/medications/{id}/renew': { post: op({
+    summary: 'Confirm and start a doctor-approved prescription renewal schedule', tags: T, status: 201, errors: [404, ...consent], params: [id],
+    body: obj({ doctorConfirmed: bool(), durationDays: int({ minimum: 1, maximum: 365 }), endsOn: str({ format: 'date' }), courseType: str({ enum: ['fixed', 'ongoing'] }), schedule, supply, prescribedQuantity: num(), note: str() }, ['doctorConfirmed']),
+  }) },
   '/me/care/medications/{id}/adherence': { get: op({
     summary: 'How regularly one medication was taken', tags: T, errors: [404, ...consent], params: [id],
     description: 'Taken and scheduled doses over the last `days` (7 to 90, default 30), from the dose log.',

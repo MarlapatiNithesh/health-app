@@ -34,6 +34,7 @@ import {
 } from './health/healthService';
 import { uploadHealth, refreshAuth } from './health/uploader';
 import { buildBleUnifiedSample } from './health/unifiedHealthEngine';
+import { buildWebCandidates, getDefaultApiHost } from './health/devHost';
 import * as ble from './health/bleService';
 
 LogBox.ignoreAllLogs(true);
@@ -99,49 +100,21 @@ async function popHeadsUpNotification({ title, body, priority = 'normal', catego
         title: title || '⚡ Health Telemetry Update',
         body: body || '',
         data: data || {},
-                priority: Notifications.AndroidNotificationPriority.MAX,
+        ...(Platform.OS === 'android' && Notifications.AndroidNotificationPriority?.MAX
+          ? { priority: Notifications.AndroidNotificationPriority.MAX }
+          : {}),
         color: isCritical ? '#FF0055' : '#00E5FF',
       },
       trigger: null,
-      channelId: isCritical ? 'critical-health-alerts' : 'pacing-health-alerts',
+      ...(Platform.OS === 'android'
+        ? { channelId: isCritical ? 'critical-health-alerts' : 'pacing-health-alerts' }
+        : {}),
     });
     console.log('[App] Heads-up pop notification dispatched to OS lockscreen & tray:', title);
   } catch (e) {
     console.warn('[App] popHeadsUpNotification error:', e?.message);
   }
 }
-
-const extractHost = (val) => {
-  if (!val || typeof val !== 'string') return null;
-  const match = val.match(/^https?:\/\/([^:/]+)/) || val.match(/^([^:/]+)/);
-  const host = match ? match[1] : null;
-  return host && host !== 'localhost' && host !== '127.0.0.1' && host !== '0.0.0.0' ? host : null;
-};
-
-const getDevServerHost = () => {
-  try {
-    const fromPlatform = extractHost(Platform?.constants?.ServerHost) ||
-                         extractHost(NativeModules?.PlatformConstants?.ServerHost);
-    if (fromPlatform) return fromPlatform;
-
-    const fromScript = extractHost(NativeModules?.SourceCode?.scriptURL);
-    if (fromScript) return fromScript;
-
-    const fromDev = extractHost(NativeModules?.DevSettings?.reloadWithLauncherUrl);
-    if (fromDev) return fromDev;
-
-    const expoConstants = NativeModules?.ExponentConstants;
-    const manifest = expoConstants?.manifest || expoConstants?.manifest2;
-    const fromManifest = extractHost(manifest?.debuggerHost || manifest?.extra?.expoClient?.hostUri || manifest?.extra?.expoGo?.debuggerHost);
-    if (fromManifest) return fromManifest;
-
-    return null;
-  } catch {
-    return null;
-  }
-};
-
-const isAndroid = Platform.OS === 'android';
 
 const ALL_HEALTH_METRICS = [
   'steps',
@@ -159,48 +132,7 @@ const ALL_HEALTH_METRICS = [
   'sleep',
 ];
 
-const buildCandidates = () => {
-  const devHost = getDevServerHost();
-  const devMachineIp = process.env.EXPO_PUBLIC_DEV_MACHINE_IP;
-  const envWebUrl = process.env.EXPO_PUBLIC_WEB_URL;
-  const envApiUrl = process.env.EXPO_PUBLIC_API_URL;
-  const envApiWebUrl = envApiUrl ? `${envApiUrl.replace(/\/+$/, '')}/app/` : null;
-
-  const list = [
-    isAndroid ? 'http://127.0.0.1:4000/app/' : null,
-    isAndroid ? 'http://127.0.0.1:5173/' : null,
-    devHost ? `http://${devHost}:4000/app/` : null,
-    devHost ? `http://${devHost}:5173/` : null,
-    devMachineIp && devMachineIp !== devHost && devMachineIp !== 'localhost' && devMachineIp !== '127.0.0.1'
-      ? `http://${devMachineIp}:5173/`
-      : null,
-    devMachineIp && devMachineIp !== devHost && devMachineIp !== 'localhost' && devMachineIp !== '127.0.0.1'
-      ? `http://${devMachineIp}:4000/app/`
-      : null,
-    isAndroid ? 'http://10.0.2.2:5173/' : null,
-    isAndroid ? 'http://10.0.2.2:4000/app/' : null,
-    'http://127.0.0.1:5173/',
-    'http://localhost:5173/',
-    'http://127.0.0.1:4000/app/',
-    'http://localhost:4000/app/',
-    envWebUrl,
-    envApiWebUrl,
-  ];
-
-  return Array.from(new Set(list.filter(Boolean)));
-};
-
-const URL_CANDIDATES = buildCandidates();
-const WEB_URL = URL_CANDIDATES[0];
-const initialDevHost = getDevServerHost();
-const devMachineIp = process.env.EXPO_PUBLIC_DEV_MACHINE_IP;
-const rawApiUrl = process.env.EXPO_PUBLIC_API_URL ? process.env.EXPO_PUBLIC_API_URL.replace(/\/+$/, '') : null;
-const DEFAULT_API_HOST = initialDevHost
-  ? `http://${initialDevHost}:4000`
-  : (devMachineIp && devMachineIp !== 'localhost' && devMachineIp !== '127.0.0.1'
-    ? `http://${devMachineIp}:4000`
-    : (isAndroid ? 'http://127.0.0.1:4000' : 'http://localhost:4000'));
-const API_URL = rawApiUrl || DEFAULT_API_HOST;
+const API_URL = getDefaultApiHost();
 const SYNC_EVERY_MS = 5 * 60 * 1000; // foreground refresh; native OS SDK schedules background work
 const memberStorageKey = (name, memberId) => {
   const safeName = String(name).replace(/[^A-Za-z0-9._-]/g, '_');
@@ -251,7 +183,7 @@ function Shell() {
   const [failed, setFailed] = useState(false);
   const [webKey, setWebKey] = useState(0); // Increment to force WebView reload
   const [urlIndex, setUrlIndex] = useState(0);
-  const activeCandidates = useMemo(() => buildCandidates(), [webKey]);
+  const activeCandidates = useMemo(() => buildWebCandidates(), [webKey]);
   const activeWebUrl = activeCandidates[urlIndex % activeCandidates.length];
 
   const handleUrlFailure = useCallback(() => {
@@ -860,19 +792,24 @@ function Shell() {
                   }
                   await SecureStore.setItemAsync(histKey, JSON.stringify(hist)).catch(() => {});
 
-                  const cleanTitle = String(freshCand.title || 'FitSure Update').replace(/MediBot\s*(?:Care)?[:\-]*/gi, 'FitSure ').replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ').replace(/\s+/g, ' ').trim();
-                  const cleanBody = String(freshCand.body || '').replace(/MediBot/gi, 'FitSure').replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ').replace(/\s+/g, ' ').trim();
-                  const spoken = `${cleanTitle}. ${cleanBody}`.trim();
-                  if (Platform.OS === 'android') {
-                    await require('./modules/fitsure-bluetooth').showActionableNotification({
-                      title: cleanTitle,
-                      body: cleanBody,
-                      doseId: String(freshCand.doseId || freshCand.sourceRefId || freshCand.metadata?.doseId || ''),
-                      notifId: String(freshCand.id || ''),
-                      medName: String(freshCand.metadata?.medication || cleanTitle),
-                      isCritical: isCrit,
-                      spokenText: voiceSettingsRef.current.enabled ? spoken : '',
-                    });
+                const isCourseNotice = ['course_completed', 'course_ending_tomorrow', 'insufficient_supply', 'updated_prescription_needed'].includes(freshCand.metadata?.phase);
+                const isRealDose = (freshCand.category === 'medication_reminder' || freshCand.category === 'chrono_regimen') &&
+                  freshCand.sourceType === 'care_task' &&
+                  freshCand.metadata?.taskKind !== 'meal' &&
+                  !isCourseNotice;
+                const cleanTitle = String(freshCand.title || 'FitSure Update').replace(/MediBot\s*(?:Care)?[:\-]*/gi, 'FitSure ').replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ').replace(/\s+/g, ' ').trim();
+                const cleanBody = String(freshCand.body || '').replace(/MediBot/gi, 'FitSure').replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ').replace(/\s+/g, ' ').trim();
+                const spoken = `${cleanTitle}. ${cleanBody}`.trim();
+                if (Platform.OS === 'android') {
+                  await require('./modules/fitsure-bluetooth').showActionableNotification({
+                    title: cleanTitle,
+                    body: cleanBody,
+                    doseId: isRealDose ? String(freshCand.doseId || freshCand.sourceRefId || freshCand.metadata?.doseId || '') : '',
+                    notifId: String(freshCand.id || ''),
+                    medName: String(freshCand.metadata?.medication || cleanTitle),
+                    isCritical: isCrit,
+                    spokenText: voiceSettingsRef.current.enabled ? spoken : '',
+                  });
                   } else {
                     await popHeadsUpNotification({
                       title: freshCand.title,
@@ -1368,7 +1305,12 @@ function Shell() {
         const p = m.payload || {};
         const d = p.data || {};
         const isCrit = p.priority === 'critical' || p.category === 'emergency_protocol';
-        const doseId = String(d.doseId || d.sourceRefId || d.metadata?.doseId || '');
+        const isCourseNotice = ['course_completed', 'course_ending_tomorrow', 'insufficient_supply', 'updated_prescription_needed'].includes(d.metadata?.phase);
+        const isRealDose = (p.category === 'medication_reminder' || p.category === 'chrono_regimen') &&
+          (d.sourceType === 'care_task' || Boolean(d.doseId || d.metadata?.doseId)) &&
+          d.metadata?.taskKind !== 'meal' &&
+          !isCourseNotice;
+        const doseId = isRealDose ? String(d.doseId || d.sourceRefId || d.metadata?.doseId || '') : '';
         const notifId = String((d.id && !String(d.id).startsWith('dose_')) ? d.id : '');
         const medName = String(d.metadata?.medication || p.title || 'FitSure');
         try {
@@ -1694,11 +1636,44 @@ function Shell() {
   );
 }
 
+class ErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null, resetCount: 0 };
+  }
+
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+
+  componentDidCatch(error, info) {
+    console.error('[FitSure ErrorBoundary]', error?.message || error, info?.componentStack || '');
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <View style={styles.overlay}>
+          <Text style={styles.overlayTitle}>FitSure encountered a screen error</Text>
+          <Text style={styles.overlaySub}>{String(this.state.error?.message || this.state.error)}</Text>
+          <TouchableOpacity
+            style={styles.retryBtn}
+            onPress={() => this.setState((s) => ({ error: null, resetCount: s.resetCount + 1 }))}
+          >
+            <Text style={styles.retryBtnText}>Reload FitSure</Text>
+          </TouchableOpacity>
+        </View>
+      );
+    }
+    return <Shell key={this.state.resetCount} />;
+  }
+}
+
 // ─── App root ─────────────────────────────────────────────────────────────────
 export default function App() {
   return (
     <SafeAreaProvider>
-      <Shell />
+      <ErrorBoundary />
     </SafeAreaProvider>
   );
 }

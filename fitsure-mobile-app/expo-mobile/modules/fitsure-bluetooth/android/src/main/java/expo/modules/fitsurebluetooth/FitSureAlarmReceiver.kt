@@ -222,11 +222,11 @@ class FitSureAlarmReceiver : BroadcastReceiver() {
         .setAutoCancel(true)
       if (contentPi != null) builder.setContentIntent(contentPi)
 
-      val canActDirectly = doseId.isNotEmpty() || notifId.isNotEmpty()
-      if (canActDirectly) {
+      val isDoseActionable = doseId.isNotEmpty()
+      if (isDoseActionable) {
         val labelName = medName.ifBlank { title }
 
-        // Action 1: Direct "Mark Taken" (no app launch)
+        // Action 1: Mark as Taken
         val takeIntent = Intent(ctx, FitSureActionReceiver::class.java).apply {
           action = FitSureActionReceiver.ACTION_DOSE_TAKE
           putExtra(FitSureActionReceiver.EXTRA_NOTIF_INT_ID, notifIntId)
@@ -237,9 +237,9 @@ class FitSureAlarmReceiver : BroadcastReceiver() {
         val takePi = PendingIntent.getBroadcast(
           ctx, notifIntId * 10 + 1, takeIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        builder.addAction(0, "Mark Taken", takePi)
+        builder.addAction(0, "Mark as Taken", takePi)
 
-        // Action 2: Snooze 15m (no app launch)
+        // Action 2: Remind Me Later (Snooze 15m)
         val snoozeIntent = Intent(ctx, FitSureActionReceiver::class.java).apply {
           action = FitSureActionReceiver.ACTION_DOSE_SNOOZE
           putExtra(FitSureActionReceiver.EXTRA_NOTIF_INT_ID, notifIntId)
@@ -250,26 +250,20 @@ class FitSureAlarmReceiver : BroadcastReceiver() {
         val snoozePi = PendingIntent.getBroadcast(
           ctx, notifIntId * 10 + 2, snoozeIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        builder.addAction(0, "Snooze 15m", snoozePi)
+        builder.addAction(0, "Remind Me Later", snoozePi)
 
-        // Action 3: Voice / Text Reply ("taken" / "snooze" / "skip") directly from notification shade
-        val remoteInput = RemoteInput.Builder(FitSureActionReceiver.KEY_TEXT_REPLY)
-          .setLabel("Say or type 'taken' or 'snooze'")
-          .build()
-        val replyIntent = Intent(ctx, FitSureActionReceiver::class.java).apply {
-          action = FitSureActionReceiver.ACTION_VOICE_REPLY
+        // Action 3: Skip dose directly
+        val skipIntent = Intent(ctx, FitSureActionReceiver::class.java).apply {
+          action = FitSureActionReceiver.ACTION_DOSE_SKIP
           putExtra(FitSureActionReceiver.EXTRA_NOTIF_INT_ID, notifIntId)
           putExtra(FitSureActionReceiver.EXTRA_DOSE_ID, doseId)
           putExtra(FitSureActionReceiver.EXTRA_NOTIF_ID, notifId)
           putExtra(FitSureActionReceiver.EXTRA_MED_NAME, labelName)
         }
-        val replyPi = PendingIntent.getBroadcast(
-          ctx, notifIntId * 10 + 3, replyIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+        val skipPi = PendingIntent.getBroadcast(
+          ctx, notifIntId * 10 + 3, skipIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val replyAction = NotificationCompat.Action.Builder(0, "Speak / Reply", replyPi)
-          .addRemoteInput(remoteInput)
-          .build()
-        builder.addAction(replyAction)
+        builder.addAction(0, "Skip", skipPi)
       }
 
       val notifTag = when {
@@ -315,11 +309,11 @@ class FitSureAlarmReceiver : BroadcastReceiver() {
           FitSurePrefs.markSemanticShown(appCtx, "dose:$doseId")
         }
         val lang = FitSurePrefs.getVoiceLang(appCtx)
-        val body = medNote.ifBlank { "Time to take $medName. Tap Mark Taken or reply 'taken'." }
+        val body = medNote.ifBlank { "Time to take your medicine: $medName." }
         showActionableNotification(
           ctx = appCtx,
           notifIntId = notifIntId,
-          title = "FitSure · $medName due",
+          title = "Time to take your medicine: $medName.",
           body = body,
           doseId = doseId,
           medName = medName,
@@ -357,13 +351,23 @@ class FitSureAlarmReceiver : BroadcastReceiver() {
                 val title = n.optString("title", "FitSure Update")
                 val body = n.optString("body", "")
                 val meta = n.optJSONObject("metadata")
-                val sourceRefId = n.optString("sourceRefId", "").ifBlank { meta?.optString("doseId", "") ?: "" }
-                if (sourceRefId.isNotBlank() && FitSurePrefs.isDoseResolved(appCtx, sourceRefId)) {
+                val sourceType = n.optString("sourceType", "")
+                val phase = meta?.optString("phase", "") ?: ""
+                val isRealDose = (category == "medication_reminder" || category == "chrono_regimen") &&
+                  sourceType == "care_task" &&
+                  meta?.optString("taskKind", "") != "meal" &&
+                  phase !in listOf("course_completed", "course_ending_tomorrow", "insufficient_supply", "updated_prescription_needed")
+                val doseRefId = if (isRealDose) {
+                  n.optString("sourceRefId", "").ifBlank { meta?.optString("doseId", "") ?: "" }
+                } else {
+                  ""
+                }
+                if (doseRefId.isNotBlank() && FitSurePrefs.isDoseResolved(appCtx, doseRefId)) {
                   FitSurePrefs.markNotifIdShown(appCtx, id)
                   continue
                 }
-                val semKey = if (sourceRefId.isNotBlank() && (category == "medication_reminder" || category == "chrono_regimen")) {
-                  "dose:$sourceRefId"
+                val semKey = if (doseRefId.isNotBlank()) {
+                  "dose:$doseRefId"
                 } else {
                   "cat:$category:${title.lowercase()}"
                 }
@@ -375,7 +379,7 @@ class FitSureAlarmReceiver : BroadcastReceiver() {
                   notifIntId = 3000 + ((id.hashCode() and 0x7fffffff) % 4000),
                   title = title.replace(Regex("MediBot\\s*(?:Care)?", RegexOption.IGNORE_CASE), "FitSure"),
                   body = body.replace(Regex("MediBot", RegexOption.IGNORE_CASE), "FitSure"),
-                  doseId = sourceRefId,
+                  doseId = doseRefId,
                   notifId = id,
                   medName = medName.ifBlank { title },
                   isCritical = isCritical,

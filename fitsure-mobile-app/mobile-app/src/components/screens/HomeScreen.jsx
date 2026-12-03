@@ -274,8 +274,12 @@ export function HomeScreen({
       status: 'pending',
       requested: a.requested,
       finished,
-      title: `${tidyLabel(`${a.name} ${a.dose || ''}`)} ${finished ? 'is finished' : 'is running low'}`,
-      subtitle: finished ? 'No tablets left' : `${left != null ? `${left} left · ` : ''}about ${a.daysLeft} day${a.daysLeft === 1 ? '' : 's'}`,
+      title: a.alertType === 'insufficient_supply'
+        ? `${tidyLabel(`${a.name} ${a.dose || ''}`)} supply may be insufficient`
+        : `${tidyLabel(`${a.name} ${a.dose || ''}`)} ${finished ? 'is finished' : 'is running low'}`,
+      subtitle: a.alertType === 'insufficient_supply'
+        ? `${a.availableQuantity ?? left ?? 0} available · ${a.requiredRemainingQuantity ?? '?'} needed for course`
+        : (finished ? 'No tablets left' : `${left != null ? `${left} left · ` : ''}about ${a.daysLeft} day${a.daysLeft === 1 ? '' : 's'}`),
     };
   });
   const alertList = [...attentionItems, ...stockAlerts];

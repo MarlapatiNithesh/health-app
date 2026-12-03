@@ -9,14 +9,18 @@ import { MedicineSafetyValidator } from '../../medibot/services/medicine-safety-
 import { ClinicalDomainEngine, CLINICAL_DOMAINS } from '../../medibot/clinical/clinical-domain-engine.js';
 import { generateTailoredHomeRemedies, generateTailoredAyurvedicCare } from '../../medibot/clinical/home-remedies.js';
 import {
+  buildClarificationPayload,
   detectLanguage,
   detectMultilingualSymptom,
   detectMultilingualRedFlag,
   extractCleanReplyPayload,
+  isUnclearSpeechInput,
   localizeFallbackQuestion,
   localizedEmergencyText,
   toSpokenReply,
 } from './language.js';
+import { evaluatePrescription } from '../../domain/medication.js';
+import { localDate } from '../../util/time.js';
 
 // ── Emergency red-flag patterns ────────────────────────────────────────────────
 const RED_FLAG_ITEMS = [
@@ -32,12 +36,14 @@ const RED_FLAG_ITEMS = [
 
 // ── Intent classification ──────────────────────────────────────────────────────
 const INTENT_MAP = [
-  { intent: 'symptom_report', regex: /\b(?:pain|fever|cough|symptom|ache|sore|dizzy|nausea|hurt|feel\s+(?:sick|bad|ill|unwell)|breathless|swelling|rash|bleed|vomit|diarrhoea|diarrhea|fatigue|tired|weak)\b/i },
-  { intent: 'medication_question', regex: /\b(?:medicine|drug|pill|prescription|dose|dosage|medication|tablet|capsule|take|refill|pharmacy|side effect|interaction)\b/i },
+  { intent: 'symptom_report', regex: /\b(?:pain|fever|cough|symptom|ache|sore|dizzy|nausea|hurt|feel\s+(?:sick|bad|ill|unwell)|breathless|swelling|rash|bleed|vomit|diarrhoea|diarrhea|fatigue|tired|weak|headache)\b/i },
+  { intent: 'medication_question', regex: /\b(?:medicine|drug|pill|prescription|dose|dosage|medication|tablet|capsule|take|refill|pharmacy|side effect|interaction|course|expired|remaining)\b/i },
+  { intent: 'nutrition_question', regex: /\b(?:food|meal|eat|ate|breakfast|lunch|dinner|snack|diet|nutrition|calorie|protein|carb|fat|fibre|fiber|water|hydration|sugar)\b/i },
+  { intent: 'exercise_question', regex: /\b(?:exercise|workout|walk|walking|run|running|yoga|gym|fitness|stretch|steps|active|cycling)\b/i },
   { intent: 'factual_record_query', regex: /\b(?:record|history|diagnosis|condition|allergy|allergies|blood\s+group|profile)\b/i },
-  { intent: 'health_trend_question', regex: /\b(?:trend|heart\s+rate|hrv|sleep|spo2|oxygen|activity|steps|calories|wearable|tracker)\b/i },
+  { intent: 'health_trend_question', regex: /\b(?:trend|heart\s+rate|hrv|sleep|spo2|oxygen|activity|tracker|wearable)\b/i },
   { intent: 'document_question', regex: /\b(?:document|file|report|test|lab|result|scan|x-ray|mri|upload|pdf)\b/i },
-  { intent: 'general_health_question', regex: /\b(?:diet|exercise|healthy|nutrition|workout|wellness)\b/i },
+  { intent: 'general_health_question', regex: /\b(?:healthy|wellness|sleep|stress|routine)\b/i },
 ];
 
 // Maximum prior encounters to show in session memory
@@ -152,6 +158,42 @@ export class ChatService {
       role: 'user',
       content: message,
     });
+
+    // ── Step 2b: Handle unclear or noisy speech/text without guessing ──────────
+    if (isUnclearSpeechInput(message)) {
+      const clarify = buildClarificationPayload(detectedLang.code);
+      const assistantMsg = await this.encounterRepo.appendMessage(encounterId, patientId, {
+        role: 'assistant',
+        content: clarify.message,
+        latencyMs: Date.now() - startTime,
+        meta: {
+          clarificationNeeded: true,
+          languageCode: detectedLang.code,
+          languageTag: detectedLang.tag,
+          spokenReply: clarify.spokenReply,
+          interactiveQuestion: clarify.followUp,
+          interactiveQuestions: [clarify.followUp],
+          isComplete: false,
+        },
+      });
+      return ClinicalTriageMapper.toChatResponseDto({
+        encounterId,
+        role: 'assistant',
+        content: clarify.message,
+        spokenReply: clarify.spokenReply,
+        languageCode: detectedLang.code,
+        languageTag: detectedLang.tag,
+        languageName: detectedLang.name,
+        riskLevel: 'low',
+        status: 'in_progress',
+        messageId: assistantMsg.id,
+        latencyMs: Date.now() - startTime,
+        interactiveQuestion: clarify.followUp,
+        interactiveQuestions: [clarify.followUp],
+        assessmentComplete: false,
+        isComplete: false,
+      });
+    }
 
     // ── Step 3: Emergency red-flag screen (runs BEFORE anything else) ──────────
     const redFlagMatch = this.#screenRedFlags(message);
@@ -651,7 +693,8 @@ STRICT RULES:
       });
     }
 
-    // ── Non-symptom inquiries (General RAG / LLM Conversation) ─────────────────
+    // ── Non-symptom inquiries (Food, Medicine, Exercise, Records — identical in text & voice) ──
+    const detectedIntent = this.#classifyIntent(message);
     const nextField = updatedSymptomState?.pendingField ?? null;
     const assessmentComplete = Boolean(updatedSymptomState?.assessmentComplete);
 
@@ -672,6 +715,7 @@ STRICT RULES:
       liveLifestyle,
       detectedLang,
       voiceMode,
+      detectedIntent,
     );
 
     // ── Step 10: Build message history (windowed) ──────────────────────────────
@@ -736,6 +780,9 @@ STRICT RULES:
         assessmentComplete,
         symptomState: updatedSymptomState,
         langCode: detectedLang.code,
+        intent: detectedIntent,
+        message,
+        liveLifestyle,
       }
     );
     let messageText = parsedLlm.messageText;
@@ -1122,15 +1169,19 @@ STRICT RULES:
   // ── Private: live nutrition & medication adherence context ──────────────────
 
   async #fetchLiveLifestyleContext(patientId) {
-    const startOfDay = new Date();
-    startOfDay.setHours(0, 0, 0, 0);
-    const endOfDay = new Date(startOfDay.getTime() + 24 * 60 * 60_000);
-    const [nutritionDay, doses, vitalsRows, medsRows] = await Promise.all([
+    const now = new Date();
+    let timeZone = 'Asia/Kolkata';
+    if (this.pool) {
+      const tzRow = await this.pool.query('SELECT timezone FROM members WHERE id = $1', [patientId]).catch(() => ({ rows: [] }));
+      timeZone = tzRow.rows?.[0]?.timezone || timeZone;
+    }
+    const today = localDate(timeZone, now);
+    const [nutritionDay, doses, vitalsRows, medsRows, activePrescriptions] = await Promise.all([
       typeof this.nutritionService?.getDay === 'function'
-        ? this.nutritionService.getDay(patientId).catch(() => null)
+        ? this.nutritionService.getDay(patientId, today).catch(() => null)
         : null,
       typeof this.medicationRepo?.listDoses === 'function'
-        ? this.medicationRepo.listDoses(patientId, { from: startOfDay.toISOString(), to: endOfDay.toISOString() }).catch(() => [])
+        ? this.medicationRepo.listDoses(patientId, today).catch(() => [])
         : [],
       this.pool
         ? this.pool.query(
@@ -1148,12 +1199,24 @@ STRICT RULES:
             [patientId],
           ).then((r) => r.rows).catch(() => [])
         : [],
+      typeof this.medicationRepo?.listMedications === 'function'
+        ? this.medicationRepo.listMedications(patientId, now).catch(() => [])
+        : [],
     ]);
+    const prescriptions = (Array.isArray(activePrescriptions) ? activePrescriptions : []).map((med) => ({
+      id: med.id,
+      name: med.name,
+      dose: med.dose ?? null,
+      frequency: med.frequency ?? null,
+      ...evaluatePrescription(med, { timeZone, now }),
+    }));
     return {
+      timeZone,
       nutritionDay,
       doses: Array.isArray(doses) ? doses : [],
       recentVitals: Array.isArray(vitalsRows) ? vitalsRows : [],
       savedMeds: Array.isArray(medsRows) ? medsRows : [],
+      prescriptions,
     };
   }
 
@@ -1216,13 +1279,25 @@ STRICT RULES:
     liveLifestyle = null,
     detectedLang = { code: 'en', tag: 'en-IN', name: 'English' },
     voiceMode = false,
+    detectedIntent = 'general_health_question',
   ) {
     // ── Patient 360 clinical context ────────────────────────────────────────────
     const conditions = (context.activeConditions || [])
       .map((c) => `${c.name}${c.code ? ` (${c.code})` : ''}`)
       .join(', ') || 'None recorded';
 
+    const rxLines = (liveLifestyle?.prescriptions || []).map((p) => {
+      const parts = [
+        `${p.name}${p.dose ? ` ${p.dose}` : ''}`,
+        p.frequency || null,
+        p.courseDaysRemaining != null ? `${p.courseDaysRemaining}d course left (ends ${p.endsOn})` : (p.durationConfirmed ? 'ongoing' : 'duration unconfirmed'),
+        p.availableQuantity != null ? `${p.availableQuantity} left` : null,
+        p.stockStatus,
+      ].filter(Boolean);
+      return parts.join(' · ');
+    });
     const mergedMeds = [
+      ...rxLines,
       ...(context.activeMedications || []).map((m) => `${m.name}${m.dose ? ` ${m.dose}` : ''}${m.frequency ? `, ${m.frequency}` : ''}`),
       ...(liveLifestyle?.savedMeds || []).map((m) => `${m.name}${m.dose ? ` ${m.dose}` : ''}${m.notes ? ` (${m.notes})` : ''}`),
     ];
@@ -1376,7 +1451,7 @@ You are talking with the patient in ${langObj.name}. Ask the single most helpful
 Respond in valid JSON ONLY:
 {
   "message": "[Empathetic conversational reply + single question in ${langObj.name}. Simple words, no raw JSON or internal notes.]",
-  "spokenReply": "[Same message in natural spoken sentences in ${langObj.name} without markdown symbols.]",
+  "spokenReply": "[Exact natural spoken equivalent of message in ${langObj.name} without markdown symbols. Never abbreviate away key facts or the question.]",
   "followUp": {
     "type": "single_choice" | "multi_choice" | "yes_no" | "scale" | "text" | "number" | "date",
     "field": "${nextField || 'symptom'}",
@@ -1385,22 +1460,28 @@ Respond in valid JSON ONLY:
   },
   "isComplete": false
 }`
-  : `--- CONVERSATION RESPONSE ---
-Respond warmly and clearly in ${langObj.name} based only on real verified records and what the user asked.
+  : `--- CONVERSATION RESPONSE (${detectedIntent}) ---
+Use the SAME intelligent conversational logic whether the user typed or spoke (${voiceMode ? 'voice' : 'text'}).
+${detectedIntent === 'medication_question' ? 'Topic: Medicines & prescriptions. Cite their real prescription schedule/duration/supply above. Ask a relevant follow-up if needed, and never advise extending/changing/stopping a prescription on your own.' : detectedIntent === 'nutrition_question' ? 'Topic: Food, meals & nutrition. Cite their live calorie/macro targets and today meals above, give practical guidance, and include a helpful follow-up question with options when clarifying.' : detectedIntent === 'exercise_question' ? 'Topic: Exercise & activity. Cite recorded steps/conditions above, give safe guidance, and include a helpful follow-up question with options.' : 'Respond warmly and clearly in ' + langObj.name + ' based only on real verified records and what the user asked.'}
 Respond in valid JSON ONLY:
 {
   "message": "[Clean, warm, well-formatted answer in ${langObj.name} with short headings/bullets if helpful. Never include debug text.]",
-  "spokenReply": "[Exact natural spoken equivalent of message in ${langObj.name} without markdown punctuation.]",
-  "followUp": null,
+  "spokenReply": "[Exact natural spoken equivalent of message in ${langObj.name} containing the same full information and follow-up question, without markdown punctuation.]",
+  "followUp": {
+    "type": "single_choice",
+    "field": "followup_topic",
+    "question": "[Optional helpful contextual follow-up question in ${langObj.name}, or omit/null if none needed]",
+    "options": ["2 to 4 clear short clickable options in ${langObj.name}"]
+  },
   "isComplete": true
 }`}
 ════════════════════════════════════════════════════════════════════════════════`;
   }
 
   // ── Helper: Parse LLM Response and Construct Dynamic Question ────────────
-  #parseLlmResponseAndFollowUp(content = '', { nextField, isSymptomIntent, assessmentComplete, symptomState = {}, langCode = 'en' } = {}) {
+  #parseLlmResponseAndFollowUp(content = '', { nextField, isSymptomIntent, assessmentComplete, symptomState = {}, langCode = 'en', intent = 'general_health_question', message = '', liveLifestyle = null } = {}) {
     const extracted = extractCleanReplyPayload(content);
-    let messageText = extracted.message;
+    const messageText = extracted.message;
     const spokenReply = extracted.spokenReply;
     let interactiveQuestion = null;
     let isComplete = assessmentComplete;
@@ -1409,8 +1490,9 @@ Respond in valid JSON ONLY:
       interactiveQuestion = {
         id: extracted.followUp.id || `q-${extracted.followUp.field || nextField || Date.now()}`,
         type: extracted.followUp.type || 'single_choice',
-        field: extracted.followUp.field || nextField,
+        field: extracted.followUp.field || nextField || 'followup_topic',
         question: extracted.followUp.question,
+        title: extracted.followUp.question,
         options: Array.isArray(extracted.followUp.options) ? extracted.followUp.options.map(String) : [],
         scale: extracted.followUp.scale || null,
         placeholder: extracted.followUp.placeholder || '',
@@ -1426,6 +1508,15 @@ Respond in valid JSON ONLY:
       if (!interactiveQuestion && interactiveQuestions.length > 0) {
         interactiveQuestion = interactiveQuestions[0];
       }
+    } else if (!isSymptomIntent && !interactiveQuestion) {
+      const topicFollowUp = this.#buildContextualTopicFollowUp(intent, message, liveLifestyle, langCode);
+      if (topicFollowUp) {
+        interactiveQuestion = topicFollowUp;
+        interactiveQuestions = [topicFollowUp];
+        isComplete = false;
+      }
+    } else if (interactiveQuestion) {
+      interactiveQuestions = [interactiveQuestion];
     } else if (isComplete) {
       interactiveQuestion = null;
       interactiveQuestions = [];
@@ -1438,6 +1529,54 @@ Respond in valid JSON ONLY:
       interactiveQuestion,
       interactiveQuestions,
       isComplete: Boolean(isComplete),
+    };
+  }
+
+  #buildContextualTopicFollowUp(intent, message = '', liveLifestyle = null, langCode = 'en') {
+    const qMap = {
+      medication_question: {
+        en: {
+          question: 'Would you like to check a specific medicine, dose schedule, or prescription duration?',
+          options: ['Check my today doses', 'Check remaining tablets & days', 'Side effects or food rule', 'Ask doctor about continuing'],
+        },
+        hi: {
+          question: 'क्या आप किसी दवा का समय, बची हुई मात्रा या कोर्स के दिन देखना चाहते हैं?',
+          options: ['आज की दवा का समय देखें', 'बची हुई गोलियां और दिन देखें', 'खाने से पहले या बाद नियम', 'दवा जारी रखने पर डॉक्टर से सलाह'],
+        },
+      },
+      nutrition_question: {
+        en: {
+          question: 'Which meal or nutrition goal would you like help with next?',
+          options: ['Breakfast ideas', 'Lunch or dinner balance', 'Today calories & protein left', 'Foods to limit for my health'],
+        },
+        hi: {
+          question: 'आप किस भोजन या पोषण लक्ष्य के बारे में जानना चाहते हैं?',
+          options: ['नाश्ते का विकल्प', 'दोपहर या रात का भोजन', 'आज की बची कैलोरी और प्रोटीन', 'सेहत के हिसाब से परहेज'],
+        },
+      },
+      exercise_question: {
+        en: {
+          question: 'What kind of activity are you planning today?',
+          options: ['15–20 min gentle walk', 'Home stretching / yoga', 'How hard was my workout?', 'Felt dizzy or tired while walking'],
+        },
+        hi: {
+          question: 'आज आप किस तरह का व्यायाम करना चाहते हैं?',
+          options: ['15–20 मिनट की हल्की सैर', 'घर पर स्ट्रेचिंग / योग', 'मेरा आज का स्टेप गोल', 'चलते समय थकान या चक्कर'],
+        },
+      },
+    };
+    const pack = qMap[intent];
+    if (!pack) return null;
+    // Skip redundant follow-up on pure greetings or if user already asked a very specific lookup
+    if (String(message || '').trim().length < 3) return null;
+    const localized = pack[langCode] || pack.en;
+    return {
+      id: `q-${intent}-${Date.now()}`,
+      type: 'single_choice',
+      field: `${intent}_followup`,
+      question: localized.question,
+      title: localized.question,
+      options: localized.options,
     };
   }
 

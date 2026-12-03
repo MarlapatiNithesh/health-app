@@ -1,70 +1,16 @@
 // health/uploader.js — uploads phone health and BLE wearable data to the backend
 // Includes persistent offline queue (SecureStore) and automatic retry on transient failure.
-import { NativeModules, Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
+import { buildApiCandidates } from './devHost';
 
 const QUEUE_KEY = 'health_offline_upload_queue_v1';
 const MAX_QUEUED_SAMPLES = 500;
 let memoryQueueFallback = [];
 
-const extractHost = (val) => {
-  if (!val || typeof val !== 'string') return null;
-  const match = val.match(/^https?:\/\/([^:/]+)/) || val.match(/^([^:/]+)/);
-  const host = match ? match[1] : null;
-  return host && host !== 'localhost' && host !== '127.0.0.1' && host !== '0.0.0.0' ? host : null;
-};
-
-const getDevServerHost = () => {
-  try {
-    const fromPlatform = extractHost(Platform?.constants?.ServerHost) ||
-                         extractHost(NativeModules?.PlatformConstants?.ServerHost);
-    if (fromPlatform) return fromPlatform;
-
-    const fromScript = extractHost(NativeModules?.SourceCode?.scriptURL);
-    if (fromScript) return fromScript;
-
-    const fromDev = extractHost(NativeModules?.DevSettings?.reloadWithLauncherUrl);
-    if (fromDev) return fromDev;
-
-    const expoConstants = NativeModules?.ExponentConstants;
-    const manifest = expoConstants?.manifest || expoConstants?.manifest2;
-    const fromManifest = extractHost(manifest?.debuggerHost || manifest?.extra?.expoClient?.hostUri || manifest?.extra?.expoGo?.debuggerHost);
-    if (fromManifest) return fromManifest;
-
-    return null;
-  } catch {
-    return null;
-  }
-};
-
 let cachedWorkingBase = null;
 
 async function call(apiBase, token, method, path, body, extraHeaders = {}) {
-  const isAndroid = Platform.OS === 'android';
-  const devHost = getDevServerHost();
-  const validDevHost = devHost && devHost !== 'localhost' && devHost !== '127.0.0.1';
-
-  const candidateSet = new Set();
-  if (cachedWorkingBase) candidateSet.add(cachedWorkingBase);
-  if (validDevHost) candidateSet.add(`http://${devHost}:4000`);
-
-  const devMachineIp = process.env.EXPO_PUBLIC_DEV_MACHINE_IP;
-  if (devMachineIp && devMachineIp !== 'localhost' && devMachineIp !== '127.0.0.1') {
-    candidateSet.add(`http://${devMachineIp}:4000`);
-  }
-
-  if (isAndroid) candidateSet.add('http://127.0.0.1:4000');
-
-  if (apiBase && typeof apiBase === 'string') {
-    const clean = apiBase.trim().replace(/\/+$/, '');
-    if (clean) candidateSet.add(clean);
-  }
-
-  if (isAndroid) candidateSet.add('http://10.0.2.2:4000');
-  candidateSet.add('http://127.0.0.1:4000');
-  candidateSet.add('http://localhost:4000');
-
-  const candidates = Array.from(candidateSet);
+  const candidates = Array.from(new Set([cachedWorkingBase, ...buildApiCandidates(apiBase)].filter(Boolean)));
 
   let lastErr = null;
   for (const base of candidates) {

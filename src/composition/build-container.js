@@ -273,6 +273,7 @@ export function buildContainer(config) {
     caregiverRepo, memberRepo, guardianService, emailService, notificationRepo, notificationService, now: config.now,
   });
   medicationService.onLowStock = (memberId) => guardianAlerts.checkMember(memberId);
+  memberService.onTimezoneChange = (memberId, timeZone) => medicationService.realignForTimezone(memberId, timeZone);
   medicationService.onRefillRequested = async (memberId, medications) => {
     const [accounts, patientName] = await Promise.all([
       caregiverRepo.listGuardianAccounts(memberId),
@@ -307,6 +308,8 @@ export function buildContainer(config) {
   });
   notificationService.onEvaluateTelemetry = (memberId) => guardianService.getWatching(memberId);
   notificationService.getDietDay = (memberId) => nutritionService.getDay(memberId);
+  notificationService.onContinuationDecision = (memberId, medicationId, body) =>
+    medicationService.respondToContinuation(memberId, medicationId, body);
   healthService.notificationDispatchService = notificationService;
 
   // ── controllers ─────────────────────────────────────────────────

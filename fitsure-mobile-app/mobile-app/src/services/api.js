@@ -940,6 +940,16 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(patch),
     }),
+  respondCareMedicationContinuation: (id, payload) =>
+    request(`/me/care/medications/${id}/continuation`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  renewCareMedication: (id, payload) =>
+    request(`/me/care/medications/${id}/renew`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   getCareHistory: (days = 14) => request(`/me/care/history?days=${days}`),
   scanMedicineLabel: (imageFileOrBlob) => {
     const formData = new FormData();
