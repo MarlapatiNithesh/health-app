@@ -193,12 +193,67 @@ export class DocumentRepository {
     );
     await this.pool.query(`DELETE FROM extracted_fields WHERE document_id = $2 AND patient_id = $1`, [patientId, documentId]);
     await this.pool.query(
+      `UPDATE health_documents
+          SET meta = COALESCE(meta, '{}'::jsonb) - 'reading',
+              content_text_hash = NULL,
+              content_fingerprint = NULL,
+              error_code = NULL,
+              updated_at = now()
+        WHERE id = $2 AND patient_id = $1 AND deleted_at IS NULL`,
+      [patientId, documentId],
+    );
+    await this.pool.query(
       `UPDATE clinical_records SET deleted_at = now(), updated_at = now()
         WHERE patient_id = $1 AND document_id = $2 AND deleted_at IS NULL`,
       [patientId, documentId],
     );
     globalCache.invalidatePrefix('document:');
     globalCache.invalidatePrefix('documents:');
+  }
+
+  async softDeleteDocument(patientId, documentId) {
+    await this.pool.query(
+      `UPDATE health_documents
+          SET deleted_at = now(), updated_at = now()
+        WHERE id = $2 AND patient_id = $1 AND deleted_at IS NULL`,
+      [patientId, documentId],
+    );
+    globalCache.invalidatePrefix('document:');
+    globalCache.invalidatePrefix('documents:');
+  }
+
+  async findNearDuplicateForPatient(patientId, excludeDocumentId, { textHash = null, contentFingerprint = null, rxSignature = null } = {}) {
+    const candidates = await this.pool.query(
+      `SELECT id, patient_id AS "patientId", doc_type AS "docType",
+              original_filename AS "originalFilename", storage_key AS "storageKey",
+              mime_type AS "mimeType", size_bytes AS "sizeBytes", sha256,
+              document_family_id AS "documentFamilyId", version_number AS "versionNumber",
+              visual_hash AS "visualHash", content_text_hash AS "contentTextHash",
+              content_fingerprint AS "contentFingerprint", revision_of AS "revisionOf",
+              change_classification AS "changeClassification", diff_summary AS "diffSummary",
+              summary, meta, extraction_status AS "extractionStatus",
+              ocr_engine AS "ocrEngine", error_code AS "errorCode", created_at AS "createdAt"
+         FROM health_documents
+        WHERE patient_id = $1
+          AND deleted_at IS NULL
+          AND ($2::uuid IS NULL OR id <> $2::uuid)
+        ORDER BY created_at DESC
+        LIMIT 50`,
+      [patientId, excludeDocumentId ?? null],
+    );
+
+    for (const row of candidates.rows) {
+      if (textHash && row.contentTextHash && row.contentTextHash === textHash) {
+        return DocumentMapper.toDto(row);
+      }
+      if (contentFingerprint && row.contentFingerprint && row.contentFingerprint === contentFingerprint) {
+        return DocumentMapper.toDto(row);
+      }
+      if (rxSignature && row.meta?.reading?.rxSignature && row.meta.reading.rxSignature === rxSignature) {
+        return DocumentMapper.toDto(row);
+      }
+    }
+    return null;
   }
 
   async updateContentTextHash(documentId, textHash) {
@@ -410,8 +465,10 @@ export class DocumentRepository {
   async #hasVectorType() {
     if (this._hasVector !== undefined) return this._hasVector;
     try {
-      const res = await this.pool.query("SELECT 1 FROM pg_type WHERE typname = 'vector'");
-      this._hasVector = res.rowCount > 0;
+      const res = await this.pool.query(
+        "SELECT udt_name FROM information_schema.columns WHERE table_name = 'clinical_embeddings' AND column_name = 'embedding' LIMIT 1",
+      );
+      this._hasVector = res.rows[0]?.udt_name === 'vector';
     } catch {
       this._hasVector = false;
     }

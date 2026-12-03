@@ -109,34 +109,47 @@ export class MedicineVisionClient {
 
   /** Without a photo: how many tablets one normal pack of this medicine holds (an estimate, labelled as one). */
   async packSize({ name, dose = '', form = 'tablet' }) {
-    if (!this.configured) throw new ApplicationError('Medicine lookup is not set up on this server', 503, 'vision_unavailable');
-    const prompt = `A pharmacy sells "${String(name).slice(0, 80)} ${String(dose).slice(0, 40)}" (${form}). How many ${form}s does one normal retail strip or pack of exactly this medicine and strength hold? Answer with the most common pack size. If you do not recognise the medicine or it is a liquid or cream, set known to false and packSize to null. note: one short sentence. Reply with JSON only.`;
-    let response;
-    try {
-      response = await this.fetch(`${this.baseUrl.replace(/\/models$/, '')}/models/${this.model}:generateContent`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-goog-api-key': this.apiKey },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0, maxOutputTokens: 512, responseMimeType: 'application/json', responseSchema: LOOKUP_SCHEMA },
-        }),
-        signal: AbortSignal.timeout(Math.min(this.timeoutMs, 15_000)),
-      });
-    } catch {
-      throw new ApplicationError('The lookup service did not answer in time', 504, 'vision_timeout');
+    if (!this.configured) throw new ApplicationError('Automatic pack lookup is unavailable right now. Please enter the pack count manually.', 503, 'vision_unavailable');
+    const prompt = `A pharmacy sells "${String(name).slice(0, 80)} ${String(dose).slice(0, 40)}" (${form}). How many ${form}s does one normal retail strip or pack of exactly this medicine and strength hold? Answer with the most common pack size in Indian pharmacies (e.g. 10 or 15). If it is a liquid bottle or cream tube, give total ml/g pack size or set known to false if truly unknown. note: one short sentence. Reply with JSON only.`;
+    const packModel = process.env.GEMINI_MODEL || 'gemini-flash-lite-latest';
+    let lastErr = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      let response;
+      try {
+        response = await this.fetch(`${this.baseUrl.replace(/\/models$/, '')}/models/${packModel}:generateContent`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-goog-api-key': this.apiKey },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: prompt }] }],
+            generationConfig: { temperature: 0, maxOutputTokens: 512, responseMimeType: 'application/json', responseSchema: LOOKUP_SCHEMA },
+          }),
+          signal: AbortSignal.timeout(Math.min(this.timeoutMs, 15_000)),
+        });
+      } catch (e) {
+        lastErr = e;
+        if (attempt === 0) { await new Promise((r) => setTimeout(r, 800)); continue; }
+        throw new ApplicationError('The lookup service did not answer in time', 504, 'vision_timeout');
+      }
+      if (!response.ok) {
+        if ((response.status === 429 || response.status === 503) && attempt === 0) {
+          await new Promise((r) => setTimeout(r, 1200));
+          continue;
+        }
+        throw new ApplicationError('The lookup service could not answer', 502, 'vision_failed');
+      }
+      const body = await response.json().catch(() => null);
+      const text = body?.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
+      try {
+        return lookupSchema.parse(JSON.parse(text.replace(/^```(?:json)?|```$/g, '').trim()));
+      } catch {
+        lastErr = new Error('unreadable');
+      }
     }
-    if (!response.ok) throw new ApplicationError('The lookup service could not answer', 502, 'vision_failed');
-    const body = await response.json().catch(() => null);
-    const text = body?.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
-    try {
-      return lookupSchema.parse(JSON.parse(text.replace(/^```(?:json)?|```$/g, '').trim()));
-    } catch {
-      throw new ApplicationError('The lookup service returned an unreadable answer', 502, 'vision_invalid');
-    }
+    throw new ApplicationError('The lookup service returned an unreadable answer', 502, 'vision_invalid');
   }
 
   async analyze({ buffer, mimeType = 'image/jpeg' }) {
-    if (!this.configured) throw new ApplicationError('Medicine reading is not set up on this server', 503, 'vision_unavailable');
+    if (!this.configured) throw new ApplicationError('Automatic medicine strip reading is unavailable right now. Please type the medicine name in Care.', 503, 'vision_unavailable');
     const send = () => this.fetch(`${this.baseUrl.replace(/\/models$/, '')}/models/${this.model}:generateContent`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-goog-api-key': this.apiKey },

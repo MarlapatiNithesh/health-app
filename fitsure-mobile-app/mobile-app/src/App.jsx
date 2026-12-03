@@ -42,14 +42,15 @@ import { OcrScannerModal } from './components/modals/OcrScannerModal';
 import { FhirPdfModal } from './components/modals/FhirPdfModal';
 import { AddMedicineModal } from './components/modals/AddMedicineModal';
 import { LogoutModal } from './components/modals/LogoutModal';
-import { NotificationCenterModal } from './components/screens/NotificationCenterModal';
+import { NotificationCenterModal, isTodayOrActiveEmergency } from './components/screens/NotificationCenterModal';
 import { HeadsUpNotificationBanner } from './components/notifications/HeadsUpNotificationBanner';
 import { VoiceAlertModal } from './components/common/VoiceAlertModal';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { HealthPermissionsModal } from './components/common/HealthPermissionsModal';
 import { AboutYouGate, aboutYouMissing, aboutYouSkipKey } from './components/common/AboutYouGate';
 import { getHealthConsentStorageKeys, getHealthMemberId } from './utils/healthConsent';
-import { api, DATA_CHANGED_EVENT } from './services/api';
+import { api, DATA_CHANGED_EVENT, localDateKey, prefetchEndpoints } from './services/api';
+import { TabActiveContext } from './hooks/useLiveData';
 import { voiceAlertService } from './services/voiceAlertService';
 import { toNative } from './native/nativeBridge';
 
@@ -124,9 +125,15 @@ export default function App() {
   const activeTabId = currentTab === 'home' ? 'today' : currentTab;
   const [openedTabs, setOpenedTabs] = useState({ today: true });
   useEffect(() => { setOpenedTabs((v) => (v[activeTabId] ? v : { ...v, [activeTabId]: true })); }, [activeTabId]);
-  // a tab is built the first time it is opened and then only hidden
+  // a tab is built the first time it is opened and then only hidden (paused from background reload storms)
   const pane = (id, node) => ((openedTabs[id] || activeTabId === id)
-    ? <div key={id} className={activeTabId === id ? '' : 'hidden'}>{node}</div>
+    ? (
+      <div key={id} className={activeTabId === id ? '' : 'hidden'}>
+        <TabActiveContext.Provider value={activeTabId === id && activeScreen === null && !inGuardianShell}>
+          {node}
+        </TabActiveContext.Provider>
+      </div>
+    )
     : null);
   const [showOcrModal, setShowOcrModal] = useState(false);
   const [showPdfModal, setShowPdfModal] = useState(false);
@@ -266,6 +273,21 @@ export default function App() {
     return () => window.removeEventListener('fitsure:trigger-voice-alert', onTriggerVoice);
   }, []);
 
+  // Handle /verify-email?token=<code> links opened directly in the browser or webview
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search || '');
+    const token = params.get('token');
+    if (token && window.location.pathname.includes('verify-email')) {
+      api.verifyEmail(token)
+        .then(() => {
+          if (typeof updateMemberProfile === 'function') updateMemberProfile({ emailVerified: true });
+          window.history.replaceState({}, '', '/app/');
+        })
+        .catch(() => {});
+    }
+  }, []);
+
   // Live notification watcher: deduplicated bell badge + Expo native dose alarms + heads-up banner + bilingual voice readout
   useEffect(() => {
     if (!isAuthenticated || !member?.id || activeScreen !== null || needsAbout || needsGoal) {
@@ -312,9 +334,10 @@ export default function App() {
         ]);
         if (cancelled) return;
         const itemsRaw = (notifRes?.notifications || []).filter(
-          (n) => n.status !== 'suppressed' && n.status !== 'failed'
+          (n) => n.status !== 'suppressed' && n.status !== 'failed' && isTodayOrActiveEmergency(n)
         );
-        const items = inGuardianShell ? itemsRaw.filter((n) => isGuardianPush(n)) : itemsRaw;
+        // Isolate patient notifications from guardian-only notifications in each shell
+        const items = itemsRaw.filter((n) => (inGuardianShell ? isGuardianPush(n) : !isGuardianPush(n)));
         const allMedItems = careRes?.medication?.items || [];
         const dueMeds = allMedItems.filter((d) => d.status === 'due' || d.status === 'overdue');
         const unreadRaw = items.filter((n) => n.status !== 'read' && n.status !== 'dismissed');
@@ -395,20 +418,27 @@ export default function App() {
           const vs = voiceAlertService.getSettings();
           const isPreReminder = dispatched.metadata?.phase === 'pre_reminder';
           const guardianAlert = isGuardianPush(dispatched) || inGuardianShell;
+          const isCritical =
+            dispatched.priority === 'critical' ||
+            dispatched.category === 'emergency_protocol' ||
+            dispatched.category === 'safety_alert' ||
+            dispatched.category === 'health_alert';
           const isVoiceWorthy =
-            !guardianAlert && (
-              dispatched.priority === 'critical' ||
-              dispatched.priority === 'high' ||
-              ['medication_reminder', 'chrono_regimen', 'emergency_protocol', 'safety_alert', 'health_alert', 'nutrition_reminder'].includes(dispatched.category)
-            );
-          const willOpenVoiceModal = Boolean(vs.enabled && vs.autoPlayOnPush && isVoiceWorthy && !isPreReminder);
+            isCritical ||
+            dispatched.priority === 'high' ||
+            ['medication_reminder', 'chrono_regimen', 'emergency_protocol', 'safety_alert', 'health_alert', 'nutrition_reminder'].includes(dispatched.category);
+          const willOpenVoiceModal = Boolean(!guardianAlert && vs.enabled && vs.autoPlayOnPush && isVoiceWorthy && !isPreReminder);
           const bannerPayload = willOpenVoiceModal ? { ...dispatched, __voiceHandledByModal: true } : dispatched;
 
           window.dispatchEvent(new CustomEvent('newLiveNotification', { detail: bannerPayload }));
           if (typeof window !== 'undefined' && 'Notification' in window && window.Notification.permission === 'granted') {
             try { new window.Notification(dispatched.title, { body: dispatched.body, tag: dispatched.sourceRefId ? `dose:${dispatched.sourceRefId}` : dispatched.id }); } catch {}
           }
-          if (vs.enabled && (isPreReminder || guardianAlert)) {
+          if (guardianAlert && vs.enabled && (isCritical || dispatched.priority === 'high' || dispatched.metadata?.spokenMessage)) {
+            voiceAlertService.playChime('emergency');
+            const spoken = dispatched.metadata?.spokenMessage || voiceAlertService.formatNotificationSpeech(dispatched);
+            if (spoken) voiceAlertService.speak(spoken).catch(() => {});
+          } else if (vs.enabled && isPreReminder) {
             voiceAlertService.playChime(voiceTypeForNotif(dispatched));
           } else if (willOpenVoiceModal) {
             openVoiceForNotification(dispatched);
@@ -425,10 +455,66 @@ export default function App() {
 
     const initialTimer = setTimeout(checkAlerts, 800);
     const pollTimer = setInterval(checkAlerts, 20_000);
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') checkAlerts();
+    // Real-time Server-Sent Events subscription so patient and guardian notifications arrive immediately
+    const streamController = new AbortController();
+    let reconnectTimer = null;
+    const connectStream = () => {
+      if (cancelled) return;
+      api.subscribeNotificationStream({
+        signal: streamController.signal,
+        onNotification: (liveNotif) => {
+          if (cancelled || !liveNotif?.id) return;
+          if (inGuardianShell && !isGuardianPush(liveNotif)) return;
+          if (seenNotifIds.current.has(liveNotif.id)) return;
+          seenNotifIds.current.add(liveNotif.id);
+          setUnreadNotifCount((c) => c + 1);
+          window.dispatchEvent(new CustomEvent('fitsure:notifications-updated'));
+
+          const vs = voiceAlertService.getSettings();
+          const guardianAlert = isGuardianPush(liveNotif) || inGuardianShell;
+          const isCritical = liveNotif.priority === 'critical' || liveNotif.category === 'emergency_protocol' || liveNotif.category === 'safety_alert';
+          const willOpenModal = Boolean(!guardianAlert && vs.enabled && vs.autoPlayOnPush && (isCritical || liveNotif.priority === 'high' || ['medication_reminder', 'chrono_regimen', 'nutrition_reminder'].includes(liveNotif.category)));
+
+          window.dispatchEvent(new CustomEvent('newLiveNotification', {
+            detail: willOpenModal ? { ...liveNotif, __voiceHandledByModal: true } : liveNotif,
+          }));
+          if (guardianAlert && vs.enabled && (isCritical || liveNotif.priority === 'high' || liveNotif.metadata?.spokenMessage)) {
+            voiceAlertService.playChime('emergency');
+            const spoken = liveNotif.metadata?.spokenMessage || voiceAlertService.formatNotificationSpeech(liveNotif);
+            if (spoken) voiceAlertService.speak(spoken).catch(() => {});
+          } else if (willOpenModal) {
+            openVoiceForNotification(liveNotif);
+          }
+        },
+        onError: () => {
+          if (!cancelled) reconnectTimer = setTimeout(connectStream, 5000);
+        },
+      }).then(() => {
+        if (!cancelled) reconnectTimer = setTimeout(connectStream, 5000);
+      });
     };
-    const onCareChanged = () => checkAlerts();
+    connectStream();
+
+    let careDebounce = null;
+    const onCareChanged = () => {
+      if (careDebounce) clearTimeout(careDebounce);
+      careDebounce = setTimeout(() => { careDebounce = null; checkAlerts(); }, 250);
+    };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') onCareChanged();
+    };
+    // Silently warm core tab endpoints after Home finishes mounting so tab switches feel instant (<5ms)
+    const prefetchTimer = inGuardianShell ? null : setTimeout(() => {
+      if (cancelled) return;
+      const today = localDateKey();
+      void prefetchEndpoints([
+        '/me/care/plan',
+        '/me/vitals',
+        `/me/records/day?date=${today}`,
+        '/me/identity',
+        '/me/guardians',
+      ]);
+    }, 600);
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener(DATA_CHANGED_EVENT, onCareChanged);
     window.addEventListener('fitsure:care-updated', onCareChanged);
@@ -437,7 +523,11 @@ export default function App() {
     return () => {
       cancelled = true;
       clearTimeout(initialTimer);
+      if (prefetchTimer) clearTimeout(prefetchTimer);
+      if (careDebounce) clearTimeout(careDebounce);
       clearInterval(pollTimer);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      streamController.abort();
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener(DATA_CHANGED_EVENT, onCareChanged);
       window.removeEventListener('fitsure:care-updated', onCareChanged);
@@ -813,6 +903,10 @@ export default function App() {
       <OcrScannerModal
         isOpen={showOcrModal}
         onClose={() => setShowOcrModal(false)}
+        onAddMedicine={() => {
+          setShowOcrModal(false);
+          handleOpenScreen('add_medicine');
+        }}
       />
 
       <FhirPdfModal
@@ -835,6 +929,7 @@ export default function App() {
         isOpen={showNotifications}
         isGuardianMode={inGuardianShell}
         onClose={() => setShowNotifications(false)}
+        onNavigateScreen={handleOpenScreen}
         onOpenSos={() => {
           if (inGuardianShell) {
             setGuardianQuickAction({ ts: Date.now(), type: 'sos' });

@@ -66,6 +66,109 @@ function getAuthToken() {
   return localStorage.getItem('wellness_token') || '';
 }
 
+const memSwrCache = new Map();
+const inFlightGets = new Map();
+const SWR_STORAGE_PREFIX = 'fitsure_swr_v1:';
+
+const swrScope = () => {
+  const t = getAuthToken();
+  return t ? t.slice(-16) : 'anon';
+};
+
+const isCacheableGetEndpoint = (endpoint = '') => {
+  if (!endpoint || endpoint.startsWith('/notifications/stream') || endpoint.includes('/file') || endpoint.includes('/verify-email')) {
+    return false;
+  }
+  return endpoint.startsWith('/me/') || endpoint === '/me/records' || endpoint.startsWith('/notifications') || endpoint.startsWith('/medibot/patients/me') || endpoint.startsWith('/medibot/documents');
+};
+
+function readSwr(endpoint) {
+  const fullKey = `${swrScope()}:${endpoint}`;
+  const mem = memSwrCache.get(fullKey);
+  if (mem !== undefined) return mem;
+  try {
+    const raw = sessionStorage.getItem(`${SWR_STORAGE_PREFIX}${fullKey}`);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw);
+    memSwrCache.set(fullKey, parsed);
+    return parsed;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeSwr(endpoint, value) {
+  const fullKey = `${swrScope()}:${endpoint}`;
+  memSwrCache.set(fullKey, value);
+  try {
+    sessionStorage.setItem(`${SWR_STORAGE_PREFIX}${fullKey}`, JSON.stringify(value));
+  } catch {
+    // Ignore sessionStorage quota overflow cleanly
+  }
+}
+
+export function clearSwrByPrefixes(prefixes = []) {
+  const scopePrefix = `${swrScope()}:`;
+  for (const key of memSwrCache.keys()) {
+    if (!prefixes.length || prefixes.some((p) => key.startsWith(`${scopePrefix}${p}`))) {
+      memSwrCache.delete(key);
+    }
+  }
+  try {
+    const remove = [];
+    for (let i = 0; i < sessionStorage.length; i += 1) {
+      const k = sessionStorage.key(i);
+      if (k && k.startsWith(SWR_STORAGE_PREFIX)) {
+        const rest = k.slice(SWR_STORAGE_PREFIX.length);
+        if (!prefixes.length || prefixes.some((p) => rest.startsWith(`${scopePrefix}${p}`))) {
+          remove.push(k);
+        }
+      }
+    }
+    for (const k of remove) sessionStorage.removeItem(k);
+  } catch {}
+}
+
+function invalidateSwrForMutation(endpoint = '') {
+  if (endpoint.startsWith('/notifications')) {
+    clearSwrByPrefixes(['/notifications']);
+    return;
+  }
+  if (endpoint.startsWith('/me/vitals')) {
+    clearSwrByPrefixes(['/me/vitals', '/me/today', '/me/identity', '/me/nutrition']);
+    return;
+  }
+  if (endpoint.startsWith('/me/nutrition')) {
+    clearSwrByPrefixes(['/me/nutrition', '/me/today', '/me/vitals', '/me/care']);
+    return;
+  }
+  if (endpoint.startsWith('/me/care')) {
+    clearSwrByPrefixes(['/me/care', '/me/today', '/me/identity', '/me/records', '/notifications']);
+    return;
+  }
+  if (endpoint.startsWith('/me/records') || endpoint.startsWith('/medibot/')) {
+    clearSwrByPrefixes(['/me/records', '/me/care', '/me/today', '/me/identity', '/medibot/']);
+    return;
+  }
+  if (endpoint.startsWith('/me/guardians') || endpoint.startsWith('/me/emergency')) {
+    clearSwrByPrefixes([]);
+    return;
+  }
+  clearSwrByPrefixes(['/me/', '/notifications']);
+}
+
+export function getCachedEndpoint(endpoint) {
+  return isCacheableGetEndpoint(endpoint) ? readSwr(endpoint) : undefined;
+}
+
+export async function prefetchEndpoints(endpoints = []) {
+  if (!getAuthToken()) return;
+  for (const ep of endpoints) {
+    if (readSwr(ep) !== undefined) continue;
+    await request(ep).catch(() => null);
+  }
+}
+
 // Access tokens last one hour. A 30-day refresh token quietly gets a new one, so people stay signed in
 // and the phone keeps syncing health data. Many requests can fail at once: they share one refresh.
 let refreshing = null;
@@ -100,91 +203,113 @@ function refreshSession() {
 
 async function request(endpoint, options = {}, retried = false) {
   const token = getAuthToken();
-  const headers = {
-    'Accept': 'application/json',
-    ...(options.headers || {}),
+  const method = String(options.method || 'GET').toUpperCase();
+  const isCoalesceableGet = method === 'GET' && !retried && isCacheableGetEndpoint(endpoint);
+  const flightKey = isCoalesceableGet ? `${token.slice(-16)}:${endpoint}` : null;
+  if (flightKey && inFlightGets.has(flightKey)) {
+    return inFlightGets.get(flightKey);
+  }
+
+  const runFetch = async () => {
+    const headers = {
+      'Accept': 'application/json',
+      ...(options.headers || {}),
+    };
+
+    if (token && !headers['Authorization']) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
+
+    let body = options.body;
+    if (body !== undefined && body !== null && !(body instanceof FormData) && typeof body !== 'string') {
+      body = JSON.stringify(body);
+    }
+
+    if (body && !(body instanceof FormData) && !headers['Content-Type']) {
+      headers['Content-Type'] = 'application/json';
+    }
+
+    let response;
+    try {
+      response = await fetch(`${BASE_URL}${endpoint}`, {
+        ...options,
+        headers,
+        ...(body !== undefined ? { body } : {}),
+      });
+    } catch (networkErr) {
+      if (!retried) {
+        await new Promise((r) => setTimeout(r, 550));
+        return request(endpoint, options, true);
+      }
+      const err = new Error('Could not reach the FitSure server. Check your connection and try again.');
+      err.isNetworkError = true;
+      err.cause = networkErr;
+      throw err;
+    }
+
+    const contentType = response.headers.get('content-type') || '';
+    let data = null;
+    if (contentType.includes('application/json')) {
+      data = await response.json();
+    } else {
+      data = await response.text();
+    }
+    if (response.status === 401 && !retried && !endpoint.startsWith('/auth/') && !endpoint.startsWith('/phone/')) {
+      const fresh = await refreshSession();
+      if (fresh) {
+        const retryHeaders = { ...(options.headers || {}) };
+        delete retryHeaders.Authorization;
+        return request(endpoint, { ...options, headers: retryHeaders }, true);
+      }
+    }
+
+    if (!response.ok) {
+      const errorMsg = data?.error?.message || data?.message || `HTTP error ${response.status}`;
+      const lowerMsg = String(errorMsg).toLowerCase();
+      const isInactiveOrDeleted = response.status === 401 ||
+        (response.status === 403 && (lowerMsg.includes('deleted') || lowerMsg.includes('inactive') || data?.error?.code === 'member_inactive')) ||
+        (response.status === 404 && lowerMsg.includes('user not found'));
+
+      // Auto-clean zombie session if user was deleted or token expired
+      if (isInactiveOrDeleted && !endpoint.startsWith('/phone/')) {
+        try {
+          localStorage.removeItem('wellness_token');
+          localStorage.removeItem('wellness_refresh');
+          localStorage.removeItem('wellness_member');
+          clearSwrByPrefixes([]);
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('auth:expired', { detail: { message: errorMsg } }));
+          }
+        } catch {}
+      }
+
+      const err = new Error(errorMsg);
+      err.status = response.status;
+      err.details = data?.error?.details || data;
+      throw err;
+    }
+
+    if (method === 'GET' && isCacheableGetEndpoint(endpoint) && data && typeof data === 'object') {
+      writeSwr(endpoint, data);
+    }
+
+    // A saved change anywhere (dose taken, reading logged, meal added...) tells the active screen to reload.
+    if (method !== 'GET' && typeof window !== 'undefined') {
+      invalidateSwrForMutation(endpoint);
+      if (endpoint.startsWith('/me') || endpoint.startsWith('/medibot')) {
+        window.dispatchEvent(new CustomEvent(DATA_CHANGED_EVENT, { detail: { endpoint, method } }));
+      }
+    }
+
+    return data;
   };
 
-  if (token && !headers['Authorization']) {
-    headers['Authorization'] = `Bearer ${token}`;
-  }
-
-  let body = options.body;
-  if (body !== undefined && body !== null && !(body instanceof FormData) && typeof body !== 'string') {
-    body = JSON.stringify(body);
-  }
-
-  if (body && !(body instanceof FormData) && !headers['Content-Type']) {
-    headers['Content-Type'] = 'application/json';
-  }
-
-  let response;
-  try {
-    response = await fetch(`${BASE_URL}${endpoint}`, {
-      ...options,
-      headers,
-      ...(body !== undefined ? { body } : {}),
-    });
-  } catch (networkErr) {
-    if (!retried) {
-      await new Promise((r) => setTimeout(r, 550));
-      return request(endpoint, options, true);
-    }
-    const err = new Error('Could not reach the FitSure server. Check your connection and try again.');
-    err.isNetworkError = true;
-    err.cause = networkErr;
-    throw err;
-  }
-
-  const contentType = response.headers.get('content-type') || '';
-  let data = null;
-  if (contentType.includes('application/json')) {
-    data = await response.json();
-  } else {
-    data = await response.text();
-  }
-  if (response.status === 401 && !retried && !endpoint.startsWith('/auth/') && !endpoint.startsWith('/phone/')) {
-    const fresh = await refreshSession();
-    if (fresh) {
-      const retryHeaders = { ...(options.headers || {}) };
-      delete retryHeaders.Authorization;
-      return request(endpoint, { ...options, headers: retryHeaders }, true);
-    }
-  }
-
-  if (!response.ok) {
-    const errorMsg = data?.error?.message || data?.message || `HTTP error ${response.status}`;
-    const lowerMsg = String(errorMsg).toLowerCase();
-    const isInactiveOrDeleted = response.status === 401 || 
-      (response.status === 403 && (lowerMsg.includes('deleted') || lowerMsg.includes('inactive') || data?.error?.code === 'member_inactive')) ||
-      (response.status === 404 && lowerMsg.includes('user not found'));
-    
-    // Auto-clean zombie session if user was deleted or token expired
-    if (isInactiveOrDeleted && !endpoint.startsWith('/phone/')) {
-      try {
-        localStorage.removeItem('wellness_token');
-        localStorage.removeItem('wellness_refresh');
-        localStorage.removeItem('wellness_member');
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new CustomEvent('auth:expired', { detail: { message: errorMsg } }));
-        }
-      } catch {}
-    }
-
-    const err = new Error(errorMsg);
-    err.status = response.status;
-    err.details = data?.error?.details || data;
-    throw err;
-  }
-
-  // A saved change anywhere (dose taken, reading logged, meal added...) tells every open screen to reload,
-  // so Home, Medicines, Health and Meals always show the same numbers.
-  const method = String(options.method || 'GET').toUpperCase();
-  if (method !== 'GET' && typeof window !== 'undefined' && endpoint.startsWith('/me')) {
-    window.dispatchEvent(new CustomEvent(DATA_CHANGED_EVENT, { detail: { endpoint, method } }));
-  }
-
-  return data;
+  if (!flightKey) return runFetch();
+  const promise = runFetch().finally(() => {
+    inFlightGets.delete(flightKey);
+  });
+  inFlightGets.set(flightKey, promise);
+  return promise;
 }
 
 export const DATA_CHANGED_EVENT = 'fitsure:data-changed';
@@ -233,6 +358,24 @@ export const api = {
     request('/auth/login', {
       method: 'POST',
       body: JSON.stringify({ email, password }),
+    }),
+
+  verifyEmail: (token) =>
+    request('/auth/verify-email', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    }),
+
+  resendVerification: (email) =>
+    request('/auth/resend-verification', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    }),
+
+  sendMyVerificationCode: () =>
+    request('/auth/me/verify-email/send', {
+      method: 'POST',
+      body: JSON.stringify({}),
     }),
 
   forgotPassword: (email) =>
@@ -1148,6 +1291,46 @@ export const api = {
       body: payload,
     }),
   getActiveAnomalies: () => request('/wearables/anomalies/active'),
+
+  subscribeNotificationStream: async ({ signal, onNotification, onError } = {}) => {
+    const token = getAuthToken();
+    if (!token) return;
+    const headers = { Accept: 'text/event-stream', Authorization: `Bearer ${token}` };
+    try {
+      const response = await fetch(`${BASE_URL}/notifications/stream`, { method: 'GET', headers, signal });
+      if (!response.ok || !response.body) {
+        throw new Error(`Stream HTTP ${response.status}`);
+      }
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buffer = '';
+      let currentEvent = 'message';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() ?? '';
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line) {
+            currentEvent = 'message';
+            continue;
+          }
+          if (line.startsWith('event:')) {
+            currentEvent = line.slice(6).trim();
+          } else if (line.startsWith('data:') && currentEvent === 'notification') {
+            try {
+              const parsed = JSON.parse(line.slice(5).trim());
+              if (parsed && onNotification) onNotification(parsed);
+            } catch {}
+          }
+        }
+      }
+    } catch (err) {
+      if (err?.name !== 'AbortError' && onError) onError(err);
+    }
+  },
 };
 
 export { wearableApi, getSteps, getSleepAndWorkouts, connectOAuthProvider } from './wearableApi.js';

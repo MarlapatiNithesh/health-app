@@ -328,15 +328,28 @@ describe('without a vision service configured', () => {
     await env.close();
   });
 
-  it('a good photo is refused honestly: no canned plate, no made-up numbers', async () => {
+  it('a good photo is refused honestly: no canned plate, no made-up numbers, and no server jargon', async () => {
     const form = new FormData();
     form.append('image', new Blob([await goodPhoto()], { type: 'image/jpeg' }), 'meal.jpg');
     const res = await fetch(`${env.base}/me/nutrition/scan/photo`, { method: 'POST', headers: { Authorization: `Bearer ${user.token}` }, body: form });
     const body = await res.json();
     assert.equal(res.status, 503);
     assert.equal(body.error.code, 'vision_unavailable');
+    assert.ok(!/GEMINI_API_KEY|on this server|not set up/i.test(body.error.message));
     assert.equal(body.nutrition, undefined);
     assert.equal(body.items, undefined);
+  });
+
+  it('calculates real nutrition from dishHint even when vision key is blank', async () => {
+    const form = new FormData();
+    form.append('image', new Blob([await goodPhoto()], { type: 'image/jpeg' }), 'meal.jpg');
+    form.append('dishHint', 'pumpkin seeds, 1 small bowl');
+    const res = await fetch(`${env.base}/me/nutrition/scan/photo`, { method: 'POST', headers: { Authorization: `Bearer ${user.token}` }, body: form });
+    const body = await res.json();
+    assert.equal(res.status, 200);
+    assert.equal(body.status, 'needs_review');
+    assert.ok(body.nutrition.calories > 100);
+    assert.ok(body.items.some((i) => /pumpkin/i.test(i.name)));
   });
 });
 

@@ -5,12 +5,12 @@
   "dependencies": {
     "@appeeky/expo-healthkit": "^0.4.1",
     "buffer": "^6.0.3",
-    "expo": "~58.1.0",
+    "expo": "~58.1.1",
     "expo-battery": "~58.0.4",
     "expo-build-properties": "~58.0.12",
     "expo-document-picker": "~58.0.5",
     "expo-image-picker": "~58.0.10",
-    "expo-notifications": "~58.1.10",
+    "expo-notifications": "~58.1.11",
     "expo-secure-store": "~58.0.3",
     "expo-sensors": "~58.0.5",
     "expo-status-bar": "~58.0.5",
@@ -21,12 +21,14 @@
     "react-native-webview": "14.0.1"
   },
   "scripts": {
-    "start": "node ../scripts/sync-dev-ip.js && expo start -c",
-    "start:go": "node ../scripts/sync-dev-ip.js && expo start --go -c",
+    "start": "node ../scripts/sync-dev-ip.js && expo start --localhost -c",
+    "start:lan": "node ../scripts/sync-dev-ip.js && expo start -c",
+    "start:go": "node ../scripts/sync-dev-ip.js && expo start --go --localhost -c",
     "start:tunnel": "node ../scripts/sync-dev-ip.js && expo start --tunnel -c",
     "android": "node ../scripts/sync-dev-ip.js && expo run:android",
     "ios": "node ../scripts/sync-dev-ip.js && expo run:ios",
-    "web": "expo start -c --web"
+    "web": "expo start -c --web",
+    "doctor": "npx --yes expo-doctor"
   },
   "private": true,
   "devDependencies": {

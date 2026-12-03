@@ -41,7 +41,7 @@ export function VitalsScreen({ openLogVitals, onOpenScreen }) {
       api.getVitalsSeries('distance', 'D').catch(() => null),
     ]);
     return { vitals, today, stats, day, bp, glucose, phone: phone?.connection ?? phone?.data ?? null, devices, calToday: calSeries?.summary?.headline ?? null, distToday: distSeries?.summary?.headline ?? null };
-  });
+  }, [], { cacheKey: 'vitals_screen_overview' });
 
   const vitals = data?.vitals ?? null;
   const today = data?.today ?? null;

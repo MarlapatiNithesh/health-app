@@ -174,6 +174,8 @@ export default function GuardianDashboardScreen({
     try {
       await api.assistedTakeDose(selectedPatientId, doseId);
       showToast('Marked dose taken & reassured patient');
+      window.dispatchEvent(new CustomEvent('fitsure:care-updated'));
+      window.dispatchEvent(new CustomEvent('fitsure:notifications-updated'));
       await selectPatient(selectedPatientId);
     } catch (err) {
       showToast(err?.message || 'Could not update dose');
@@ -188,6 +190,7 @@ export default function GuardianDashboardScreen({
     try {
       await api.assistedCompleteMeal(selectedPatientId, mealId);
       showToast('Meal check-in recorded');
+      window.dispatchEvent(new CustomEvent('fitsure:notifications-updated'));
       await selectPatient(selectedPatientId);
     } catch (err) {
       showToast(err?.message || 'Could not record meal');
@@ -269,6 +272,7 @@ export default function GuardianDashboardScreen({
   const latestSos = overview?.alerts?.latestSos ?? null;
   const meds = overview?.medications?.items ?? [];
   const doses = overview?.medications?.doses ?? [];
+  const pendingRx = overview?.medications?.pendingPrescriptions ?? [];
   const lowStock = overview?.medications?.lowStock ?? [];
   const mealTasks = overview?.meals?.tasks ?? [];
   const vitals = overview?.vitals ?? {};
@@ -743,7 +747,26 @@ export default function GuardianDashboardScreen({
                   <div className="p-4 rounded-3xl bg-white shadow-soft border border-black/5 space-y-2">
                     <h3 className="text-xs font-black text-mutedText uppercase tracking-wide">{patient.name}&apos;s Medicine Schedule</h3>
                     {doses.length === 0 ? (
-                      <p className="text-xs text-mutedText">No scheduled doses today.</p>
+                      <div className="space-y-1.5">
+                        <p className="text-xs text-mutedText">
+                          {pendingRx.length > 0
+                            ? `${patient.name} uploaded a prescription; waiting for them to confirm medicines in My Records.`
+                            : 'No scheduled doses today.'}
+                        </p>
+                        {pendingRx.map((rx, idx) => (
+                          <div key={rx.documentId || idx} className="p-2.5 rounded-2xl bg-amber-50/70 border border-amber-200 text-xs space-y-1">
+                            <p className="font-bold text-charcoal">{rx.title || 'Uploaded Prescription'}{rx.date ? ` · ${rx.date}` : ''}</p>
+                            {rx.pendingMedicines.length > 0 && (
+                              <p className="text-[10px] text-amber-900">
+                                Pending confirmation: {rx.pendingMedicines.map((m) => `${m.name}${m.strength ? ` ${m.strength}` : ''}`).join(', ')}
+                              </p>
+                            )}
+                            {rx.pendingMedicines.length === 0 && rx.unclear?.length > 0 && (
+                              <p className="text-[10px] text-amber-900">{rx.unclear.join('; ')}</p>
+                            )}
+                          </div>
+                        ))}
+                      </div>
                     ) : (
                       doses.map((d) => (
                         <div key={d.id} className="flex items-center justify-between p-2.5 rounded-2xl bg-appBg border border-black/5 gap-2">
@@ -850,6 +873,11 @@ export default function GuardianDashboardScreen({
                       <h3 className="text-xs font-black text-mutedText uppercase tracking-wide">Medicine Stock & Refill</h3>
                       <span className="text-[10px] font-bold text-mutedText">{meds.length} Active</span>
                     </div>
+                    {meds.length === 0 && pendingRx.length > 0 && (
+                      <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-2xl p-2.5">
+                        {patient.name} has {pendingRx.length} uploaded prescription{pendingRx.length === 1 ? '' : 's'} not yet confirmed into active medicines.
+                      </p>
+                    )}
                     {meds.map((m) => {
                       const days = m.supply?.daysLeft;
                       const isLow = days != null && days <= 7;

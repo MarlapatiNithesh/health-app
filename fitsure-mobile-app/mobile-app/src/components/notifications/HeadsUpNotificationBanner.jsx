@@ -39,6 +39,8 @@ export function HeadsUpNotificationBanner({ onOpenNotificationCenter, onActionCl
             }),
           );
         } catch {}
+      } else if (voiceText && (notif.priority === 'critical' || notif.category === 'emergency_protocol' || notif.category === 'safety_alert' || notif.metadata?.type?.startsWith('guardian_'))) {
+        voiceAlertService.speak(voiceText).catch(() => {});
       }
 
       if (dismissTimer) clearTimeout(dismissTimer);

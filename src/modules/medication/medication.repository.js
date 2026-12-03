@@ -3,7 +3,12 @@ import { TASK_SELECT } from '../dashboard/task.repository.js';
 
 
 const MEDICATION_SELECT = `
-  id, name, dose, frequency, route, code, status, start_at AS "startAt", end_at AS "endAt", details
+  id, name, dose, frequency, route, code, status,
+  units_per_pack AS "unitsPerPack", prescribed_quantity AS "prescribedQuantity",
+  remaining_units::float8 AS "remainingUnits", unit_label AS "unitLabel",
+  duration_days AS "durationDays", course_type AS "courseType",
+  document_id AS "documentId",
+  start_at AS "startAt", end_at AS "endAt", details
 `;
 
 const DECREMENT_SUPPLY_SQL = `
@@ -15,9 +20,14 @@ const DECREMENT_SUPPLY_SQL = `
                - CASE WHEN jsonb_typeof(details #> '{supply,perDose}') = 'number'
                       THEN (details #>> '{supply,perDose}')::numeric ELSE 1 END,
              0))),
+         remaining_units = GREATEST(
+           COALESCE(remaining_units, (details #>> '{supply,remaining}')::numeric)
+             - CASE WHEN jsonb_typeof(details #> '{supply,perDose}') = 'number'
+                    THEN (details #>> '{supply,perDose}')::numeric ELSE 1 END,
+           0),
          updated_at = now()
    WHERE id = $1 AND patient_id = $2
-     AND jsonb_typeof(details #> '{supply,remaining}') = 'number'`;
+     AND (jsonb_typeof(details #> '{supply,remaining}') = 'number' OR remaining_units IS NOT NULL)`;
 
 /** Medicines (clinical_records), their dose tasks, refill requests and adherence. */
 export class MedicationRepository {
@@ -48,6 +58,7 @@ export class MedicationRepository {
                   (d.day::date + s.slot_time::time) AT TIME ZONE $4::text AS due_at,
                   'dose:' || cr.id || ':' || d.day::date || ':' || s.slot_time AS source_key
              FROM clinical_records cr
+             JOIN members m ON m.id = cr.patient_id
             CROSS JOIN LATERAL (
               SELECT e AS entry,
                      CASE WHEN e ->> 'time' ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$' THEN e ->> 'time' END AS slot_time
@@ -72,6 +83,8 @@ export class MedicationRepository {
               AND cr.status = 'active' AND cr.deleted_at IS NULL
               AND s.slot_time IS NOT NULL
               AND cr.start_at < (($3::date + 1)::timestamp AT TIME ZONE $4::text)
+              AND ((d.day::date + s.slot_time::time) AT TIME ZONE $4::text) >= cr.start_at
+              AND (m.last_login_at IS NULL OR (m.last_login_at AT TIME ZONE $4::text)::date <> d.day::date OR ((d.day::date + s.slot_time::time) AT TIME ZONE $4::text) >= m.last_login_at)
               AND (cr.end_at IS NULL OR cr.end_at >= ($2::date)::timestamp AT TIME ZONE $4::text)
               AND (cr.end_at IS NULL OR ((d.day::date + s.slot_time::time) AT TIME ZONE $4::text) <= cr.end_at)
          ) slot
@@ -115,22 +128,41 @@ export class MedicationRepository {
   }
 
   // Marks the dose taken and draws down the medication's remaining supply in
-  // one transaction. A repeat call finds the dose already done and changes nothing.
+  // one atomic SQL statement (1 DB round-trip instead of BEGIN/2xUPDATE/COMMIT).
   async takeDose(memberId, doseId, takenAt) {
-    return withTransaction(this.pool, async (client) => {
-      const { rows } = await client.query(
-        `UPDATE care_tasks
+    const { rows } = await this.pool.query(
+      `WITH updated AS (
+         UPDATE care_tasks
             SET status = 'done', completed_at = $3, metadata = metadata - 'snoozedUntil', updated_at = now()
           WHERE member_id = $1 AND id = $2 AND kind = 'medication' AND status <> 'done'
-          RETURNING ${TASK_SELECT}`,
-        [memberId, doseId, takenAt],
-      );
-      const dose = rows[0] ?? null;
-      if (dose?.metadata?.medicationId) {
-        await client.query(DECREMENT_SUPPLY_SQL, [dose.metadata.medicationId, memberId]);
-      }
-      return { dose, transitioned: Boolean(dose) };
-    });
+          RETURNING ${TASK_SELECT}
+       ),
+       dec AS (
+         UPDATE clinical_records cr
+            SET details = jsonb_set(
+                  cr.details, '{supply,remaining}',
+                  to_jsonb(GREATEST(
+                    (cr.details #>> '{supply,remaining}')::numeric
+                      - CASE WHEN jsonb_typeof(cr.details #> '{supply,perDose}') = 'number'
+                             THEN (cr.details #>> '{supply,perDose}')::numeric ELSE 1 END,
+                    0))),
+                remaining_units = GREATEST(
+                  COALESCE(cr.remaining_units, (cr.details #>> '{supply,remaining}')::numeric)
+                    - CASE WHEN jsonb_typeof(cr.details #> '{supply,perDose}') = 'number'
+                           THEN (cr.details #>> '{supply,perDose}')::numeric ELSE 1 END,
+                  0),
+                updated_at = now()
+           FROM updated u
+          WHERE (u.metadata ->> 'medicationId') ~* '^[0-9a-f-]{36}$'
+            AND cr.id = (u.metadata ->> 'medicationId')::uuid
+            AND cr.patient_id = $1
+            AND (jsonb_typeof(cr.details #> '{supply,remaining}') = 'number' OR cr.remaining_units IS NOT NULL)
+       )
+       SELECT * FROM updated`,
+      [memberId, doseId, takenAt],
+    );
+    const dose = rows[0] ?? null;
+    return { dose, transitioned: Boolean(dose) };
   }
 
   async skipDose(memberId, doseId, client = this.pool) {
@@ -178,10 +210,12 @@ export class MedicationRepository {
                AND cr.patient_id = ct.member_id
                AND cr.record_type = 'medication'
         WHERE ct.kind = 'medication' AND ct.status = 'pending'
+          AND ct.for_date = timezone(COALESCE(NULLIF(m.timezone, ''), 'Asia/Kolkata'), $1::timestamptz)::date
           AND ct.due_at <= $1::timestamptz
           AND ct.due_at > $1::timestamptz - make_interval(mins => $2::int)
           AND COALESCE(m.care_settings #>> '{missedDose,enabled}', 'true') <> 'false'
           AND m.status = 'active'
+          AND (m.last_login_at IS NULL OR (m.last_login_at AT TIME ZONE COALESCE(NULLIF(m.timezone, ''), 'Asia/Kolkata'))::date <> ct.for_date OR ct.due_at >= m.last_login_at)
           AND (cr.id IS NULL OR (cr.status = 'active' AND cr.deleted_at IS NULL AND (cr.end_at IS NULL OR cr.end_at >= ct.due_at)))
         ORDER BY ct.due_at
         LIMIT $3`,
@@ -213,19 +247,11 @@ export class MedicationRepository {
     await client.query(
       `UPDATE notifications
           SET status = 'suppressed',
+              read_at = COALESCE(read_at, now()),
               metadata = COALESCE(metadata, '{}'::jsonb) || '{"suppressReason":"dose_resolved"}'::jsonb,
               updated_at = now()
         WHERE member_id = $1 AND source_type = 'care_task' AND source_ref_id = $2
           AND status NOT IN ('dismissed', 'suppressed')`,
-      [memberId, doseId],
-    );
-    await client.query(
-      `UPDATE notifications
-          SET status = 'read',
-              read_at = COALESCE(read_at, now()),
-              updated_at = now()
-        WHERE member_id = $1 AND source_type = 'care_task' AND source_ref_id = $2
-          AND status IN ('enqueued', 'sent', 'delivered')`,
       [memberId, doseId],
     );
   }
@@ -284,24 +310,24 @@ export class MedicationRepository {
    * future doses past end_at, suppresses open notifications, and clears refill requests.
    */
   async completeExpiredMedications(now, memberId = null) {
-    return withTransaction(this.pool, async (client) => {
-      const { rows: expired } = await client.query(
-        `UPDATE clinical_records
-            SET status = 'completed',
-                updated_at = now()
-          WHERE record_type = 'medication'
-            AND status = 'active'
-            AND deleted_at IS NULL
-            AND end_at IS NOT NULL
-            AND end_at <= $1::timestamptz
-            AND ($2::uuid IS NULL OR patient_id = $2::uuid)
-          RETURNING id, patient_id AS "patientId", name, dose, frequency, start_at AS "startAt", end_at AS "endAt", details`,
-        [now, memberId],
-      );
-      if (expired.length === 0) return [];
+    const { rows: expired } = await this.pool.query(
+      `UPDATE clinical_records
+          SET status = 'completed',
+              updated_at = now()
+        WHERE record_type = 'medication'
+          AND status = 'active'
+          AND deleted_at IS NULL
+          AND end_at IS NOT NULL
+          AND end_at <= $1::timestamptz
+          AND ($2::uuid IS NULL OR patient_id = $2::uuid)
+        RETURNING id, patient_id AS "patientId", name, dose, frequency, start_at AS "startAt", end_at AS "endAt", details`,
+      [now, memberId],
+    );
+    if (expired.length === 0) return [];
 
-      const ids = expired.map((m) => m.id);
-      const { rows: deletedDoses } = await client.query(
+    const ids = expired.map((m) => m.id);
+    const [{ rows: deletedDoses }] = await Promise.all([
+      this.pool.query(
         `DELETE FROM care_tasks
           WHERE kind = 'medication'
             AND status = 'pending'
@@ -309,28 +335,28 @@ export class MedicationRepository {
             AND due_at > $2::timestamptz
           RETURNING id`,
         [ids, now],
-      );
-      const deletedDoseIds = deletedDoses.map((d) => String(d.id));
-      if (deletedDoseIds.length > 0) {
-        await client.query(
-          `UPDATE notifications
-              SET status = 'suppressed',
-                  metadata = COALESCE(metadata, '{}'::jsonb) || '{"suppressReason":"prescription_completed"}'::jsonb,
-                  updated_at = now()
-            WHERE source_type = 'care_task'
-              AND source_ref_id = ANY($1::text[])
-              AND status IN ('scheduled', 'enqueued')`,
-          [deletedDoseIds],
-        );
-      }
-      await client.query(
+      ),
+      this.pool.query(
         `DELETE FROM care_tasks
           WHERE kind = 'refill'
             AND (metadata ->> 'medicationId') = ANY($1::text[])`,
         [ids],
+      ),
+    ]);
+    const deletedDoseIds = deletedDoses.map((d) => String(d.id));
+    if (deletedDoseIds.length > 0) {
+      await this.pool.query(
+        `UPDATE notifications
+            SET status = 'suppressed',
+                metadata = COALESCE(metadata, '{}'::jsonb) || '{"suppressReason":"prescription_completed"}'::jsonb,
+                updated_at = now()
+          WHERE source_type = 'care_task'
+            AND source_ref_id = ANY($1::text[])
+            AND status IN ('scheduled', 'enqueued')`,
+        [deletedDoseIds],
       );
-      return expired;
-    });
+    }
+    return expired;
   }
 
   /** Re-aligns uncompleted doses from `fromDate` forward when a user changes timezones. */
@@ -393,12 +419,31 @@ export class MedicationRepository {
   }
 
   async mergeMedicationDetails(patientId, medicationId, patch, client = this.pool) {
+    const supply = patch.supply ?? {};
+    const presc = patch.prescription ?? {};
     const { rows } = await client.query(
       `UPDATE clinical_records
-          SET details = details || $3::jsonb, updated_at = now()
+          SET details = details || $3::jsonb,
+              units_per_pack = COALESCE($4::int, units_per_pack),
+              prescribed_quantity = COALESCE($5::int, prescribed_quantity),
+              remaining_units = COALESCE($6::numeric, remaining_units),
+              unit_label = COALESCE($7::text, unit_label),
+              duration_days = COALESCE($8::int, duration_days),
+              course_type = COALESCE($9::text, course_type),
+              updated_at = now()
         WHERE patient_id = $1 AND id = $2 AND record_type = 'medication' AND deleted_at IS NULL
         RETURNING ${MEDICATION_SELECT}`,
-      [patientId, medicationId, JSON.stringify(patch)],
+      [
+        patientId,
+        medicationId,
+        JSON.stringify(patch),
+        supply.unitsPerPack ?? null,
+        presc.prescribedQuantity ?? null,
+        supply.remaining ?? null,
+        supply.unit ?? null,
+        presc.durationDays ?? null,
+        presc.courseType ?? null,
+      ],
     );
     return rows[0] ?? null;
   }

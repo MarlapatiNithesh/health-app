@@ -42,10 +42,7 @@ export class DashboardService {
       tasks,
       readings,
       totals,
-      weeklySteps,
-      weeklyCalories,
-      weeklyDistance,
-      weeklyHydration,
+      weeklyAll,
       refillAlerts,
       nextAppointment,
       nutritionDay,
@@ -56,10 +53,14 @@ export class DashboardService {
       this.taskRepo.listTasksForDate(memberId, date),
       this.vitalsRepo.getPlanState(memberId, metrics, date),
       this.vitalsRepo.getDayTotalsForMetrics(memberId, date, ['steps', 'hydration', 'calories', 'distance', 'sleep', 'active_minutes']),
-      this.vitalsRepo.getDailyTotals(memberId, weekStart, date, 'steps'),
-      this.vitalsRepo.getDailyTotals(memberId, weekStart, date, 'calories'),
-      this.vitalsRepo.getDailyTotals(memberId, weekStart, date, 'distance'),
-      this.vitalsRepo.getDailyTotals(memberId, weekStart, date, 'hydration'),
+      this.vitalsRepo.getDailyTotalsByMetrics
+        ? this.vitalsRepo.getDailyTotalsByMetrics(memberId, weekStart, date, ['steps', 'calories', 'distance', 'hydration'])
+        : Promise.all([
+            this.vitalsRepo.getDailyTotals(memberId, weekStart, date, 'steps'),
+            this.vitalsRepo.getDailyTotals(memberId, weekStart, date, 'calories'),
+            this.vitalsRepo.getDailyTotals(memberId, weekStart, date, 'distance'),
+            this.vitalsRepo.getDailyTotals(memberId, weekStart, date, 'hydration'),
+          ]).then(([steps, calories, distance, hydration]) => new Map([['steps', steps], ['calories', calories], ['distance', distance], ['hydration', hydration]])),
       this.medicationService.getRefillAlerts(memberId, timeZone),
       this.appointmentService.getNextAppointment(memberId, timeZone),
       this.nutritionService ? this.nutritionService.getDay(memberId, date) : null,
@@ -67,6 +68,10 @@ export class DashboardService {
       this.vitalsRepo.getLatest(memberId, ['heart_rate', 'resting_heart_rate'], { source: 'any' }),
       this.vitalsRepo.getPhoneHealthAccess(memberId),
     ]);
+    const weeklySteps = weeklyAll.get('steps') ?? new Map();
+    const weeklyCalories = weeklyAll.get('calories') ?? new Map();
+    const weeklyDistance = weeklyAll.get('distance') ?? new Map();
+    const weeklyHydration = weeklyAll.get('hydration') ?? new Map();
 
     const doses = tasks.filter((t) => t.kind === 'medication').map((t) => doseDto(t, { timeZone, now }));
     const planItems = evaluatePlan(settings.dailyPlan, readings, { now, timeZone });

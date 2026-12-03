@@ -164,7 +164,8 @@ export class RecordsRepository {
               d.document_date::text AS "documentDate",
               (d.uploaded_at AT TIME ZONE $4)::date::text AS "filedDate",
               to_char(d.uploaded_at AT TIME ZONE $4, 'HH24:MI') AS "filedTime",
-              d.summary, d.meta, d.extraction_status AS "extractionStatus"
+              d.summary, d.meta, d.extraction_status AS "extractionStatus",
+              d.error_code AS "errorCode", d.ocr_engine AS "ocrEngine"
          FROM health_documents d
         WHERE d.patient_id = $1 AND d.deleted_at IS NULL
           AND (d.uploaded_at AT TIME ZONE $4)::date BETWEEN $2::date AND $3::date
@@ -181,12 +182,38 @@ export class RecordsRepository {
       `SELECT d.id, d.doc_type AS "docType", COALESCE(d.title, d.original_filename) AS title,
               COALESCE(d.document_date, (d.uploaded_at AT TIME ZONE 'UTC')::date)::text AS "documentDate",
               (d.uploaded_at AT TIME ZONE $3)::date::text AS "filedDate",
-              d.meta -> 'reading' AS reading
+              d.meta -> 'reading' AS reading,
+              d.extraction_status AS "extractionStatus",
+              d.summary,
+              d.error_code AS "errorCode",
+              d.ocr_engine AS "ocrEngine"
          FROM health_documents d
         WHERE d.id = $2 AND d.patient_id = $1 AND d.deleted_at IS NULL`,
       [patientId, documentId, timeZone],
     );
-    return rows[0] ?? null;
+    if (rows[0]) return rows[0];
+
+    const dupRes = await this.pool.query(
+      `SELECT p.id, p.doc_type AS "docType", COALESCE(p.title, p.original_filename) AS title,
+              COALESCE(p.document_date, (p.uploaded_at AT TIME ZONE 'UTC')::date)::text AS "documentDate",
+              (p.uploaded_at AT TIME ZONE $3)::date::text AS "filedDate",
+              p.meta -> 'reading' AS reading,
+              p.extraction_status AS "extractionStatus",
+              p.summary,
+              p.error_code AS "errorCode",
+              p.ocr_engine AS "ocrEngine",
+              true AS "isDuplicate"
+         FROM health_documents d
+         JOIN health_documents p
+           ON p.id::text = (d.diff_summary ->> 'parentDocumentId')
+          AND p.patient_id = $1
+          AND p.deleted_at IS NULL
+        WHERE d.id = $2
+          AND d.patient_id = $1
+          AND d.change_classification = 'EXACT_DUPLICATE'`,
+      [patientId, documentId, timeZone],
+    );
+    return dupRes.rows[0] ?? null;
   }
 
   async setDocumentReading(patientId, documentId, reading) {

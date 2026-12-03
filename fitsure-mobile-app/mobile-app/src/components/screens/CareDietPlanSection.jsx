@@ -19,7 +19,7 @@ const SHORT_TIME = (hhmm) => {
   return `${h12}:${String(m).padStart(2, '0')} ${suffix}`;
 };
 
-export function CareDietPlanSection({ onToast }) {
+export function CareDietPlanSection({ onToast, onOpenScreen }) {
   const [open, setOpen] = useState(true);
   const [modalOpen, setModalOpen] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
@@ -199,9 +199,25 @@ export function CareDietPlanSection({ onToast }) {
   const targetKcal = Math.round(energy.targetKcal ?? dietPlan.calorieTarget ?? 0);
   const pct = targetKcal > 0 ? Math.min(100, Math.round((consumedKcal / targetKcal) * 100)) : 0;
 
-  const loggedByType = new Set(
-    (day?.sections ?? []).filter((s) => (s.meals?.length ?? 0) > 0).map((s) => s.mealType),
-  );
+  const realMeals = (day?.sections ?? [])
+    .flatMap((s) => s.meals ?? [])
+    .sort((a, b) => new Date(a.loggedAt) - new Date(b.loggedAt));
+
+  const formatMealTime = (iso) => {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
+  };
+
+  const mealSlotLabel = (mealType) => {
+    if (mealType === 'breakfast') return 'Breakfast';
+    if (mealType === 'lunch') return 'Lunch';
+    if (mealType === 'dinner') return 'Dinner';
+    return 'Snack';
+  };
+  const recommendedPlan = dietPlan?.recommendedPlan ?? null;
+  const showRecommendedBanner = recommendedPlan && (targetMode !== 'preset' || activeKey !== recommendedPlan.key);
 
   const visiblePlans = activeCategory === 'all'
     ? plans
@@ -306,6 +322,29 @@ export function CareDietPlanSection({ onToast }) {
                   <span>{manualOpen ? 'Close Manual' : 'Manual Targets'}</span>
                 </button>
               </div>
+
+              {/* Recommended Best Diet Plan for User's Goal */}
+              {showRecommendedBanner && (
+                <div className="rounded-xl bg-white/90 border border-emerald-200/80 px-2.5 py-2 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <span className="text-[9px] font-black uppercase tracking-wider text-emerald-800 block">
+                      Best Plan For Your Goal
+                    </span>
+                    <p className="text-[11px] font-bold text-neutral-900 truncate">
+                      {recommendedPlan.title}
+                    </p>
+                    <p className="text-[10px] text-neutral-500 truncate">{recommendedPlan.reason}</p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => handleSelectPreset(recommendedPlan.key)}
+                    className="px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[10px] shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    Apply
+                  </button>
+                </div>
+              )}
 
               <div className="flex items-center justify-between gap-2 pt-0.5">
                 <span className="text-[10px] font-bold text-neutral-600">Food preference:</span>
@@ -415,80 +454,129 @@ export function CareDietPlanSection({ onToast }) {
               </div>
             )}
 
-            {/* 7-Node Visual Meal Timeline Roadmap */}
+            {/* Real Logged Meals Timeline (no dummy data) */}
             <div className="space-y-2 pt-1">
               <div className="flex items-center justify-between">
-                <h5 className="text-xs font-black text-neutral-900">Daily Meal Timeline Roadmap</h5>
-                <span className="text-[10px] font-bold text-neutral-500">{timeline.length} stops · Tap + Log</span>
+                <h5 className="text-xs font-black text-neutral-900">Today&apos;s Meals ({realMeals.length})</h5>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onOpenScreen?.('food_ocr_scanner')}
+                    className="text-[10px] font-bold text-neutral-700 bg-neutral-100 hover:bg-neutral-200 px-2 py-0.5 rounded-lg flex items-center gap-1 cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-[12px]">photo_camera</span>
+                    <span>Photo</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenScreen?.('nutrition_dashboard')}
+                    className="text-[10px] font-bold text-emerald-800 hover:underline cursor-pointer"
+                  >
+                    Open Meals ›
+                  </button>
+                </div>
               </div>
 
-              <div className="relative pl-4 space-y-2.5 before:content-[''] before:absolute before:left-[6px] before:top-2 before:bottom-2 before:w-[2px] before:bg-lime-300/80">
-                {timeline.map((slot) => {
-                  const isMainSlotDone =
-                    (['breakfast', 'lunch', 'dinner'].includes(slot.slotKey) && loggedByType.has(slot.mealType)) ||
-                    Boolean(loggedSlots[slot.slotKey]);
-                  const isBusy = loggingSlot === slot.slotKey;
-                  return (
-                    <div key={slot.slotKey} className="relative">
-                      <span
-                        className={`absolute -left-4 top-3.5 w-3.5 h-3.5 rounded-full border-2 border-white shadow-xs ${
-                          isMainSlotDone ? 'bg-emerald-600' : 'bg-[#97E432]'
-                        }`}
-                      />
-                      <div className={`rounded-2xl border p-2.5 transition ${isMainSlotDone ? 'bg-emerald-50/50 border-emerald-200' : 'bg-white border-neutral-100 shadow-xs'}`}>
-                        <div className="flex items-start gap-2.5">
-                          <img
-                            src={slot.image || '/images/diets/dash-balanced-thali.jpg'}
-                            alt={slot.label}
-                            className="w-12 h-12 rounded-xl object-cover border border-neutral-100 shrink-0 bg-neutral-100"
-                          />
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex items-center gap-1.5 min-w-0">
-                                <span className="text-[11px] font-black text-neutral-900">{slot.label}</span>
-                                <span className="text-[10px] font-semibold text-neutral-400 shrink-0">
-                                  {SHORT_TIME(slot.start)}
+              {realMeals.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-neutral-200 bg-neutral-50/60 p-4 text-center space-y-2">
+                  <p className="text-xs font-bold text-neutral-700">No meals uploaded today yet</p>
+                  <p className="text-[10px] text-neutral-500">Snap a food photo or log a meal to see it here with its nutrition.</p>
+                  <div className="flex items-center justify-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => onOpenScreen?.('food_ocr_scanner')}
+                      className="px-3 py-1.5 rounded-xl bg-[#97E432] text-neutral-950 font-bold text-[11px] flex items-center gap-1 cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-[14px]">photo_camera</span>
+                      <span>Snap Food Photo</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenScreen?.('nutrition_dashboard')}
+                      className="px-3 py-1.5 rounded-xl bg-white border border-neutral-200 text-neutral-800 font-bold text-[11px] cursor-pointer"
+                    >
+                      Open Meals
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="relative pl-4 space-y-2.5 before:content-[''] before:absolute before:left-[6px] before:top-2 before:bottom-2 before:w-[2px] before:bg-emerald-300/80">
+                  {realMeals.map((meal) => {
+                    const kcal = Math.round(meal.calories || 0);
+                    const pG = Math.round(meal.proteinG || 0);
+                    const cG = Math.round(meal.carbsG || 0);
+                    const fG = Math.round(meal.fatG || 0);
+                    const fibG = Math.round(meal.fiberG || 0);
+                    return (
+                      <div key={meal.id} className="relative">
+                        <span className="absolute -left-4 top-3.5 w-3.5 h-3.5 rounded-full border-2 border-white shadow-xs bg-emerald-600" />
+                        <div
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => onOpenScreen?.('nutrition_dashboard')}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              onOpenScreen?.('nutrition_dashboard');
+                            }
+                          }}
+                          className="rounded-2xl border bg-emerald-50/55 border-emerald-200 hover:border-emerald-300 p-2.5 transition cursor-pointer active:scale-[0.99]"
+                        >
+                          <div className="flex items-start gap-2.5">
+                            <div className="relative shrink-0">
+                              {meal.photoUrl ? (
+                                <img
+                                  src={meal.photoUrl}
+                                  alt={meal.title}
+                                  onError={(e) => { e.currentTarget.style.display = 'none'; e.currentTarget.nextElementSibling?.classList.remove('hidden'); }}
+                                  className="w-12 h-12 rounded-xl object-cover border border-emerald-400 ring-2 ring-emerald-200/70 bg-neutral-100"
+                                />
+                              ) : null}
+                              <div className={`${meal.photoUrl ? 'hidden' : ''} w-12 h-12 rounded-xl bg-white border border-emerald-200 flex items-center justify-center text-emerald-700`}>
+                                <span className="material-symbols-outlined text-[22px]">restaurant</span>
+                              </div>
+                              {meal.photoUrl && (
+                                <span className="absolute -bottom-1 -right-1 w-4 h-4 rounded-full bg-emerald-600 text-white flex items-center justify-center shadow-xs">
+                                  <span className="material-symbols-outlined text-[10px]">photo_camera</span>
+                                </span>
+                              )}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="text-[11px] font-black text-neutral-900">{mealSlotLabel(meal.mealType)}</span>
+                                  <span className="text-[10px] font-semibold text-neutral-500 shrink-0">
+                                    {formatMealTime(meal.loggedAt)}
+                                  </span>
+                                </div>
+                                <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full shrink-0 tabular-nums bg-emerald-100 text-emerald-800">
+                                  {kcal} kcal
                                 </span>
                               </div>
-                              <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full shrink-0 ${
-                                isMainSlotDone ? 'bg-emerald-100 text-emerald-800' : 'bg-limeSoft text-emerald-950'
-                              }`}>
-                                {isMainSlotDone ? 'Logged ✓' : `${slot.targetCalories} kcal`}
-                              </span>
-                            </div>
 
-                            <p className="text-[11px] font-semibold text-neutral-800 leading-snug mt-1">
-                              {slot.title}
-                            </p>
+                              <p className="text-[11px] font-semibold text-neutral-800 leading-snug mt-1">
+                                {meal.title}
+                              </p>
 
-                            <div className="flex items-center justify-between gap-2 mt-1.5">
-                              <div className="flex flex-wrap items-center gap-1 text-[9px] font-bold text-neutral-500">
-                                <span className="px-1.5 py-0.5 rounded-md bg-neutral-100 text-neutral-700">{slot.macroTargets?.proteinG ?? 0}g P</span>
-                                <span className="px-1.5 py-0.5 rounded-md bg-neutral-100 text-neutral-700">{slot.macroTargets?.carbsG ?? 0}g C</span>
-                                <span className="px-1.5 py-0.5 rounded-md bg-neutral-100 text-neutral-700">{slot.macroTargets?.fatG ?? 0}g F</span>
-                                {slot.macroTargets?.fiberG > 0 && (
-                                  <span className="px-1.5 py-0.5 rounded-md bg-neutral-100 text-neutral-700">{slot.macroTargets.fiberG}g Fib</span>
-                                )}
+                              <div className="flex items-center justify-between gap-2 mt-1.5">
+                                <div className="flex flex-wrap items-center gap-1 text-[9px] font-bold text-neutral-500 tabular-nums">
+                                  <span className="px-1.5 py-0.5 rounded-md bg-white text-neutral-700 border border-neutral-100">{pG}g P</span>
+                                  <span className="px-1.5 py-0.5 rounded-md bg-white text-neutral-700 border border-neutral-100">{cG}g C</span>
+                                  <span className="px-1.5 py-0.5 rounded-md bg-white text-neutral-700 border border-neutral-100">{fG}g F</span>
+                                  {fibG > 0 && (
+                                    <span className="px-1.5 py-0.5 rounded-md bg-white text-neutral-700 border border-neutral-100">{fibG}g Fib</span>
+                                  )}
+                                </div>
+                                <span className="text-[10px] text-emerald-700 font-bold shrink-0">Meals ›</span>
                               </div>
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => handleLogSlot(slot)}
-                                className="px-2.5 py-1 rounded-lg bg-[#97E432] hover:bg-limeAccent text-neutral-950 font-bold text-[10px] shrink-0 active:scale-95 transition cursor-pointer disabled:opacity-50"
-                              >
-                                {isBusy ? '...' : isMainSlotDone ? '+ Again' : '+ Log'}
-                              </button>
                             </div>
-                            {slot.tip && (
-                              <p className="text-[10px] text-emerald-800 font-medium mt-1">💡 {slot.tip}</p>
-                            )}
                           </div>
                         </div>
                       </div>
-                    </div>
-                  );
-                })}
-              </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -559,13 +647,21 @@ export function CareDietPlanSection({ onToast }) {
 
             {/* Plan List */}
             <div className="flex-1 overflow-y-auto p-3.5 space-y-2.5">
-              {visiblePlans.map((p) => {
+              {visiblePlans
+                .slice()
+                .sort((a, b) => (a.key === recommendedPlan?.key ? -1 : b.key === recommendedPlan?.key ? 1 : 0))
+                .map((p) => {
                 const isSelected = targetMode === 'preset' && activeKey === p.key;
+                const isRecommended = recommendedPlan?.key === p.key;
                 return (
                   <div
                     key={p.key}
                     className={`rounded-2xl p-3 bg-white border transition space-y-2 ${
-                      isSelected ? 'border-emerald-500 ring-2 ring-[#97E432]/60' : 'border-neutral-100 shadow-soft'
+                      isSelected
+                        ? 'border-emerald-500 ring-2 ring-[#97E432]/60'
+                        : isRecommended
+                          ? 'border-emerald-300 bg-emerald-50/20 shadow-soft'
+                          : 'border-neutral-100 shadow-soft'
                     }`}
                   >
                     <div className="flex items-start gap-3">
@@ -576,9 +672,16 @@ export function CareDietPlanSection({ onToast }) {
                       />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-1.5">
-                          <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-limeSoft text-emerald-950">
-                            {p.badge}
-                          </span>
+                          <div className="flex flex-wrap items-center gap-1 min-w-0">
+                            {isRecommended && (
+                              <span className="text-[9px] font-black px-2 py-0.5 rounded-full bg-emerald-700 text-white">
+                                ★ Best for Goal
+                              </span>
+                            )}
+                            <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-limeSoft text-emerald-950">
+                              {p.badge}
+                            </span>
+                          </div>
                           <span className="text-[11px] font-black text-neutral-900 shrink-0">{p.calorieTarget} kcal</span>
                         </div>
                         <h4 className="text-sm font-black text-neutral-900 mt-1 leading-tight">{p.title}</h4>

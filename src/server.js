@@ -1,7 +1,7 @@
 import { createApp } from './app.js';
 import { loadConfig } from './config/env.js';
 import { logger } from './logger.js';
-import { createDatabasePool, pingDatabase } from './database/pool.js';
+import { createDatabasePool, pingDatabase, warmDatabasePool } from './database/pool.js';
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
 
@@ -34,6 +34,8 @@ async function start() {
       port: config.port,
       url: `http://localhost:${config.port}`,
     });
+    // Pre-warm Neon Postgres TLS connections in background so first UI load has no 1.9s/conn stall
+    void warmDatabasePool(pool, Number(process.env.PG_POOL_MIN || 8));
   });
   server.keepAliveTimeout = 65_000;
   server.headersTimeout = 66_000;

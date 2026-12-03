@@ -17,7 +17,7 @@ function ageInYears(dob, now, timeZone) {
 const contactLabel = (contact) => (contact.role === 'caregiver' ? `${contact.name} (caregiver)` : contact.name);
 
 export class EmergencyService {
-  constructor({ emergencyRepo, settingsService, caregiverRepo, medicationRepo, recordsRepo, vitalsRepo, emailService, notificationRepo = null, notificationService = null, now = () => new Date() }) {
+  constructor({ emergencyRepo, settingsService, caregiverRepo, medicationRepo, recordsRepo, vitalsRepo, emailService, twilioVoice = null, notificationRepo = null, notificationService = null, now = () => new Date() }) {
     this.emergencyRepo = emergencyRepo;
     this.settings = settingsService;
     this.caregiverRepo = caregiverRepo;
@@ -25,6 +25,7 @@ export class EmergencyService {
     this.recordsRepo = recordsRepo;
     this.vitalsRepo = vitalsRepo;
     this.email = emailService;
+    this.twilioVoice = twilioVoice;
     this.notificationRepo = notificationRepo;
     this.notificationService = notificationService;
     this.now = now;
@@ -109,25 +110,68 @@ export class EmergencyService {
     const mapsUrl = input.location ? `https://www.google.com/maps?q=${input.location.lat},${input.location.lng}` : null;
     const symptomLabel = input.symptom ? input.symptom.replaceAll('_', ' ') : 'Emergency SOS';
 
-    const notified = await Promise.all(targets.map(async (contact) => {
-      const base = { contactId: contact.id, name: contact.name, role: contact.role, channel: 'email' };
-      if (!contact.email) return { ...base, status: 'no_email' };
-      try {
-        const result = await this.email.sendEmergencyAlert(contact.email, {
-          recipientName: contact.name,
-          patientName: member.fullName,
-          symptom: symptomLabel,
-          mapsUrl,
-          vitalsSummary: vitals.summary,
-          medicalSummary,
-          occurredAt: relativeDayLabel(now, now, timeZone),
-        });
-        return { ...base, status: result?.delivered ? 'sent' : 'not_configured' };
-      } catch (err) {
-        logger.error('[emergency] alert email failed', { err: err.message, eventId: event.id });
-        return { ...base, status: 'failed' };
+    const notified = (await Promise.all(targets.map(async (contact) => {
+      const deliveries = [];
+      const emailBase = { contactId: contact.id, name: contact.name, role: contact.role, channel: 'email' };
+      if (!contact.email) {
+        deliveries.push({ ...emailBase, status: 'no_email' });
+      } else {
+        try {
+          const result = await this.email.sendEmergencyAlert(contact.email, {
+            recipientName: contact.name,
+            patientName: member.fullName,
+            symptom: symptomLabel,
+            mapsUrl,
+            vitalsSummary: vitals.summary,
+            medicalSummary,
+            occurredAt: relativeDayLabel(now, now, timeZone),
+            idempotencyKey: `emergency:${event.id}:${contact.id}:${contact.email.toLowerCase()}`,
+          });
+          const status = result?.status === 'skipped_unverified'
+            ? 'skipped_unverified'
+            : result?.status === 'skipped_duplicate'
+              ? 'skipped_duplicate'
+              : result?.delivered
+                ? 'sent'
+                : 'not_configured';
+          deliveries.push({ ...emailBase, status });
+        } catch (err) {
+          logger.error('[emergency] alert email failed', { err: err.message, eventId: event.id });
+          deliveries.push({ ...emailBase, status: 'failed' });
+        }
       }
-    }));
+
+      if (contact.phone) {
+        const callBase = { contactId: contact.id, name: contact.name, role: contact.role, channel: 'call', phone: contact.phone };
+        try {
+          const callRes = this.twilioVoice
+            ? await this.twilioVoice.placeEmergencyCall({
+              to: contact.phone,
+              recipientName: contact.name,
+              patientName: member.fullName,
+              reason: `${member.fullName} triggered an emergency alert (${symptomLabel})`,
+              details: vitals.summary !== 'No recent readings' ? `Latest vitals: ${vitals.summary}.` : 'Immediate attention requested.',
+            })
+            : { called: false, status: 'not_configured', to: contact.phone };
+          deliveries.push({
+            ...callBase,
+            status: callRes?.called ? 'called' : (callRes?.status || 'not_configured'),
+            callSid: callRes?.callSid ?? null,
+          });
+        } catch (err) {
+          logger.warn('[emergency] voice call failed', { err: err.message, contactId: contact.id });
+          deliveries.push({ ...callBase, status: 'failed' });
+        }
+      }
+
+      return deliveries;
+    }))).flat();
+
+    const callTargets = targets
+      .filter((c) => c.phone)
+      .map((c) => ({ contactId: c.id, name: c.name, role: c.role, phone: c.phone }));
+    const autoDialPhone = callTargets.find((c) => c.role === 'caregiver')?.phone || callTargets[0]?.phone || null;
+    const spokenMessage = `Emergency alert sent for ${member.fullName}: ${symptomLabel}. ${vitals.summary !== 'No recent readings' ? `Vitals: ${vitals.summary}. ` : ''}${callTargets.length ? `Notified and calling ${callTargets.map((c) => c.name).join(', ')}.` : 'No guardian phone number saved yet.'}`;
 
     const saved = await this.emergencyRepo.setNotified(event.id, notified);
     if (this.notificationRepo && this.caregiverRepo.listGuardianAccounts) {
@@ -139,11 +183,20 @@ export class EmergencyService {
           priority: 'critical',
           title: `🚨 Emergency Alert from ${member.fullName}`,
           body: `${member.fullName} triggered ${symptomLabel}. ${vitals.summary}.`,
-          actionLabel: 'View Emergency',
+          actionLabel: autoDialPhone ? 'Call Patient / SOS' : 'View Emergency',
           sourceType: 'guardian_sos',
           sourceRefId: memberId,
           idempotencyKey: `guardian_sos_${event.id}_${acc.guardianMemberId}`,
-          metadata: { type: 'guardian_sos', patientId: memberId, patientName: member.fullName, mapsUrl, eventId: event.id },
+          metadata: {
+            type: 'guardian_sos',
+            patientId: memberId,
+            patientName: member.fullName,
+            mapsUrl,
+            eventId: event.id,
+            spokenMessage,
+            callTargets,
+            autoDialPhone,
+          },
         }).catch(() => null);
         if (n) this.notificationService?.enqueue?.(n.id).catch(() => {});
       }
@@ -159,8 +212,11 @@ export class EmergencyService {
         createdAt: saved.createdAt,
       },
       notified,
-      reachedAnyone: notified.some((n) => n.status === 'sent'),
-      warning: notified.length === 0 ? 'no_contacts' : null,
+      callTargets,
+      autoDialPhone,
+      spokenMessage,
+      reachedAnyone: notified.some((n) => n.status === 'sent' || n.status === 'called'),
+      warning: targets.length === 0 ? 'no_contacts' : null,
     };
   }
 

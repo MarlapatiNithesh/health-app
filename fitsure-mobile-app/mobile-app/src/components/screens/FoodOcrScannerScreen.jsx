@@ -222,18 +222,20 @@ export default function FoodOcrScannerScreen({ onOpenScreen, onMealLogged }) {
   };
 
   // Send the (rotated, compressed) photo to the AI; an optional note says what the food is
-  const analyze = async () => {
+  const analyze = async (overrideHint = null) => {
+    const activeHint = (typeof overrideHint === 'string' ? overrideHint : hint).trim();
     if (!file) return;
+    if (typeof overrideHint === 'string') setHint(overrideHint);
     setProblem(''); setSaveError('');
     setStage('analyzing');
     try {
-      const ready = await prepareImage(file, turns);
-      const res = await api.scanFoodPhoto(ready, hint.trim());
+      const ready = file ? await prepareImage(file, turns) : null;
+      const res = await api.scanFoodPhoto(ready, activeHint);
       if (res?.status === 'needs_review' && res.nutrition) {
         const list = (res.items ?? []).map((i) => ({ ...i, original: i.grams }));
         setScan(res);
         setItems(list);
-        setTitle(res.dish?.name || '');
+        setTitle(res.dish?.name || activeHint || '');
         if (list.length && list.every((i) => i.per100g)) syncTotals(list);
         else {
           setCalories(res.nutrition.calories ?? ''); setProtein(res.nutrition.proteinG ?? '');
@@ -241,11 +243,15 @@ export default function FoodOcrScannerScreen({ onOpenScreen, onMealLogged }) {
         }
       } else {
         setScan(null); setItems([]);
-        setProblem(res?.message || 'We could not read this photo. Please try again.');
+        setProblem(res?.message || 'We could not identify the plate automatically. Type what you ate below to calculate calories.');
       }
     } catch (err) {
       setScan(null); setItems([]);
-      setProblem(err?.message || 'We could not read this photo. Please try again.');
+      const rawMsg = String(err?.message || '');
+      const cleanMsg = /not set up|server|vision_unavailable/i.test(rawMsg)
+        ? 'Type what food is in this photo below (or tap a quick item) to calculate calories and nutrients.'
+        : (rawMsg || 'We could not read this photo. Please try again or type the food name below.');
+      setProblem(cleanMsg);
     }
     setStage('review');
   };
@@ -420,7 +426,7 @@ export default function FoodOcrScannerScreen({ onOpenScreen, onMealLogged }) {
               />
               <p className="text-[10px] font-medium text-slate-500">If you know the food or the amount, tell us. It makes the estimate better.</p>
             </div>
-            <button type="button" onClick={analyze} className="w-full py-3.5 rounded-2xl bg-[#97E432] hover:bg-[#8edb29] text-slate-950 font-black text-base shadow-glow-lime flex items-center justify-center space-x-2 active:scale-[0.98] transition cursor-pointer">
+            <button type="button" onClick={() => analyze()} className="w-full py-3.5 rounded-2xl bg-[#97E432] hover:bg-[#8edb29] text-slate-950 font-black text-base shadow-glow-lime flex items-center justify-center space-x-2 active:scale-[0.98] transition cursor-pointer">
               <span className="material-symbols-outlined text-[22px]">check_circle</span>
               <span>Use this photo</span>
             </button>
@@ -453,6 +459,37 @@ export default function FoodOcrScannerScreen({ onOpenScreen, onMealLogged }) {
             {problem && !byHand && (
               <div className="rounded-2xl bg-amber-50 border border-amber-200 p-3.5 space-y-2.5">
                 <p className="text-sm font-bold text-amber-950">{problem}</p>
+                <div className="space-y-2 pt-0.5">
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={hint}
+                      onChange={(e) => setHint(e.target.value)}
+                      placeholder="e.g. pumpkin seeds, 1 bowl or 2 idlis"
+                      className="flex-1 px-3 py-2 rounded-xl bg-white border border-amber-200 text-xs font-semibold text-slate-900 focus:outline-none focus:border-[#7cc81f]"
+                    />
+                    <button
+                      type="button"
+                      disabled={!hint.trim()}
+                      onClick={() => analyze(hint)}
+                      className="px-3.5 py-2 rounded-xl bg-[#97E432] text-slate-950 font-black text-xs cursor-pointer disabled:opacity-50 shrink-0"
+                    >
+                      Calculate
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {['Pumpkin seeds', 'Dal & Rice', 'Roti & Sabzi', 'Idli Sambar', 'Oats bowl', 'Boiled eggs'].map((chip) => (
+                      <button
+                        key={chip}
+                        type="button"
+                        onClick={() => analyze(chip)}
+                        className="px-2.5 py-1 rounded-full bg-white border border-amber-200 text-[11px] font-bold text-slate-800 cursor-pointer"
+                      >
+                        {chip}
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 <button type="button" onClick={retake} className="w-full py-2.5 rounded-xl bg-neutral-900 text-white font-bold text-sm active:scale-95 transition cursor-pointer">Take another photo</button>
                 <button type="button" onClick={() => setStage('preview')} className="w-full py-2 rounded-xl bg-white border border-slate-300 text-slate-700 font-semibold text-xs cursor-pointer">Try this photo again</button>
                 <button type="button" onClick={() => setByHand(true)} className="w-full py-2 rounded-xl bg-white border border-slate-300 text-slate-700 font-semibold text-xs cursor-pointer">Enter the meal by hand</button>
@@ -530,7 +567,7 @@ export default function FoodOcrScannerScreen({ onOpenScreen, onMealLogged }) {
                         placeholder="e.g. roasted oats, 1 small bowl"
                         className="flex-1 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold focus:outline-none focus:border-[#7cc81f]"
                       />
-                      <button type="button" onClick={analyze} className="px-3.5 py-2 rounded-xl bg-neutral-900 text-white font-bold text-xs cursor-pointer shrink-0">Re-check</button>
+                      <button type="button" onClick={() => analyze()} className="px-3.5 py-2 rounded-xl bg-neutral-900 text-white font-bold text-xs cursor-pointer shrink-0">Re-check</button>
                     </div>
                   </div>
                 )}

@@ -27,7 +27,28 @@ function alertDedupeKey(n) {
   return null;
 }
 
-export function NotificationCenterModal({ isOpen, isGuardianMode = false, onClose, onOpenSos, onUnreadCountChange, onVoiceTrigger }) {
+export function isTodayOrActiveEmergency(n) {
+  if (!n) return false;
+  const isEmergency =
+    n.priority === 'critical' ||
+    n.category === 'emergency_protocol' ||
+    n.category === 'safety_alert';
+  const rawDate = n.scheduledAt || n.createdAt || n.created_at;
+  if (!rawDate) return true;
+  const parsed = new Date(rawDate);
+  if (Number.isNaN(parsed.getTime())) return true;
+  const now = new Date();
+  if (isEmergency && n.status !== 'read' && n.status !== 'dismissed') {
+    return (now.getTime() - parsed.getTime()) <= 24 * 3600_000;
+  }
+  return (
+    parsed.getFullYear() === now.getFullYear() &&
+    parsed.getMonth() === now.getMonth() &&
+    parsed.getDate() === now.getDate()
+  );
+}
+
+export function NotificationCenterModal({ isOpen, isGuardianMode = false, onClose, onOpenSos, onNavigateScreen, onUnreadCountChange, onVoiceTrigger }) {
   const [activeTab, setActiveTab] = useState('all'); // 'all', 'stream1', 'stream2', 'stream3', 'stream4'
   const [notifications, setNotifications] = useState([]);
   const [dueDoses, setDueDoses] = useState([]);
@@ -78,16 +99,30 @@ export function NotificationCenterModal({ isOpen, isGuardianMode = false, onClos
   }, []);
 
   const loadNotifications = useCallback(async () => {
+    const cacheKey = `fitsure_notifs_cache_${isGuardianMode ? 'guardian' : 'patient'}`;
+    let hadCached = false;
     try {
-      setLoading(true);
+      const cached = JSON.parse(sessionStorage.getItem(cacheKey) || 'null');
+      if (cached && Array.isArray(cached.items)) {
+        setNotifications(cached.items);
+        setDueDoses(Array.isArray(cached.pending) ? cached.pending : []);
+        hadCached = true;
+      }
+    } catch {}
+
+    try {
+      if (!hadCached) setLoading(true);
       const [notifsRes, careRes] = await Promise.all([
         api.getNotifications({ limit: 80 }).catch(() => ({ notifications: [] })),
         isGuardianMode ? Promise.resolve(null) : api.getCarePlan().catch(() => null),
       ]);
       const baseRaw = (notifsRes?.notifications || []).filter(
-        (n) => n.status !== 'suppressed' && n.status !== 'failed'
+        (n) => n.status !== 'suppressed' && n.status !== 'failed' && isTodayOrActiveEmergency(n)
       );
-      const rawItems = isGuardianMode ? baseRaw.filter(isGuardianNotif) : baseRaw;
+      // Strictly isolate Patient alerts from Guardian-only alerts so Guardian alerts go only to Guardian view
+      const rawItems = isGuardianMode
+        ? baseRaw.filter(isGuardianNotif)
+        : baseRaw.filter((n) => !isGuardianNotif(n));
 
       // Collapse repeated notifications for the exact same medicine dose, meal task, or patient alert -> 1 notification per item
       const seenKeys = new Set();
@@ -109,6 +144,7 @@ export function NotificationCenterModal({ isOpen, isGuardianMode = false, onClos
         : (careRes?.medication?.items || []).filter((d) => d.status === 'due' || d.status === 'overdue' || d.status === 'snoozed');
       setNotifications(items);
       setDueDoses(pending);
+      try { sessionStorage.setItem(cacheKey, JSON.stringify({ items, pending })); } catch {}
       const unread = items.filter((n) => n.status !== 'read' && n.status !== 'dismissed').length;
       const uncoveredPending = pending.filter((d) => !seenActiveCareIds.has(d.id)).length;
       onUnreadCountChange?.(unread + uncoveredPending);
@@ -390,7 +426,39 @@ export function NotificationCenterModal({ isOpen, isGuardianMode = false, onClos
       setNotifications((prev) => prev.filter((n) => n.id !== notif.id));
       window.dispatchEvent(new CustomEvent('fitsure:dismiss-heads-up', { detail: { id: notif.id, sourceRefId: notif.sourceRefId } }));
       window.dispatchEvent(new CustomEvent('fitsure:notifications-updated'));
+      if (res?.telemetryUpdate) {
+        window.dispatchEvent(new Event(DATA_CHANGED_EVENT));
+      }
       showToast(cleanBrandText(res?.feedbackToast || `✓ Action "${label}" logged`));
+
+      const navMap = {
+        'View Nutrition': 'nutrition_dashboard',
+        'View Diet Plan': 'nutrition_dashboard',
+        'View Meals': 'nutrition_dashboard',
+        'Log Meal': 'food_ocr_scanner',
+        'Log Water': 'hydration_pacing',
+        'View Hydration': 'hydration_pacing',
+        'Track Steps': 'today',
+        'Start a Walk': 'today',
+        'View Step Progress': 'today',
+        'View Vitals': 'vitals',
+        'Check Glucose': 'vitals',
+        'View Blood Pressure': 'vitals',
+        'View Details': 'vitals',
+        'Check Supply': 'care',
+        'Review Course': 'care',
+      };
+      if (label === 'Call Emergency Services') {
+        onClose?.();
+        onOpenSos?.();
+        return;
+      }
+      if (navMap[label] && typeof onNavigateScreen === 'function') {
+        onClose?.();
+        onNavigateScreen(navMap[label]);
+        return;
+      }
+
       await loadNotifications();
     } catch (err) {
       console.error('Action failed:', err);
@@ -508,7 +576,7 @@ export function NotificationCenterModal({ isOpen, isGuardianMode = false, onClos
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <h2 className="text-sm font-black text-neutral-900 tracking-tight truncate">
-                  FitSure Notifications
+                  Notifications
                 </h2>
                 {unreadCount > 0 && (
                   <span className="px-2 py-0.5 text-[10px] font-black bg-[#97E432] text-neutral-950 rounded-full shrink-0">
@@ -517,7 +585,7 @@ export function NotificationCenterModal({ isOpen, isGuardianMode = false, onClos
                 )}
               </div>
               <p className="text-[10px] text-neutral-500 font-medium truncate">
-                Live Alerts · Medicine, Meals &amp; Bilingual AI Voice
+                Today &amp; Urgent · Meds, Meals &amp; Voice
               </p>
             </div>
           </div>

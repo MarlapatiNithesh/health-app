@@ -14,7 +14,7 @@ const TYPES = [
 
 // Add a report: take a photo, choose one from the gallery, or choose a PDF. The server reads it (handwriting too),
 // saves it to My Records, and for a prescription asks which medicines the person really takes.
-export function OcrScannerModal({ isOpen, onClose, onImportSuccess }) {
+export function OcrScannerModal({ isOpen, onClose, onImportSuccess, onAddMedicine }) {
   const [docType, setDocType] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -57,13 +57,28 @@ export function OcrScannerModal({ isOpen, onClose, onImportSuccess }) {
           try {
             const latestRow = await api.getRecordsReading(doc.id);
             const status = latestRow?.extractionStatus || latestRow?.status;
-            if (latestRow && status !== 'processing' && (latestRow.reading || latestRow.summary || status === 'failed')) {
-              setSaved({ doc: { ...doc, summary: latestRow.summary || doc.summary, extractionStatus: status }, row: latestRow, processing: false });
+            if (latestRow && status !== 'processing') {
+              setSaved({
+                doc: {
+                  ...doc,
+                  summary: latestRow.summary || doc.summary,
+                  extractionStatus: status,
+                  errorCode: latestRow.errorCode || doc.errorCode,
+                  isDuplicate: Boolean(latestRow.isDuplicate || doc.isDuplicate),
+                },
+                row: latestRow,
+                processing: false,
+              });
               changed();
               return;
             }
           } catch {}
-          if (attempts < 24) setTimeout(pollBg, 2500);
+          if (attempts < 24) {
+            setTimeout(pollBg, 2500);
+          } else {
+            setSaved((prev) => (prev ? { ...prev, processing: false, timedOut: true } : prev));
+            changed();
+          }
         };
         setTimeout(pollBg, 2500);
       }
@@ -103,23 +118,49 @@ export function OcrScannerModal({ isOpen, onClose, onImportSuccess }) {
               <p className="text-xs font-bold text-emerald-950">
                 {saved.processing
                   ? 'Saved · Reading in background'
-                  : saved.doc?.isDuplicate
-                    ? 'This report was already saved.'
+                  : saved.doc?.isDuplicate || saved.row?.isDuplicate
+                    ? 'Already in My Records'
                     : 'Saved to My Records'}
               </p>
               <p className="text-sm font-black text-neutral-900">{row?.title || saved.doc?.title || 'Your report'}</p>
               {saved.processing && (
                 <p className="text-[11px] text-emerald-900 leading-snug">
-                  Handwriting & lab values are being read in our background worker. You can keep using FitSure — your Records screen updates automatically!
+                  FitSure is reading the details in the background. You can keep using the app — My Records updates automatically.
+                </p>
+              )}
+              {saved.timedOut && !saved.processing && (
+                <p className="text-[11px] text-amber-800 leading-snug">
+                  Still processing in the background. Check My Records in a moment or tap &ldquo;Read this paper again&rdquo;.
+                </p>
+              )}
+              {(saved.doc?.isDuplicate || saved.row?.isDuplicate) && !saved.processing && (
+                <p className="text-[11px] text-emerald-900 leading-snug">
+                  This prescription is already saved for today. FitSure kept your original copy without creating a duplicate.
                 </p>
               )}
               {row?.date && <p className="text-[11px] font-semibold text-neutral-600">Dated {row.date}</p>}
-              {!saved.processing && !isRx && saved.doc?.summary && <p className="text-[11px] text-neutral-700 leading-snug">{saved.doc.summary}</p>}
-              {!saved.processing && !isRx && labs.length > 0 && <p className="text-[11px] text-neutral-700">{labs.length} results found</p>}
-              {!saved.processing && !isRx && !labs.length && !saved.doc?.summary && <p className="text-[11px] text-neutral-700">We could not find medical details in this file. Try a clearer photo.</p>}
+              {!(saved.doc?.isDuplicate || saved.row?.isDuplicate) && !saved.processing && !isRx && saved.doc?.summary && <p className="text-[11px] text-neutral-700 leading-snug">{saved.doc.summary}</p>}
+              {!(saved.doc?.isDuplicate || saved.row?.isDuplicate) && !saved.processing && !isRx && labs.length > 0 && <p className="text-[11px] text-neutral-700">{labs.length} results found</p>}
+              {!(saved.doc?.isDuplicate || saved.row?.isDuplicate) && !saved.processing && !saved.timedOut && !isRx && (row?.errorCode === 'vision_key_missing' || saved.doc?.errorCode === 'vision_key_missing') && (
+                <p className="text-[11px] text-amber-800 leading-snug">
+                  Printed details were saved. Handwritten medicines could not be read automatically — tap Add medicine in Care below to enter them.
+                </p>
+              )}
+              {!(saved.doc?.isDuplicate || saved.row?.isDuplicate) && !saved.processing && !saved.timedOut && !isRx && (row?.reading?.unclear?.length ?? 0) > 0 && !(row?.errorCode === 'vision_key_missing' || saved.doc?.errorCode === 'vision_key_missing') && (
+                <p className="text-[11px] text-amber-800 leading-snug">{row.reading.unclear.join('; ')}</p>
+              )}
+              {!(saved.doc?.isDuplicate || saved.row?.isDuplicate) && !saved.processing && !saved.timedOut && !isRx && !labs.length && !saved.doc?.summary && !(row?.errorCode || saved.doc?.errorCode) && (
+                <p className="text-[11px] text-neutral-700">We could not read medical details from this photo clearly. Try a brighter close-up photo.</p>
+              )}
             </div>
 
-            {isRx && <PrescriptionCard key={row.documentId} p={prescriptionFromReading(row)} onChanged={changed} />}
+            {isRx && <PrescriptionCard key={row.documentId} p={prescriptionFromReading(row)} onChanged={changed} onAddMedicine={onAddMedicine} />}
+
+            {!isRx && !saved.processing && onAddMedicine && (row?.kind === 'prescription' || docType === 'prescription' || docType === '') && (
+              <button type="button" onClick={onAddMedicine} className="w-full py-2.5 rounded-2xl bg-neutral-900 text-white font-bold text-xs cursor-pointer">
+                Add medicine manually in Care
+              </button>
+            )}
 
             <button onClick={close} className="w-full py-3 rounded-2xl bg-[#97E432] text-neutral-950 font-black text-sm cursor-pointer">
               {saved.processing ? 'Done — Keep using FitSure' : 'Done'}

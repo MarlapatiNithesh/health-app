@@ -3,11 +3,13 @@ import { createRepositories } from './repositories.js';
 import { createAppContainer } from './app-container.js';
 import { requireConsent } from '../middleware/consent-gate.js';
 import { recognizeImageText } from '../util/ocr.js';
+import { localDate } from '../util/time.js';
 
 // integrations
 import { OpenWearablesClient } from '../integrations/health/open-wearables.client.js';
 import { EmailService } from '../integrations/email/email.service.js';
 import { loadBrevoConfig } from '../integrations/email/brevo.config.js';
+import { TwilioVoiceService } from '../integrations/voice/twilio-call.client.js';
 import { OAuth2Service } from '../integrations/oauth2/oauth2.service.js';
 import { loadOAuth2Client } from '../integrations/oauth2/oauth2.client.js';
 import { FoodVisionClient } from '../integrations/ai/food-vision.client.js';
@@ -99,9 +101,12 @@ export function buildContainer(config) {
   });
   const brevo = loadBrevoConfig();
   const emailService = config.emailService ?? new EmailService({
-    apiKey: brevo.apiKey, senderEmail: brevo.senderEmail, senderName: brevo.senderName, baseUrl: brevo.baseUrl,
+    ...brevo,
+    pool,
+    requireVerifiedRecipient: config.requireVerifiedEmail ?? (process.env.EMAIL_REQUIRE_VERIFIED === 'true'),
     appUrl: config.appUrl, supportEmail: config.supportEmail,
   });
+  const twilioVoice = config.twilioVoice ?? new TwilioVoiceService();
   const oauth2Service = config.oauth2Service ?? new OAuth2Service(config.oauth2Client ?? loadOAuth2Client());
 
   // The MediBot stack (clinical, encounters, documents, chat) is resolved from its own small container.
@@ -148,6 +153,7 @@ export function buildContainer(config) {
     onTermsAccepted: (memberId) => clinicalRepo.setConsent(memberId, 'global', true),
     emailService,
     oauth2Service,
+    now: config.now,
     accessTtlSeconds: config.accessTtlSeconds,
     refreshTtlSeconds: config.refreshTtlSeconds,
     isProduction: config.isProduction,
@@ -177,7 +183,7 @@ export function buildContainer(config) {
     notificationRepo, fcmClient: config.fcmClient ?? null, apnsClient: config.apnsClient ?? null, queue: config.notificationQueue ?? null, now: config.now,
   });
   const emergencyService = new EmergencyService({
-    emergencyRepo, settingsService, caregiverRepo, medicationRepo, recordsRepo, vitalsRepo, emailService, notificationRepo, notificationService, now: config.now,
+    emergencyRepo, settingsService, caregiverRepo, medicationRepo, recordsRepo, vitalsRepo, emailService, twilioVoice, notificationRepo, notificationService, now: config.now,
   });
   const nutritionService = new NutritionService({
     nutritionRepo, vitalsRepo, taskRepo, settingsService, recognizeText: config.recognizeText ?? recognizeImageText,
@@ -230,6 +236,7 @@ export function buildContainer(config) {
             recipientName: guardian.name, patientName: safePatient, symptom: 'You were added as a CloseOne Guardian',
             mapsUrl: null, occurredAt: 'Just now', medicalSummary: '',
             vitalsSummary: `${safePatient} added you as a CloseOne Guardian. You will be alerted on emergency, missed dose/meal (60m), or medicine shortage.${hasAccount ? ' Open FitSure Guardian Mode with your account.' : ''}`,
+            idempotencyKey: `guardian_invite:${memberId}:${guardian.email.toLowerCase()}`,
           }).catch(() => null);
           delivered = Boolean(result?.delivered);
         }
@@ -264,6 +271,7 @@ export function buildContainer(config) {
             vitalsSummary: medListText || `${medicineCount} medicine(s) running low.`,
             medicalSummary: '',
             occurredAt: 'Just now',
+            idempotencyKey: `guardian_refill:${patientId}:${refillToken || `${medicineCount}_${Date.now()}`}:${guardian.email.toLowerCase()}`,
           }).catch(() => {});
         }
       },
@@ -300,7 +308,7 @@ export function buildContainer(config) {
   };
   guardianService.notifier.afterEnrol = (memberId) => guardianAlerts.checkMember(memberId);
   const doseEscalation = new DoseEscalationService({
-    medicationRepo, taskRepo, caregiverRepo, notificationRepo, notificationService, emergencyRepo, emailService, now: config.now,
+    medicationRepo, taskRepo, caregiverRepo, notificationRepo, notificationService, emergencyRepo, emailService, twilioVoice, now: config.now,
   });
   const dailyChrono = new DailyChronoService({
     pool, medicationRepo, taskRepo, vitalsRepo, nutritionRepo, notificationRepo,
@@ -310,6 +318,38 @@ export function buildContainer(config) {
   notificationService.getDietDay = (memberId) => nutritionService.getDay(memberId);
   notificationService.onContinuationDecision = (memberId, medicationId, body) =>
     medicationService.respondToContinuation(memberId, medicationId, body);
+  notificationService.onTelemetryAction = async (memberId, update) => {
+    if (!update?.metric || update.value == null) return;
+    const now = config.now ? config.now() : new Date();
+    const tz = await notificationRepo.getMemberTimezone(memberId).catch(() => 'Asia/Kolkata');
+    const day = localDate(tz, now);
+    const metricMap = { water: 'hydration', steps: 'steps', distance: 'distance' };
+    const rows = [];
+    const mapped = metricMap[update.metric];
+    if (mapped) {
+      rows.push({
+        metric: mapped,
+        recordedAt: now,
+        localDate: day,
+        value: Number(update.value),
+        unit: update.unit || (mapped === 'hydration' ? 'ml' : mapped === 'steps' ? 'steps' : 'km'),
+        metadata: { source: 'notification_action' },
+      });
+    }
+    if (update.water) {
+      rows.push({
+        metric: 'hydration',
+        recordedAt: now,
+        localDate: day,
+        value: Number(update.water),
+        unit: 'ml',
+        metadata: { source: 'notification_action' },
+      });
+    }
+    if (rows.length > 0) {
+      await vitalsRepo.insertReadings(memberId, rows);
+    }
+  };
   healthService.notificationDispatchService = notificationService;
 
   // ── controllers ─────────────────────────────────────────────────

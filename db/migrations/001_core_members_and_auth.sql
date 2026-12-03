@@ -9,6 +9,8 @@ CREATE TABLE IF NOT EXISTS members (
   -- Account & sign-in
   email                     TEXT NOT NULL,
   password_hash             TEXT,                                  -- NULL for social-only accounts
+  primary_role              TEXT DEFAULT 'patient' NOT NULL CHECK (primary_role IN ('patient', 'guardian', 'doctor', 'admin')),
+  phone_e164                TEXT,
   email_verified            BOOLEAN DEFAULT false NOT NULL,
   verification_token        TEXT,                                  -- hash of the email-verification token
   reset_password_token      TEXT,                                  -- hash of the 6-digit password-reset code
@@ -55,6 +57,7 @@ CREATE TABLE IF NOT EXISTS members (
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_members_email ON members (lower(email));
 CREATE UNIQUE INDEX IF NOT EXISTS uq_members_ow_user_id ON members (ow_user_id) WHERE ow_user_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_members_phone_e164 ON members (phone_e164) WHERE phone_e164 IS NOT NULL;
 
 -- ── member_consents ────────────────────────────────────────────────────────
 -- Per-scope consent (data_access, ai_processing, document_upload, wearable_sync).

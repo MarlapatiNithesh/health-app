@@ -91,6 +91,15 @@ export function EmergencySosModal({ isOpen, onClose }) {
         ...(location ? { location } : {}),
       });
       setResult(res);
+      if (res?.spokenMessage) {
+        voiceAlertService.speak(res.spokenMessage).catch(() => {});
+      }
+      const serverPlacedCall = (res?.notified || []).some((n) => n.channel === 'call' && n.status === 'called');
+      if (!serverPlacedCall && res?.autoDialPhone && typeof window !== 'undefined') {
+        try {
+          window.location.href = `tel:${res.autoDialPhone}`;
+        } catch {}
+      }
     } catch (err) {
       setError(err?.message || 'Could not send server alert. Please call or SMS your caregiver directly.');
     } finally {

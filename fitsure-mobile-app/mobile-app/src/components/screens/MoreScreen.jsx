@@ -19,13 +19,14 @@ export function MoreScreen({ openPdfModal, openLogoutModal, onOpenScreen }) {
   const { member, updateMemberProfile, setMemberAvatar } = useAuth();
   const { confirm, notify } = useDialog();
   const { data, loading, reload } = useLiveData(async () => {
-    const [hub, devices, guardians] = await Promise.all([
+    const [hub, devices, guardians, watchingRes] = await Promise.all([
       api.getIdentityHub().catch(() => null),
       api.getDevices().catch(() => null),
       api.getGuardians().catch(() => null),
+      api.getGuardedPatients().catch(() => null),
     ]);
-    return { hub, devices: devices?.items ?? [], guardians };
-  }, []);
+    return { hub, devices: devices?.items ?? [], guardians, watching: watchingRes?.patients ?? [] };
+  }, [], { cacheKey: 'more_identity_hub' });
 
   const [busy, setBusy] = useState('');
   const [photoMenu, setPhotoMenu] = useState(false);
@@ -33,6 +34,9 @@ export function MoreScreen({ openPdfModal, openLogoutModal, onOpenScreen }) {
   const [allergy, setAllergy] = useState(null); // text while adding
   const [adding, setAdding] = useState(false);
   const [g, setG] = useState({ name: '', relationship: '', email: '', phone: '' });
+  const [verifyCode, setVerifyCode] = useState('');
+  const [verifySent, setVerifySent] = useState(false);
+  const [verifyError, setVerifyError] = useState('');
   const avatarSrc = typeof member?.avatarUrl === 'string'
     ? member.avatarUrl.replace(/^\/v1(?=\/shared\/)/, '')
     : '';
@@ -76,6 +80,7 @@ export function MoreScreen({ openPdfModal, openLogoutModal, onOpenScreen }) {
   const allergies = hub?.cards?.allergyAlert?.items ?? [];
   const doctors = hub?.cards?.careTeam?.doctors ?? [];
   const guardians = data?.guardians?.guardians ?? [];
+  const watchingPatients = data?.watching ?? [];
   const lowOn = (data?.guardians?.triggers ?? []).find((t) => t.key === 'low_medicine')?.enabled ?? true;
   const name = id?.name || member?.fullName || 'Your profile';
 
@@ -185,7 +190,89 @@ export function MoreScreen({ openPdfModal, openLogoutModal, onOpenScreen }) {
           <div className="min-w-0 flex-1">
             <h3 className="text-sm font-bold text-neutral-900 truncate">{name}</h3>
             <p className="text-[10px] text-neutral-500">{id?.memberCode ? `Member ${id.memberCode}` : loading ? 'Loading…' : ''}</p>
-            <p className="text-[10px] text-neutral-400 truncate">{member?.email || ''}</p>
+            <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+              <p className="text-[10px] text-neutral-500 truncate">{member?.email || ''}</p>
+              {member?.email && (
+                member?.emailVerified ? (
+                  <span className="px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[9px] font-bold">Verified</span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={busy === 'verify-email'}
+                    onClick={async () => {
+                      setBusy('verify-email');
+                      setVerifyError('');
+                      try {
+                        const r = await api.sendMyVerificationCode();
+                        if (r?.alreadyVerified) {
+                          updateMemberProfile({ emailVerified: true });
+                          reload?.();
+                          notify({ title: 'Already verified', message: 'Your email is already verified.' });
+                          return;
+                        }
+                        if (r?.sent) {
+                          setVerifySent(true);
+                          notify({ title: 'Code sent', message: `We emailed a 6-digit verification code to ${member.email}. Enter it below.` });
+                        } else {
+                          const msg = r?.message || 'Could not deliver verification email. Check BREVO_SMTP_USER / BREVO_API_KEY in .env.';
+                          setVerifyError(msg);
+                          notify({ title: 'Email not sent', message: msg });
+                        }
+                      } catch (err) {
+                        const msg = err.message || 'Please try again.';
+                        setVerifyError(msg);
+                        notify({ title: 'Could not send', message: msg });
+                      } finally {
+                        setBusy('');
+                      }
+                    }}
+                    className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[9px] font-bold cursor-pointer hover:bg-limeSoft transition"
+                  >
+                    {busy === 'verify-email' ? 'Sending…' : 'Verify email'}
+                  </button>
+                )
+              )}
+            </div>
+            {verifyError && !member?.emailVerified && (
+              <div className="mt-1.5 rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-1.5 text-[10px] text-amber-900 leading-snug">
+                <span className="font-bold">Email delivery blocked: </span>{verifyError}
+              </div>
+            )}
+            {(verifySent || verifyError) && !member?.emailVerified && (
+              <div className="flex items-center gap-1.5 mt-1.5">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={verifyCode}
+                  onChange={(e) => setVerifyCode(e.target.value)}
+                  placeholder="Enter 6-digit code"
+                  className="flex-1 min-w-0 rounded-lg border border-neutral-200 bg-neutral-50 px-2 py-1 text-[10px] font-semibold"
+                />
+                <button
+                  type="button"
+                  disabled={!verifyCode.trim() || busy === 'confirm-verify'}
+                  onClick={async () => {
+                    setBusy('confirm-verify');
+                    try {
+                      await api.verifyEmail(verifyCode.trim());
+                      updateMemberProfile({ emailVerified: true });
+                      setVerifySent(false);
+                      setVerifyError('');
+                      setVerifyCode('');
+                      reload?.();
+                      notify({ title: 'Email verified', message: 'Your email is now verified to receive alerts cleanly.' });
+                    } catch (err) {
+                      notify({ title: 'Invalid code', message: err.message || 'Please check your verification email link.' });
+                    } finally {
+                      setBusy('');
+                    }
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-[#97E432] text-neutral-950 text-[10px] font-bold cursor-pointer"
+                >
+                  Confirm
+                </button>
+              </div>
+            )}
           </div>
         </div>
         {photoMenu && (
@@ -286,8 +373,18 @@ export function MoreScreen({ openPdfModal, openLogoutModal, onOpenScreen }) {
         {guardians.map((c) => (
           <div key={c.id} className="flex items-center justify-between gap-2 rounded-xl bg-neutral-50 border border-neutral-100 px-3 py-2">
             <div className="min-w-0">
-              <p className="text-xs font-bold text-neutral-900 truncate">{c.name}{c.relationship ? ` · ${c.relationship}` : ''}</p>
-              <p className="text-[10px] text-neutral-500 truncate">{c.email || c.phone}</p>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <p className="text-xs font-bold text-neutral-900 truncate">{c.name}{c.relationship ? ` · ${c.relationship}` : ''}</p>
+                <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full ${c.linked ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
+                  {c.linked ? 'Linked ✓' : 'Waiting for signup'}
+                </span>
+                {c.email && (
+                  <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full ${c.emailVerified ? 'bg-lime-100 text-emerald-900' : 'bg-neutral-200 text-neutral-600'}`}>
+                    {c.emailVerified ? 'Email verified' : 'Email unverified'}
+                  </span>
+                )}
+              </div>
+              <p className="text-[10px] text-neutral-500 truncate">{[c.email, c.phone].filter(Boolean).join(' · ')}</p>
             </div>
             <button type="button" onClick={() => removeCaregiver(c)} aria-label={`Remove ${c.name}`} className="w-7 h-7 rounded-full bg-white border border-neutral-200 text-neutral-500 flex items-center justify-center shrink-0 cursor-pointer"><span className="material-symbols-outlined text-[15px]">close</span></button>
           </div>
@@ -325,6 +422,36 @@ export function MoreScreen({ openPdfModal, openLogoutModal, onOpenScreen }) {
           </button>
         )}
       </div>
+
+      {/* People I Guard (dual Patient + Guardian support) */}
+      {watchingPatients.length > 0 && (
+        <div className={`${card} space-y-2 border-emerald-200 bg-limeSoft/40`}>
+          <div className="flex items-center justify-between">
+            <div>
+              <h4 className="text-xs font-bold text-neutral-900">People You Guard</h4>
+              <p className="text-[10px] text-neutral-600">Switch to Guardian Mode anytime without losing your own profile</p>
+            </div>
+            {typeof onOpenScreen === 'function' && (
+              <button
+                type="button"
+                onClick={() => onOpenScreen('guardian_dashboard')}
+                className="px-3 py-1.5 rounded-xl bg-[#1b3306] text-[#cbf492] text-[11px] font-bold cursor-pointer shrink-0"
+              >
+                Open Guardian Mode
+              </button>
+            )}
+          </div>
+          {watchingPatients.map((p) => (
+            <div key={p.patientId} className="rounded-xl bg-white border border-emerald-100 px-3 py-2 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-neutral-900 truncate">{p.patientName}</p>
+                <p className="text-[10px] text-neutral-500 truncate">{p.relationship || 'Guardian link active'}</p>
+              </div>
+              <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">Linked ✓</span>
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* Voice & Push Notification Settings */}
       <div className={`${card} space-y-2.5`}>

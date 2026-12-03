@@ -49,12 +49,16 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const parentDir = path.resolve(__dirname, '..');
 const rootDir = path.resolve(__dirname, '../..');
 
-// Check possible expo-mobile locations
+// Check possible expo-mobile locations (deduplicated so the same .env isn't updated twice)
 const targetDirs = [
-  path.join(parentDir, 'expo-mobile'),
-  path.join(rootDir, 'fitsure-mobile-app', 'expo-mobile'),
-  path.join(rootDir, 'fitsure-app', 'expo-mobile'),
-  path.join(rootDir, 'expo-mobile')
+  ...new Set(
+    [
+      path.join(parentDir, 'expo-mobile'),
+      path.join(rootDir, 'fitsure-mobile-app', 'expo-mobile'),
+      path.join(rootDir, 'fitsure-app', 'expo-mobile'),
+      path.join(rootDir, 'expo-mobile')
+    ].map((dir) => path.resolve(dir))
+  )
 ];
 
 for (const dir of targetDirs) {

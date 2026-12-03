@@ -90,9 +90,15 @@ export class VitalsService {
     const s = await this.#snapshot(memberId);
     const { timeZone, now, settings } = s;
 
-    const accepted = s.insight?.suggestion
-      ? Boolean(await this.taskRepo.findBySourceKey(memberId, `insight:${s.insight.suggestion.key}:${s.today}`))
-      : false;
+    const sinceReport = addDays(s.today, -(REPORT_WINDOW_DAYS - 1));
+    const [acceptedRow, present] = await Promise.all([
+      s.insight?.suggestion
+        ? this.taskRepo.findBySourceKey(memberId, `insight:${s.insight.suggestion.key}:${s.today}`)
+        : Promise.resolve(null),
+      this.vitalsRepo.getMetricPresence(
+        memberId, ['blood_pressure_systolic', 'blood_glucose', 'steps', 'sleep', 'resting_heart_rate'], sinceReport),
+    ]);
+    const accepted = Boolean(acceptedRow);
 
     const logged = [];
     if (s.systolic && s.diastolic) {
@@ -150,10 +156,6 @@ export class VitalsService {
         deltaLabel: deltaLabel(s.sleepMinutes - s.sleepGoalMinutes),
       } : null,
     };
-
-    const sinceReport = addDays(s.today, -(REPORT_WINDOW_DAYS - 1));
-    const present = await this.vitalsRepo.getMetricPresence(
-      memberId, ['blood_pressure_systolic', 'blood_glucose', 'steps', 'sleep', 'resting_heart_rate'], sinceReport);
 
     return {
       syncedAt: s.syncedAt,

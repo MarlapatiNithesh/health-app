@@ -1,5 +1,6 @@
 import { ApplicationError } from '../errors/application-error.js';
 import { verifyAccessToken } from '../security/tokens.js';
+import { globalCache } from '../cache/cache-manager.js';
 
 export function requireAuthentication(jwtSecret, memberRepo = null) {
   return async (request, response, next) => {
@@ -13,7 +14,10 @@ export function requireAuthentication(jwtSecret, memberRepo = null) {
 
     if (memberRepo?.getStatus) {
       try {
-        const status = await memberRepo.getStatus(claims.sub);
+        const useCache = process.env.NODE_ENV !== 'test';
+        const status = useCache
+          ? await globalCache.coalesce(`auth:status:${claims.sub}`, () => memberRepo.getStatus(claims.sub), 30_000)
+          : await memberRepo.getStatus(claims.sub);
         if (!status) return next(new ApplicationError('Authentication required', 401, 'unauthorized'));
         if (['deleted', 'suspended', 'deletion_requested'].includes(status)) {
           return next(new ApplicationError(`Member account is ${status}`, 403, 'member_inactive'));

@@ -9,7 +9,7 @@ const VALID_ENGAGEMENT_TYPES = ['read', 'dismissed', 'tapped'];
 
 export class NotificationController {
   constructor({ notificationRepo, notificationService, notificationDispatchService }) {
-    this.repo     = notificationRepo;
+    this.repo = notificationRepo;
     this.dispatch = notificationService || notificationDispatchService;
     this._telemetryEvalAt = new Map();
   }
@@ -20,7 +20,7 @@ export class NotificationController {
     const last = this._telemetryEvalAt.get(memberId) ?? 0;
     if (!force && now - last < 10 * 60_000) return;
     this._telemetryEvalAt.set(memberId, now);
-    await this.dispatch.evaluateRealMemberTelemetry(memberId).catch(() => {});
+    await this.dispatch.evaluateRealMemberTelemetry(memberId).catch(() => { });
   }
 
   registerToken = async (req, res) => {
@@ -85,16 +85,51 @@ export class NotificationController {
     res.json({ preference: this.#mapPref(updated) });
   };
 
+  streamNotifications = async (req, res) => {
+    const memberId = req.memberId;
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const writeEvent = (event, data) => {
+      if (res.writableEnded) return;
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+
+    writeEvent('connected', { memberId, ts: new Date().toISOString() });
+
+    const off = this.dispatch?.onMemberNotification?.(memberId, (notif) => {
+      writeEvent('notification', this.#mapNotification(notif));
+    }) ?? (() => { });
+
+    const keepAlive = setInterval(() => {
+      if (!res.writableEnded) res.write(': keepalive\n\n');
+    }, 25_000);
+
+    req.on('close', () => {
+      clearInterval(keepAlive);
+      off();
+    });
+  };
+
   listNotifications = async (req, res) => {
     const memberId = req.memberId;
-    await this.#maybeEvaluateTelemetry(memberId);
-    const { status, category, stream, limit = '50', offset = '0' } = req.query;
+    if (process.env.NODE_ENV === 'test') {
+      await this.#maybeEvaluateTelemetry(memberId, { force: true });
+    } else {
+      // Never block GET /notifications waiting for background telemetry checks
+      void this.#maybeEvaluateTelemetry(memberId);
+    }
+    const { status, category, stream, includePast, limit = '50', offset = '0' } = req.query;
 
     const notifications = await this.repo.listForMember(memberId, {
-      status:   status ?? null,
+      status: status ?? null,
       category: category ?? null,
-      limit:    Math.min(parseInt(limit, 10) || 50, 200),
-      offset:   parseInt(offset, 10) || 0,
+      includePast: includePast === 'true',
+      limit: Math.min(parseInt(limit, 10) || 50, 200),
+      offset: parseInt(offset, 10) || 0,
     });
 
     let mapped = notifications.map(this.#mapNotification);
@@ -183,7 +218,11 @@ export class NotificationController {
 
   getStreamsSummary = async (req, res) => {
     const memberId = req.memberId;
-    await this.#maybeEvaluateTelemetry(memberId);
+    if (process.env.NODE_ENV === 'test') {
+      await this.#maybeEvaluateTelemetry(memberId, { force: true });
+    } else {
+      void this.#maybeEvaluateTelemetry(memberId);
+    }
     const notifications = await this.repo.listForMember(memberId, { limit: 100 });
     const mapped = notifications.map(this.#mapNotification);
 
@@ -230,66 +269,66 @@ export class NotificationController {
 
   #mapToken(row) {
     return {
-      id:          row.id,
-      platform:    row.platform,
-      token:       row.token.slice(0, 15) + '…',
-      isActive:    row.is_active,
-      appVersion:  row.app_version,
+      id: row.id,
+      platform: row.platform,
+      token: row.token.slice(0, 15) + '…',
+      isActive: row.is_active,
+      appVersion: row.app_version,
       deviceModel: row.device_model,
-      lastSeenAt:  row.last_seen_at,
-      createdAt:   row.created_at,
+      lastSeenAt: row.last_seen_at,
+      createdAt: row.created_at,
     };
   }
 
   #mapPref(pref) {
     return {
-      category:         pref.category,
-      isEnabled:        pref.is_enabled,
-      quietHoursStart:  pref.quiet_hours_start,
-      quietHoursEnd:    pref.quiet_hours_end,
-      quietHoursTz:     pref.quiet_hours_tz,
-      smartSend:        pref.smart_send,
-      maxPerDay:        pref.max_per_day,
-      updatedAt:        pref.updated_at,
+      category: pref.category,
+      isEnabled: pref.is_enabled,
+      quietHoursStart: pref.quiet_hours_start,
+      quietHoursEnd: pref.quiet_hours_end,
+      quietHoursTz: pref.quiet_hours_tz,
+      smartSend: pref.smart_send,
+      maxPerDay: pref.max_per_day,
+      updatedAt: pref.updated_at,
     };
   }
 
   #mapNotification(n) {
     return {
-      id:             n.id,
-      category:       n.category,
-      priority:       n.priority,
-      status:         n.status,
-      title:          n.title,
-      body:           n.body,
-      imageUrl:       n.image_url,
-      deepLink:       n.deep_link,
-      actionLabel:    n.action_label,
-      actionUrl:      n.action_url,
-      sourceType:     n.source_type,
-      sourceRefId:    n.source_ref_id,
+      id: n.id,
+      category: n.category,
+      priority: n.priority,
+      status: n.status,
+      title: n.title,
+      body: n.body,
+      imageUrl: n.image_url,
+      deepLink: n.deep_link,
+      actionLabel: n.action_label,
+      actionUrl: n.action_url,
+      sourceType: n.source_type,
+      sourceRefId: n.source_ref_id,
       rulesTriggered: n.rules_triggered,
-      metadata:       n.metadata,
-      scheduledAt:    n.scheduled_at,
-      sentAt:         n.sent_at,
-      deliveredAt:    n.delivered_at,
-      readAt:         n.read_at,
-      createdAt:      n.created_at,
-      created_at:     n.created_at,
-      action_label:   n.action_label,
+      metadata: n.metadata,
+      scheduledAt: n.scheduled_at,
+      sentAt: n.sent_at,
+      deliveredAt: n.delivered_at,
+      readAt: n.read_at,
+      createdAt: n.created_at,
+      created_at: n.created_at,
+      action_label: n.action_label,
     };
   }
 
   #defaultPref(memberId, category) {
     return {
       category,
-      is_enabled:        true,
+      is_enabled: true,
       quiet_hours_start: null,
-      quiet_hours_end:   null,
-      quiet_hours_tz:    'UTC',
-      smart_send:        true,
-      max_per_day:       5,
-      updated_at:        null,
+      quiet_hours_end: null,
+      quiet_hours_tz: 'UTC',
+      smart_send: true,
+      max_per_day: 5,
+      updated_at: null,
     };
   }
 }

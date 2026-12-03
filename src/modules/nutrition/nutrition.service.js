@@ -55,14 +55,14 @@ export class NutritionService {
 
   async getDay(memberId, requestedDate) {
     const { timeZone, date } = await this.#context(memberId, requestedDate);
-    const [meals, profile, totals, glucose, dietInputs] = await Promise.all([
+    const [meals, profile, totals, glucose, manualGlucose, dietInputs] = await Promise.all([
       this.repo.listMealsForDate(memberId, date),
       this.repo.getProfile(memberId),
       this.vitalsRepo.getDayTotalsForMetrics(memberId, date, ['hydration']),
       this.vitalsRepo.getLatest(memberId, ['blood_glucose'], { source: 'device' }),
+      this.vitalsRepo.getLatest(memberId, ['blood_glucose'], { source: 'manual' }),
       this.repo.getMemberDietInputs?.(memberId).catch(() => null),
     ]);
-    const manualGlucose = glucose.size ? null : await this.vitalsRepo.getLatest(memberId, ['blood_glucose'], { source: 'manual' });
     const latestGlucose = (glucose.get('blood_glucose') ?? manualGlucose?.get('blood_glucose')) ?? null;
 
     const dietPlan = buildPersonalizedDietPlan({
@@ -160,10 +160,12 @@ export class NutritionService {
     const meal = await this.repo.createMeal(memberId, {
       ...body, loggedAt, forDate, mealType: body.mealType ?? mealTypeForTime(hour, minute),
     });
-    if (this.taskRepo) {
-      await this.taskRepo.markMealCompletedForDate(memberId, forDate, meal.mealType, loggedAt).catch(() => {});
-    }
-    const day = await this.getDay(memberId, forDate);
+    const [, day] = await Promise.all([
+      this.taskRepo
+        ? this.taskRepo.markMealCompletedForDate(memberId, forDate, meal.mealType, loggedAt).catch(() => {})
+        : Promise.resolve(),
+      this.getDay(memberId, forDate),
+    ]);
     const allergyWarnings = await this.#allergyWarnings(memberId, body, '', { allergies: day.allergies });
     const dietWarnings = evaluateFoodForMember(body, day.dietPlan);
     const warnings = [...allergyWarnings, ...dietWarnings];
@@ -322,14 +324,29 @@ export class NutritionService {
         source: 'food_photo',
       };
     }
-    const result = await this.#vision({
-      buffer: depthResult?.normalizedBuffer || buffer,
-      mimeType: depthResult?.normalizedBuffer ? 'image/jpeg' : mimeType,
-      description: hint,
-      depthMap: depthResult
-        ? { buffer: depthResult.depthBuffer, mimeType: depthResult.depthMimeType, geometry3d: depthResult.geometry3d }
-        : null,
-    });
+
+    const cleanHint = String(hint || '').trim();
+    if (!this.foodVision?.configured && cleanHint) {
+      return this.#estimateFromTextLocally(memberId, cleanHint, quality, 'food_photo');
+    }
+
+    let result;
+    try {
+      result = await this.#vision({
+        buffer: depthResult?.normalizedBuffer || buffer,
+        mimeType: depthResult?.normalizedBuffer ? 'image/jpeg' : mimeType,
+        description: hint,
+        depthMap: depthResult
+          ? { buffer: depthResult.depthBuffer, mimeType: depthResult.depthMimeType, geometry3d: depthResult.geometry3d }
+          : null,
+      });
+    } catch (err) {
+      if (cleanHint) {
+        logger.warn('[nutrition] Vision failed with dishHint; falling back to local nutrition lookup', { err: err?.message });
+        return this.#estimateFromTextLocally(memberId, cleanHint, quality, 'food_photo');
+      }
+      throw err;
+    }
     return this.#photoResponse(
       memberId,
       result,
@@ -343,13 +360,114 @@ export class NutritionService {
   async analyzeDishText(memberId, hint = '') {
     const clean = String(hint || '').trim().slice(0, 300);
     if (!clean) throw new ApplicationError('Describe the meal or attach a photo', 400, 'invalid_input');
-    const result = await this.#vision({ description: clean });
-    return this.#photoResponse(memberId, { ...result, confidence: Math.min(result.confidence, 0.6) }, null, 'description');
+    if (this.foodVision?.configured) {
+      try {
+        const result = await this.#vision({ description: clean });
+        return this.#photoResponse(memberId, { ...result, confidence: Math.min(result.confidence, 0.6) }, null, 'description');
+      } catch (err) {
+        logger.warn('[nutrition] Vision dish text fallback to database', { err: err?.message });
+      }
+    }
+    return this.#estimateFromTextLocally(memberId, clean, null, 'description');
+  }
+
+  async #estimateFromTextLocally(memberId, text, quality = null, basis = 'description') {
+    const COMMON_FOODS = [
+      { re: /\bpumpkin\s*seeds?\b/i, name: 'Pumpkin seeds', query: 'pumpkin seeds', foodType: 'protein', servingGrams: 30, per100g: { calories: 559, proteinG: 30.2, carbsG: 10.7, fatG: 49.0, fiberG: 6.0, sugarG: 1.4, sodiumMg: 7 } },
+      { re: /\bsunflower\s*seeds?\b/i, name: 'Sunflower seeds', query: 'sunflower seeds', foodType: 'protein', servingGrams: 30, per100g: { calories: 584, proteinG: 20.8, carbsG: 20.0, fatG: 51.5, fiberG: 8.6, sugarG: 2.6, sodiumMg: 9 } },
+      { re: /\bchia\s*seeds?\b/i, name: 'Chia seeds', query: 'chia seeds', foodType: 'protein', servingGrams: 20, per100g: { calories: 486, proteinG: 16.5, carbsG: 42.1, fatG: 30.7, fiberG: 34.4, sugarG: 0, sodiumMg: 16 } },
+      { re: /\bflax\s*seeds?\b/i, name: 'Flax seeds', query: 'flaxseed', foodType: 'protein', servingGrams: 15, per100g: { calories: 534, proteinG: 18.3, carbsG: 28.9, fatG: 42.2, fiberG: 27.3, sugarG: 1.6, sodiumMg: 30 } },
+      { re: /\balmonds?\b/i, name: 'Almonds', query: 'almonds', foodType: 'protein', servingGrams: 28, per100g: { calories: 579, proteinG: 21.2, carbsG: 21.6, fatG: 49.9, fiberG: 12.5, sugarG: 4.4, sodiumMg: 1 } },
+      { re: /\bwalnuts?\b/i, name: 'Walnuts', query: 'walnuts', foodType: 'protein', servingGrams: 28, per100g: { calories: 654, proteinG: 15.2, carbsG: 13.7, fatG: 65.2, fiberG: 6.7, sugarG: 2.6, sodiumMg: 2 } },
+      { re: /\bboiled\s+eggs?\b|\beggs?\b/i, name: 'Boiled eggs', query: 'boiled egg', foodType: 'protein', servingGrams: 50, per100g: { calories: 155, proteinG: 12.6, carbsG: 1.1, fatG: 10.6, fiberG: 0, sugarG: 1.1, sodiumMg: 124 } },
+      { re: /\boats\b|\boatmeal\b/i, name: 'Oats bowl', query: 'oatmeal cooked', foodType: 'grain_starch', servingGrams: 200, per100g: { calories: 71, proteinG: 2.5, carbsG: 12.0, fatG: 1.5, fiberG: 1.7, sugarG: 0.3, sodiumMg: 49 } },
+      { re: /\bbanana\b/i, name: 'Banana', query: 'banana', foodType: 'fruit', servingGrams: 118, per100g: { calories: 89, proteinG: 1.1, carbsG: 22.8, fatG: 0.3, fiberG: 2.6, sugarG: 12.2, sodiumMg: 1 } },
+      { re: /\bapple\b/i, name: 'Apple', query: 'apple', foodType: 'fruit', servingGrams: 180, per100g: { calories: 52, proteinG: 0.3, carbsG: 13.8, fatG: 0.2, fiberG: 2.4, sugarG: 10.4, sodiumMg: 1 } },
+    ];
+    const UNIT_GRAMS = { g: 1, gm: 1, gram: 1, grams: 1, ml: 1, bowl: 120, bowls: 120, cup: 140, cups: 140, glass: 240, tbsp: 15, tablespoon: 15, tsp: 5, teaspoon: 5, handful: 30 };
+
+    const clauses = String(text || '')
+      .split(/[,;+&]|\band\b/i)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 2)
+      .slice(0, 6);
+
+    const parsedItems = [];
+    for (const rawClause of clauses.length ? clauses : [String(text || '').trim()]) {
+      let cleanName = rawClause;
+      let explicitGrams = null;
+      let count = 1;
+      let household = '1 serving';
+
+      const gMatch = rawClause.match(/\b(\d+(?:\.\d+)?)\s*(g|gm|grams?|ml)\b/i);
+      if (gMatch) {
+        explicitGrams = Math.max(5, Math.min(2000, Math.round(Number(gMatch[1]))));
+        household = `${explicitGrams} ${gMatch[2]}`;
+        cleanName = rawClause.replace(gMatch[0], ' ');
+      } else {
+        const uMatch = rawClause.match(/\b(\d+(?:\.\d+)?)\s*(small|medium|large)?\s*(bowl|bowls|cup|cups|glass|tbsp|tablespoon|tsp|teaspoon|handful|piece|pieces|slice|slices)\b/i);
+        if (uMatch) {
+          count = Math.max(0.25, Math.min(20, Number(uMatch[1])));
+          const sizeFactor = uMatch[2]?.toLowerCase() === 'small' ? 0.65 : uMatch[2]?.toLowerCase() === 'large' ? 1.4 : 1;
+          const unitKey = uMatch[3].toLowerCase();
+          if (UNIT_GRAMS[unitKey]) {
+            explicitGrams = Math.max(5, Math.round(count * UNIT_GRAMS[unitKey] * sizeFactor));
+          }
+          household = uMatch[0].trim();
+          cleanName = rawClause.replace(uMatch[0], ' ');
+        } else {
+          const leadNum = rawClause.match(/^(\d+(?:\.\d+)?)\s+(.+)$/);
+          if (leadNum) {
+            count = Math.max(0.25, Math.min(20, Number(leadNum[1])));
+            household = `${leadNum[1]} serving${count > 1 ? 's' : ''}`;
+            cleanName = leadNum[2];
+          }
+        }
+      }
+
+      cleanName = cleanName.replace(/^(?:of|with|a|an|some|small|medium|large)\s+/i, '').replace(/\s+/g, ' ').trim();
+      if (!cleanName) cleanName = rawClause.trim();
+
+      const indianCandidate = lookupIndianFood(cleanName);
+      const commonHit = COMMON_FOODS.find((c) => c.re.test(cleanName) || c.re.test(rawClause));
+      const usdaMatch = (!indianCandidate && this.foodDatabase)
+        ? await this.foodDatabase.lookup(cleanName, { minScore: 0.45 }).catch(() => null)
+        : null;
+
+      const hit = indianCandidate || commonHit || usdaMatch;
+      const servingG = indianCandidate?.servingGrams || commonHit?.servingGrams || 100;
+      const grams = explicitGrams || Math.max(10, Math.round(count * servingG));
+      const foodType = commonHit?.foodType
+        || (/rice|roti|chapati|bread|oat|idli|dosa|poha|upma/i.test(cleanName) ? 'grain_starch'
+          : /dal|egg|chicken|fish|paneer|seed|nut|almond|soy|sprout/i.test(cleanName) ? 'protein'
+            : /salad|veg|sabzi|palak|spinach|gourd|bhindi/i.test(cleanName) ? 'vegetable'
+              : /fruit|apple|banana|mango|papaya/i.test(cleanName) ? 'fruit'
+                : /milk|curd|yogurt|lassi|buttermilk/i.test(cleanName) ? 'dairy'
+                  : 'mixed_dish');
+
+      parsedItems.push({
+        name: commonHit?.name || indianCandidate?.description || usdaMatch?.description || cleanName,
+        databaseQuery: commonHit?.query || cleanName,
+        grams,
+        household,
+        foodType,
+        per100g: hit?.per100g || { calories: 145, proteinG: 4.5, carbsG: 18, fatG: 5, fiberG: 2.5, sugarG: 2, sodiumMg: 120 },
+      });
+    }
+
+    const dishName = parsedItems.map((i) => i.name).join(', ').slice(0, 80) || String(text).trim().slice(0, 80);
+    return this.#photoResponse(
+      memberId,
+      { isFood: true, dishName, confidence: 0.65, items: parsedItems, allergens: [], glycemicIndex: null },
+      quality,
+      basis,
+      null,
+    );
   }
 
   async #vision(input) {
     if (!this.foodVision?.configured) {
-      throw new ApplicationError('Meal photo analysis is not set up on this server. Scan the nutrition label or enter the meal by hand', 503, 'vision_unavailable');
+      throw new ApplicationError('Type what you ate below or scan the nutrition label to calculate calories.', 503, 'vision_unavailable');
     }
     return this.foodVision.analyze(input);
   }

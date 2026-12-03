@@ -130,13 +130,17 @@ export class ClinicalService {
     return ClinicalRecordMapper.toDtoList(records);
   }
 
-  async addMedication(patientId, { name, rxnormCode, dose, frequency, route, startedAt, details } = {}) {
+  async addMedication(patientId, {
+    name, rxnormCode, dose, frequency, route, startedAt, details,
+    documentId = null, source = 'manual', unitsPerPack, prescribedQuantity, remainingUnits, unitLabel, durationDays, courseType,
+  } = {}) {
     if (!name) {
       throw new ApplicationError('Medication name is required', 400, 'validation_error');
     }
 
     const provenance = await this.clinicalRepo.createProvenance({
-      sourceType: 'user_input',
+      sourceType: documentId ? 'document' : 'user_input',
+      documentId,
       confidence: 1.0,
     });
 
@@ -148,11 +152,18 @@ export class ClinicalService {
       dose,
       frequency,
       route,
+      unitsPerPack,
+      prescribedQuantity,
+      remainingUnits,
+      unitLabel,
+      durationDays,
+      courseType,
       details: asDetails(details),
       status: 'active',
       startAt: startedAt ? new Date(startedAt) : new Date(),
+      documentId,
       provenanceId: provenance.id,
-      source: 'manual',
+      source,
     });
 
     await this.clinicalRepo.createHealthEvent(patientId, {

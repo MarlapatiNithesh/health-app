@@ -45,13 +45,13 @@ export class IdentityService {
 
   async getHub(memberId) {
     const { today, at } = await this.#base(memberId);
-    const [core, identity, allergies, contacts, devices, guardians, vitals, hba1c, adherence] = await Promise.all([
+    const [core, identity, allergies, contacts, devices, guardians, vitals, hba1c, adherence, paperDoctors] = await Promise.all([
       this.repo.getPatientCore(memberId), this.repo.getIdentity(memberId), this.records.listActiveAllergies(memberId),
       this.caregiverRepo.listContacts(memberId), this.deviceRepo.countConnectedDevices(memberId), this.caregiverRepo.listGuardians(memberId),
       this.repo.getVitalAverages(memberId, addDays(today, -30), today), this.#hba1c(memberId), this.#adherence(memberId, today, at, 30),
+      this.repo.listPaperDoctors(memberId),
     ]);
     if (!core) throw new ApplicationError('User not found', 404, 'user_not_found');
-    const paperDoctors = await this.repo.listPaperDoctors(memberId);
     const saved = contacts.filter((c) => c.role === 'doctor').map((d) => ({ id: d.id, name: d.name, specialty: d.specialty }));
     const known = new Set(saved.map((d) => String(d.name).toLowerCase().replace(/^dr\.?\s+/, '')));
     const doctors = [...saved, ...paperDoctors.filter((d) => !known.has(d.name.toLowerCase())).map((d) => ({ id: `paper-${d.name}`, name: `Dr ${d.name}`, specialty: d.clinic ?? null }))];

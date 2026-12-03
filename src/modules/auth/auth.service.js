@@ -100,6 +100,7 @@ export class AuthService {
     this.facebookAppSecret = opts.facebookAppSecret ?? null;
     this.facebookAppId = opts.facebookAppId ?? null;
     this.twoFactor = opts.twoFactor ?? null;
+    this.now = opts.now ?? (() => new Date());
   }
 
   async #runInTransaction(fn) {
@@ -159,13 +160,14 @@ export class AuthService {
     const defaultAvatar = `https://ui-avatars.com/api/?name=${encodeURIComponent(cleanFullName)}&background=84cc16&color=132205&rounded=true&bold=true`;
 
     const passwordHash = await hashPassword(password);
-    const rawToken = generateToken();
+    const rawToken = String(randomInt(100_000, 1_000_000));
     const tokenHash = sha256(rawToken);
 
+    const createdNow = this.now();
     // Commit member creation, profile metadata, terms acceptance, and verification token atomically.
     const member = await this.#runInTransaction(async (client) => {
       const created = await this.repo.createWithEmail(
-        { email: cleanEmail, passwordHash, fullName: cleanFullName, primaryRole: safeRole, phoneE164: cleanPhoneE164 },
+        { email: cleanEmail, passwordHash, fullName: cleanFullName, primaryRole: safeRole, phoneE164: cleanPhoneE164, createdAt: createdNow },
         client,
       );
       if (!created) throw new ApplicationError('Email already registered', 409, 'email_taken');
@@ -223,7 +225,13 @@ export class AuthService {
       throw new ApplicationError(`Account is ${member.status}`, 403, 'member_inactive');
     }
 
-    await this.repo.recordLogin(member.id);
+    const loginAt = this.now();
+    await this.repo.recordLogin(member.id, loginAt);
+    try {
+      const { globalCache } = await import('../../cache/cache-manager.js');
+      globalCache.invalidatePrefix(`doses_ensured:${member.id}`);
+      globalCache.invalidatePrefix(`api:${member.id}`);
+    } catch {}
     await this.repo.claimPendingGuardianLinks?.({ memberId: member.id, email: member.email, phoneE164: member.phoneE164 }).catch(() => {});
     try {
       await this.onLogin?.(member.id);
@@ -265,6 +273,9 @@ export class AuthService {
 
   async logoutAll(memberId) {
     await this.repo.revokeAllSessions(memberId);
+    const { globalCache } = await import('../../cache/cache-manager.js');
+    globalCache.invalidate(`auth:status:${memberId}`);
+    globalCache.invalidatePrefix(`api:${memberId}`);
     return { loggedOut: true };
   }
 
@@ -272,7 +283,7 @@ export class AuthService {
 
   async verifyEmail(rawToken) {
     if (!rawToken) throw new ApplicationError('Verification token is required', 400, 'validation_error');
-    const row = await this.repo.consumeVerificationToken(sha256(rawToken));
+    const row = await this.repo.consumeVerificationToken(sha256(String(rawToken).trim()));
     if (!row) throw new ApplicationError('Invalid or expired token', 400, 'invalid_token');
     await this.repo.markEmailVerified(row.memberId);
     return { verified: true, memberId: row.memberId };
@@ -281,13 +292,41 @@ export class AuthService {
   async resendVerification(email) {
     const cleanEmail = validateEmail(email);
     const member = await this.repo.findByEmail(cleanEmail);
-    // Generic response regardless of existence / state.
+    // Generic response regardless of existence / state so accounts cannot be enumerated.
     if (member && !member.emailVerified) {
-      const rawToken = generateToken();
-      await this.repo.saveVerificationToken(member.id, sha256(rawToken));
-      await this.#safeSend(() => this.email?.sendVerificationEmail(member.email, rawToken, member.fullName));
+      const code = String(randomInt(100_000, 1_000_000));
+      await this.repo.saveVerificationToken(member.id, sha256(code));
+      await this.#safeSend(() => this.email?.sendVerificationEmail(member.email, code, member.fullName));
     }
     return { sent: true };
+  }
+
+  /** Signed-in member requests an email verification code and gets honest delivery feedback. */
+  async sendMyVerification(memberId) {
+    const member = await this.repo.findById(memberId);
+    if (!member) throw new ApplicationError('Member not found', 404, 'not_found');
+    if (member.emailVerified) return { sent: true, alreadyVerified: true };
+
+    const code = String(randomInt(100_000, 1_000_000));
+    await this.repo.saveVerificationToken(member.id, sha256(code));
+    try {
+      const res = await this.email?.sendVerificationEmail(member.email, code, member.fullName);
+      if (res?.delivered) return { sent: true };
+      return {
+        sent: false,
+        reason: 'email_provider_not_configured',
+        message: 'Email provider is not configured on this server. Check BREVO_API_KEY / BREVO_SMTP_USER in .env.',
+      };
+    } catch (err) {
+      logger.error('[auth] verification email failed', { memberId, err: err.message });
+      return {
+        sent: false,
+        reason: 'email_provider_error',
+        message: /535|auth/i.test(err.message)
+          ? 'Email login failed (535). In Brevo SMTP & API -> SMTP, copy your @smtp-brevo.com Login into BREVO_SMTP_USER in .env.'
+          : (err.message || 'Could not send verification email right now.'),
+      };
+    }
   }
 
   /* ── Password reset ───────────────────────────────────────────── */
@@ -466,7 +505,7 @@ export class AuthService {
         if (acceptTerms !== true) {
           throw new ApplicationError('Accept the Privacy Policy and HIPAA Telemetry Terms to create your account', 422, 'terms_required');
         }
-        member = await this.repo.createWithOAuth({ email, fullName: displayName, avatarUrl, provider, oauthProfile });
+        member = await this.repo.createWithOAuth({ email, fullName: displayName, avatarUrl, provider, oauthProfile, createdAt: this.now() });
         if (member) {
           isNewUser = true;
           await this.#recordTerms(member.id);
@@ -482,7 +521,12 @@ export class AuthService {
     }
 
     await this.repo.upsertOAuthAccount(member.id, provider, oauthProfile);
-    await this.repo.recordLogin(member.id);
+    await this.repo.recordLogin(member.id, this.now());
+    try {
+      const { globalCache } = await import('../../cache/cache-manager.js');
+      globalCache.invalidatePrefix(`doses_ensured:${member.id}`);
+      globalCache.invalidatePrefix(`api:${member.id}`);
+    } catch {}
     logger.info('[auth] oauth login', { provider, memberId: member.id, isNewUser });
 
     const tokens = await this.#issueTokens(member.id, meta);

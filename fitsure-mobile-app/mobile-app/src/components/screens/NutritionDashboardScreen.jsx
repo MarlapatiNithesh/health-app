@@ -26,7 +26,7 @@ export default function NutritionDashboardScreen({ onOpenScreen }) {
     setTimeout(() => setToastMessage(''), 3200);
   };
 
-  const { data: day, error, reload } = useLiveData(() => api.getNutritionDay(selectedDate), [selectedDate]);
+  const { data: day, error, reload } = useLiveData(() => api.getNutritionDay(selectedDate), [selectedDate], { cacheKey: `nutrition_day_${selectedDate}` });
 
   const today = dayKey(0);
   const isToday = selectedDate === today;

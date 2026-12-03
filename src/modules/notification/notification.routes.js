@@ -15,6 +15,7 @@ export function createNotificationRouter(notificationController, jwtSecret, memb
   router.post('/sync-live',             auth, wrap(notificationController.syncLiveTelemetry));
   router.post('/chrono-regimen',        auth, wrap(notificationController.createChronoRegimen));
 
+  router.get ('/stream',                auth, wrap(notificationController.streamNotifications));
   router.get ('/',                      auth, wrap(notificationController.listNotifications));
   router.get ('/stats',                 auth, wrap(notificationController.getStats));
   router.post('/mark-all-read',         auth, wrap(notificationController.markAllRead));

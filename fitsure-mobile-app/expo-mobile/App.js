@@ -39,6 +39,18 @@ import * as ble from './health/bleService';
 
 LogBox.ignoreAllLogs(true);
 
+let Constants = null;
+try {
+  Constants = require('expo-constants')?.default || require('expo-constants');
+} catch {
+  Constants = null;
+}
+
+const isExpoGo =
+  Constants?.executionEnvironment === 'storeClient' ||
+  Constants?.appOwnership === 'expo' ||
+  Constants?.appOwnership === 'guest';
+
 let Notifications = null;
 try {
   Notifications = require('expo-notifications');
@@ -60,6 +72,9 @@ try {
 
 async function setupNotificationChannels() {
   if (!Notifications || Platform.OS !== 'android') return;
+  if (isExpoGo || typeof Notifications?.setNotificationChannelAsync !== 'function') {
+    return;
+  }
   try {
     await Notifications.setNotificationChannelAsync('critical-health-alerts', {
       name: 'Critical Health Alerts (Emergency 0s Bypass)',
@@ -157,6 +172,7 @@ function Shell() {
   const insets = useSafeAreaInsets();
   const web = useRef(null);
   const webReady = useRef(false);
+  const loadFailedForAttempt = useRef(false);
   const token = useRef(null);
   const refreshTokenRef = useRef(null);
   const activeMemberId = useRef(null);
@@ -1498,10 +1514,11 @@ function Shell() {
       <StatusBar style="light" backgroundColor="#050811" />
       <View style={styles.flex}>
         <WebView
-          key={webKey}
+          key={`${webKey}-${urlIndex}`}
           ref={web}
           source={{ uri: activeWebUrl }}
           style={styles.web}
+          renderError={() => <View style={styles.overlay} />}
           javaScriptEnabled
           domStorageEnabled
           originWhitelist={['*']}
@@ -1544,16 +1561,19 @@ function Shell() {
             true;
           `}
           onLoadStart={() => {
+            loadFailedForAttempt.current = false;
             webReady.current = false;
             setLoading(true);
             setFailed(false);
           }}
           onLoad={() => {
+            loadFailedForAttempt.current = false;
             webReady.current = true;
             setLoading(false);
             setFailed(false);
           }}
           onLoadEnd={() => {
+            if (loadFailedForAttempt.current) return;
             webReady.current = true;
             setLoading(false);
             // Re-send last known telemetry so the web app has data immediately on reload
@@ -1579,6 +1599,7 @@ function Shell() {
           onError={(syntheticEvent) => {
             const { nativeEvent } = syntheticEvent;
             console.warn('[WebView onError]:', nativeEvent?.description, nativeEvent?.url);
+            loadFailedForAttempt.current = true;
             handleUrlFailure();
           }}
           onHttpError={(syntheticEvent) => {
@@ -1586,6 +1607,7 @@ function Shell() {
             console.warn('[WebView onHttpError]:', nativeEvent?.statusCode, nativeEvent?.url);
             const isMainFrame = nativeEvent?.isForMainFrame !== false;
             if (isMainFrame && nativeEvent?.statusCode >= 400) {
+              loadFailedForAttempt.current = true;
               handleUrlFailure();
             }
           }}
@@ -1624,8 +1646,10 @@ function Shell() {
 
         {failed && (
           <View style={styles.overlay}>
-            <ActivityIndicator size="large" color="#06B6D4" />
-            <Text style={styles.overlayTitle}>Connecting to Fitsure…</Text>
+            <Text style={styles.overlayTitle}>Could not reach FitSure server</Text>
+            <Text style={styles.overlaySub}>
+              Start the FitSure backend (port 4000) or Vite dev server (port 5173) on your PC, then tap Retry.
+            </Text>
             <TouchableOpacity style={styles.retryBtn} onPress={() => { setFailed(false); setUrlIndex(0); setWebKey((k) => k + 1); }}>
               <Text style={styles.retryBtnText}>Retry Connection</Text>
             </TouchableOpacity>

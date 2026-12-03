@@ -359,3 +359,137 @@ describe('Health records screen', () => {
     });
   });
 });
+
+describe('Prescription deduplication, OCR fallback & guardian medicine sync', () => {
+  let env;
+  before(async () => { env = await createTestEnv(); });
+  after(async () => { await env.close(); });
+
+  const makeTextPdf = (text) => {
+    const lines = text.split(/\r?\n/).filter(Boolean).map((l) => `(${l.replace(/[()\\]/g, ' ')}) Tj`).join('\n');
+    return Buffer.from(`%PDF-1.4\n1 0 obj<</Length ${lines.length + 10}>>stream\nBT\n${lines}\nET\nendstream\n%%EOF`, 'latin1');
+  };
+
+  const uploadTextPdf = async (token, filename, content, docType = 'prescription') => {
+    const form = new FormData();
+    form.append('file', new Blob([makeTextPdf(content)], { type: 'application/pdf' }), filename);
+    if (docType) form.append('docType', docType);
+    const res = await fetch(`${env.base}/medibot/documents`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: form,
+    });
+    const text = await res.text();
+    let body = null;
+    try { body = JSON.parse(text); } catch { body = text; }
+    return { status: res.status, body };
+  };
+
+  it('prevents exact and near-duplicate prescriptions for the same user while allowing different prescriptions and other users', async () => {
+    const u1 = await env.createUser({ displayName: 'Nithesh Patient' });
+    const u2 = await env.createUser({ displayName: 'Priya Other' });
+    const todayStr = new Intl.DateTimeFormat('en-CA', { timeZone: env.timeZone }).format(env.now);
+
+    const rx1Text = `Dr. Krishna K Das\nMedanta Hospital Ranchi\nDate: ${todayStr}\nRx\nTab Paracetamol 500mg twice daily\nTab Azithromycin 500mg once daily`;
+    const first = await uploadTextPdf(u1.token, 'rx1.pdf', rx1Text, 'prescription');
+    assert.equal(first.status, 201);
+    const firstId = first.body.document.id;
+
+    // 1. Exact duplicate by same user -> skipped cleanly
+    const exactDup = await uploadTextPdf(u1.token, 'rx1-copy.pdf', rx1Text, 'prescription');
+    assert.equal(exactDup.status, 201);
+    assert.equal(exactDup.body.document.isDuplicate, true);
+    assert.equal(exactDup.body.document.id, firstId);
+
+    // 2. Re-saved / spacing variant with identical clinical content -> soft-deleted, keeps 1 doc
+    const nearDupText = `  DR. KRISHNA K DAS  \n Medanta Hospital Ranchi \n Date: ${todayStr}\n Rx \n Tab Paracetamol 500mg twice daily \n Tab Azithromycin 500mg once daily  `;
+    const nearDup = await uploadTextPdf(u1.token, 'rx1-rephoto.pdf', nearDupText, 'prescription');
+    assert.equal(nearDup.status, 201);
+    assert.equal(nearDup.body.document.isDuplicate, true);
+    assert.equal(nearDup.body.document.id, firstId);
+
+    // 3. Different prescription for the same user -> allowed as a distinct record
+    const rx2Text = `Dr. Ananya Sen\nApollo Clinic\nDate: ${todayStr}\nRx\nTab Vitamin D3 1000mg once daily\n`;
+    const second = await uploadTextPdf(u1.token, 'rx2-new.pdf', rx2Text, 'prescription');
+    assert.equal(second.status, 201);
+    assert.ok(!second.body.document.isDuplicate);
+    assert.notEqual(second.body.document.id, firstId);
+
+    const dayDocs = (await env.api('GET', `/me/records/day?date=${todayStr}`, u1.token)).body.documents;
+    assert.equal(dayDocs.length, 2);
+
+    // 4. Same prescription content uploaded by a DIFFERENT user -> allowed
+    const otherUserUpload = await uploadTextPdf(u2.token, 'rx1.pdf', rx1Text, 'prescription');
+    assert.equal(otherUserUpload.status, 201);
+    assert.ok(!otherUserUpload.body.document.isDuplicate);
+    const u2Docs = (await env.api('GET', `/me/records/day?date=${todayStr}`, u2.token)).body.documents;
+    assert.equal(u2Docs.length, 1);
+  });
+
+  it('handles scanned binary PDF without hanging in processing and reports clear reading status', async () => {
+    const u = await env.createUser({ displayName: 'Scanned User' });
+    const fakeScannedPdf = Buffer.from('%PDF-1.4\n1 0 obj<</Subtype/Image/Filter/DCTDecode>>stream\n\xff\xd8\xff\xe0INVALIDJPEG\xff\xd9\nendstream\n%%EOF', 'latin1');
+    const form = new FormData();
+    form.append('file', new Blob([fakeScannedPdf], { type: 'application/pdf' }), 'prescription.pdf');
+    form.append('docType', 'prescription');
+    const res = await fetch(`${env.base}/medibot/documents`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${u.token}` },
+      body: form,
+    });
+    const uploaded = await res.json();
+    assert.equal(res.status, 201);
+    assert.notEqual(uploaded.document.extractionStatus, 'processing');
+
+    const reading = await env.api('GET', `/me/records/documents/${uploaded.document.id}/reading`, u.token);
+    assert.equal(reading.status, 200);
+    assert.notEqual(reading.body.extractionStatus, 'processing');
+    assert.ok(['ocr_unreadable', 'vision_key_missing', null].includes(reading.body.errorCode));
+  });
+
+  it('syncs pending & confirmed prescription medicines cleanly between Patient and Guardian', async () => {
+    const patient = await env.createUser({ displayName: 'Patient Riya' });
+    const guardian = await env.createUser({ displayName: 'Guardian Raj' });
+
+    const invite = await env.api('POST', '/me/guardians', patient.token, {
+      name: 'Raj',
+      email: guardian.email,
+      relationship: 'Family',
+      accessLevel: 'primary',
+    });
+    assert.equal(invite.status, 201);
+
+    const todayStr = new Intl.DateTimeFormat('en-CA', { timeZone: env.timeZone }).format(env.now);
+    const rxText = `Dr. Verma\nCity Clinic\nDate: ${todayStr}\nRx\nTab Metformin 500mg once daily\n`;
+    const up = await uploadTextPdf(patient.token, 'rx-sync.pdf', rxText, 'prescription');
+    assert.equal(up.status, 201);
+    const docId = up.body.document.id;
+
+    // 1. Before confirmation: Guardian sees pending prescription waiting for patient confirmation
+    const gBefore = await env.api('GET', `/me/guardians/watching/${patient.id}/overview`, guardian.token);
+    assert.equal(gBefore.status, 200);
+    assert.equal(gBefore.body.medications.pendingPrescriptions.length, 1);
+    assert.ok(gBefore.body.medications.pendingPrescriptions[0].pendingMedicines.some((m) => /metformin/i.test(m.name)));
+
+    // 2. Patient confirms taking Metformin from the prescription
+    const confirm = await env.api('POST', `/me/records/documents/${docId}/medicines/confirm`, patient.token, {
+      items: [{ index: 0, take: true, timesPerDay: 1 }],
+    });
+    assert.equal(confirm.status, 200);
+
+    // 3. Guardian immediately sees active medicine + today dose, and assisted mark-taken syncs to patient
+    const gAfter = await env.api('GET', `/me/guardians/watching/${patient.id}/overview`, guardian.token);
+    assert.equal(gAfter.status, 200);
+    assert.ok(gAfter.body.medications.items.some((m) => /metformin/i.test(m.name)));
+    assert.ok(gAfter.body.medications.doses.length >= 1);
+    const doseId = gAfter.body.medications.doses[0].id;
+
+    const assisted = await env.api('POST', `/me/guardians/watching/${patient.id}/doses/${doseId}/take`, guardian.token, {});
+    assert.equal(assisted.status, 200);
+    assert.equal(assisted.body.transitioned, true);
+
+    const patientCare = await env.api('GET', '/me/care/plan', patient.token);
+    assert.equal(patientCare.status, 200);
+    assert.equal(patientCare.body.medication.items.find((d) => d.id === doseId)?.status, 'taken');
+  });
+});

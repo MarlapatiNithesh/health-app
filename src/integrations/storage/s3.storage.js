@@ -41,13 +41,14 @@ export class S3StorageService {
     if (process.env.AWS_ACCESS_KEY_ID && process.env.AWS_SECRET_ACCESS_KEY) {
       try {
         const { S3Client } = await import('@aws-sdk/client-s3');
+        const endpoint = process.env.AWS_ENDPOINT_URL_S3 || process.env.AWS_ENDPOINT_URL;
         this.s3Client = new S3Client({
           region: this.region,
           credentials: {
             accessKeyId: process.env.AWS_ACCESS_KEY_ID,
             secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
           },
-          ...(process.env.AWS_ENDPOINT_URL ? { endpoint: process.env.AWS_ENDPOINT_URL } : {}),
+          ...(endpoint ? { endpoint, forcePathStyle: true } : {}),
         });
         return this.s3Client;
       } catch (err) {
@@ -125,7 +126,7 @@ export class S3StorageService {
    * @returns {Promise<Buffer>}  - Decompressed file bytes
    */
   async getDocumentBuffer(storageKey) {
-    const objectKey = storageKey.replace(`s3://${this.bucket}/`, '');
+    const objectKey = storageKey.replace(/^s3:\/\/[^/]+\//, '');
 
     // Try S3 first
     const client = await this.#getS3Client();

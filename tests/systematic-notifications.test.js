@@ -378,4 +378,80 @@ describe('Systematic Notifications (T-15m, Meals, Sleep) & 1-Hour Guardian Escal
       assert.ok(Array.isArray(res.body.interactiveQuestion?.options) && res.body.interactiveQuestion.options.length >= 2, `expected selectable options for ${expectedLang}`);
     }
   });
+
+  it('9) enforces today-only & emergency notifications (ignores past-day samples/alerts, reconciles steps, persists actions)', async () => {
+    const freshUser = await env.createUser({ name: 'Today Filter User' });
+    await env.api('POST', '/me/consents', freshUser.token, { type: 'data_access', granted: true });
+    const repo = new NotificationRepository(env.pool);
+    const yesterday = await env.instant(-1, '14:00');
+    const twoDaysAgo = await env.instant(-2, '10:00');
+    const nowTime = await env.instant(0, '10:30');
+    env.setNow(nowTime);
+
+    // Seed a past-day non-emergency notification and a past-day emergency notification (>24h ago) -> both must be hidden
+    await env.pool.query(
+      `INSERT INTO notifications (member_id, category, priority, status, title, body, idempotency_key, created_at)
+       VALUES
+         ($1, 'circadian_goal', 'normal', 'sent', 'Old Morning Water', 'From yesterday', $2, $4),
+         ($1, 'emergency_protocol', 'critical', 'sent', 'Old Expired Emergency', 'Two days ago', $3, $5)`,
+      [freshUser.id, `old_water_${Date.now()}`, `old_emerg_${Date.now()}`, yesterday, twoDaysAgo],
+    );
+
+    // Seed an unread critical emergency within 24h (e.g., 2 hours ago, or today) -> must stay visible
+    const emergRes = await env.app.locals.notificationService?.onHypoglycemiaAlert?.(freshUser.id, {
+      glucose: 61,
+      sampleKey: `today_hypo_${Date.now()}`,
+    });
+    assert.equal(emergRes?.decision, 'allowed');
+
+    // Past-day health samples (steps=15000 & hr=155 from yesterday) must NOT create any notifications today
+    const pastSync = await env.api('POST', '/me/phone-health/sync', freshUser.token, {
+      samples: [
+        { metric: 'steps', value: 15000, unit: 'count', recordedAt: yesterday.toISOString(), aggregation: 'daily_total' },
+        { metric: 'heart_rate', value: 155, unit: 'bpm', recordedAt: yesterday.toISOString() },
+      ],
+    });
+    assert.equal(pastSync.status, 200);
+    await new Promise((r) => setTimeout(r, 150));
+
+    let list = (await env.api('GET', '/notifications', freshUser.token)).body.notifications;
+    assert.ok(!list.some((n) => n.title === 'Old Morning Water'), 'past-day normal notification hidden');
+    assert.ok(!list.some((n) => n.title === 'Old Expired Emergency'), 'expired >24h emergency hidden');
+    assert.ok(!list.some((n) => /Daily Step Goal Achieved/i.test(n.title)), 'yesterday 15000 steps must not trigger today goal');
+    assert.ok(!list.some((n) => /155 bpm/i.test(n.title)), 'yesterday tachycardia must not trigger today emergency');
+    assert.ok(list.some((n) => /Low Sugar Urgent Alert/i.test(n.title)), 'today active emergency alert is shown');
+
+    // Today's 6,000 steps fires Halfway; hitting 10,500 today supersedes Halfway cleanly
+    const syncHalf = await env.api('POST', '/me/phone-health/sync', freshUser.token, {
+      samples: [
+        { metric: 'steps', value: 6000, unit: 'count', recordedAt: nowTime.toISOString(), aggregation: 'daily_total' },
+      ],
+    });
+    assert.equal(syncHalf.status, 200);
+    await new Promise((r) => setTimeout(r, 150));
+    list = (await env.api('GET', '/notifications', freshUser.token)).body.notifications;
+    assert.ok(list.some((n) => /Halfway to your Step Goal/i.test(n.title)), 'today 6000 steps fires halfway alert');
+
+    const syncFull = await env.api('POST', '/me/phone-health/sync', freshUser.token, {
+      samples: [
+        { metric: 'steps', value: 10500, unit: 'count', recordedAt: nowTime.toISOString(), aggregation: 'daily_total' },
+      ],
+    });
+    assert.equal(syncFull.status, 200);
+    await new Promise((r) => setTimeout(r, 150));
+    list = (await env.api('GET', '/notifications', freshUser.token)).body.notifications;
+    assert.ok(list.some((n) => /Daily Step Goal Achieved/i.test(n.title)), 'today 10500 steps fires goal achieved');
+    assert.ok(!list.some((n) => /Halfway to your Step Goal/i.test(n.title)), 'superseded halfway alert removed when goal achieved');
+
+    // Action execution persists hydration telemetry
+    const morningNotif = list.find((n) => /Morning Metabolic Ignition/i.test(n.title));
+    assert.ok(morningNotif?.id);
+    const actRes = await env.api('POST', `/notifications/${morningNotif.id}/action`, freshUser.token, {
+      actionLabel: 'LOG 300ML GLASS',
+    });
+    assert.equal(actRes.status, 200);
+    const todayYmd = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(nowTime);
+    const waterTotal = await repo.getDayMetricTotal(freshUser.id, todayYmd, 'hydration');
+    assert.ok(waterTotal >= 300, 'LOG 300ML GLASS persists 300ml hydration');
+  });
 });

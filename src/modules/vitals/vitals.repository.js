@@ -109,6 +109,29 @@ export class VitalsRepository {
     return new Map(rows.map((row) => [row.date, Number(row.total)]));
   }
 
+  async getDailyTotalsByMetrics(memberId, fromDate, toDate, metrics, client = this.pool) {
+    const { rows } = await client.query(
+      `SELECT metric_type AS metric, local_date::text AS date, max(prov_total) AS total FROM (
+         SELECT metric_type, local_date, provider, ${PROVIDER_TOTAL} AS prov_total
+           FROM timeseries
+          WHERE member_id = $1 AND metric_type = ANY($2::text[]) AND local_date BETWEEN $3::date AND $4::date
+          GROUP BY metric_type, local_date, provider
+       ) x
+       GROUP BY metric_type, local_date ORDER BY local_date`,
+      [memberId, metrics, fromDate, toDate],
+    );
+    const out = new Map(metrics.map((m) => [m, new Map()]));
+    for (const row of rows) {
+      let map = out.get(row.metric);
+      if (!map) {
+        map = new Map();
+        out.set(row.metric, map);
+      }
+      map.set(row.date, Number(row.total));
+    }
+    return out;
+  }
+
   async getDayTotalsForMetrics(memberId, date, metrics, client = this.pool) {
     const { rows } = await client.query(
       `SELECT metric_type AS metric, max(prov_total) AS total FROM (

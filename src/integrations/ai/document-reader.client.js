@@ -13,6 +13,9 @@ const medicineSchema = z.object({
   name: text(120).min(1),
   strength: optText(40),
   form: text(30).default('other'),
+  unitsPerPack: z.number().finite().min(1).max(1000).nullish().transform((v) => (v == null ? null : Math.round(v))),
+  unitLabel: optText(20),
+  prescribedQuantity: z.number().finite().min(1).max(2000).nullish().transform((v) => (v == null ? null : Math.round(v))),
   timesPerDay: z.number().finite().min(0).max(8).nullish().transform((v) => (v == null ? null : v)),
   dosePattern: optText(40),
   durationDays: z.number().finite().min(1).max(730).nullish().transform((v) => (v == null ? null : Math.round(v))),
@@ -65,7 +68,11 @@ const RESPONSE_SCHEMA = {
         type: 'OBJECT',
         required: ['name', 'form', 'mealRule', 'legibility'],
         properties: {
-          name: STR, strength: NSTR, form: STR, timesPerDay: { type: 'NUMBER', nullable: true }, dosePattern: NSTR,
+          name: STR, strength: NSTR, form: STR,
+          unitsPerPack: { type: 'NUMBER', nullable: true },
+          unitLabel: NSTR,
+          prescribedQuantity: { type: 'NUMBER', nullable: true },
+          timesPerDay: { type: 'NUMBER', nullable: true }, dosePattern: NSTR,
           durationDays: { type: 'NUMBER', nullable: true }, mealRule: { type: 'STRING', enum: MEAL_RULES }, instructions: NSTR, legibility: { type: 'NUMBER' },
           usedFor: NSTR, alternatives: { type: 'ARRAY', items: STR },
         },
@@ -88,7 +95,7 @@ Then extract:
 - complaints and history (short phrases), diagnoses (only if the doctor wrote a diagnosis).
 - testsAdvised: each test the doctor asks for, ONE test per entry, spelled out in full (CBC = Complete blood count, HBsAg = Hepatitis B surface antigen, HCV = Hepatitis C virus, HIV). Split a group such as "Serology (HBsAg, HIV, HCV)" into its separate tests. Never put an advised test in labResults.
 - labResults: only for a lab report: each test with the value that is printed, its unit and reference range. Empty for a prescription.
-- medicines: EVERY medicine, one entry each, in the order written. For each: name (the brand or generic name as a pharmacist would spell it; correct an obvious handwriting slip to the real product name only if you are confident), strength (for example "40 mg", null if not written for THIS medicine), form (tablet, capsule, syrup, ear drops, eye drops, nasal drops, ointment, cream, injection, inhaler, other), timesPerDay (from patterns such as 1-0-1, 1x2, BD, TDS, OD, 1-1-1; null when no frequency is written), dosePattern as written, durationDays (from "5d", "x5 days", "10 days"; null if not written), mealRule (before_meal, after_meal, with_food, empty_stomach, none), instructions (for example "3 drops, 3 times a day"), legibility (0 to 1: how sure you are that the NAME is spelled right), alternatives (up to 2 other real medicine names the handwriting could be, only when legibility is below 0.8, otherwise empty), usedFor (what that medicine is usually used for, 2 to 5 plain words such as "pain and swelling", "acid reflux", "antibiotic", "vitamin", "ear wax"; null if you are not sure).
+- medicines: EVERY medicine, one entry each, in the order written. For each: name (the brand or generic name as a pharmacist would spell it; correct an obvious handwriting slip to the real product name only if you are confident), strength (for example "40 mg", null if not written for THIS medicine), form (tablet, capsule, syrup, ear drops, eye drops, nasal drops, ointment, cream, injection, inhaler, other), unitsPerPack (how many tablets or capsules one standard pharmacy strip/sheet of that exact brand and strength holds, e.g. 10 or 15; null if liquid/drops/unknown), unitLabel ("tablet", "capsule", "ml", "drops", or null), prescribedQuantity (total tablets/doses printed if written on the paper like "x 15 tabs", else null), timesPerDay (from patterns such as 1-0-1, 1x2, BD, TDS, OD, 1-1-1; null when no frequency is written), dosePattern as written, durationDays (from "5d", "x5 days", "10 days"; null if not written), mealRule (before_meal, after_meal, with_food, empty_stomach, none), instructions (for example "3 drops, 3 times a day"), legibility (0 to 1: how sure you are that the NAME is spelled right), alternatives (up to 2 other real medicine names the handwriting could be, only when legibility is below 0.8, otherwise empty), usedFor (what that medicine is usually used for, 2 to 5 plain words such as "pain and swelling", "acid reflux", "antibiotic", "vitamin", "ear wax"; null if you are not sure).
 - Before you answer, count the medicine lines on the paper (every line that starts with Tab, Tablet, Cap, Syp, Inj, E/D, Oint or a tick or bullet) and make sure medicines has that many entries. A line with a second medicine written over or beside it is TWO entries. Do not skip a medicine because the handwriting is poor.
 - Each medicine has its OWN strength, frequency and duration. Never copy one medicine's strength or frequency onto another.
 - advice: other instructions (for example keep the ear dry), plan, followUp ("review after 5-6 days").
@@ -153,6 +160,9 @@ export function mergeReadings(a, b) {
     return {
       ...m,
       strength: m.strength ?? o.strength,
+      unitsPerPack: m.unitsPerPack ?? o.unitsPerPack ?? null,
+      unitLabel: m.unitLabel ?? o.unitLabel ?? null,
+      prescribedQuantity: m.prescribedQuantity ?? o.prescribedQuantity ?? null,
       timesPerDay: m.timesPerDay ?? o.timesPerDay,
       durationDays: m.durationDays ?? o.durationDays,
       mealRule: m.mealRule !== 'none' ? m.mealRule : o.mealRule,
@@ -194,7 +204,12 @@ export function mergeReadings(a, b) {
 export class DocumentReaderClient {
   constructor({
     apiKey = process.env.GEMINI_API_KEY || '',
-    models = [process.env.GEMINI_DOC_MODEL || 'gemini-3.5-flash', process.env.GEMINI_DOC_MODEL_2 || 'gemini-3.6-flash', process.env.GEMINI_VISION_MODEL || 'gemini-flash-lite-latest'],
+    models = [
+      process.env.GEMINI_DOC_MODEL || 'gemini-3-flash-preview',
+      process.env.GEMINI_DOC_MODEL_2 || 'gemini-flash-lite-latest',
+      process.env.GEMINI_VISION_MODEL || 'gemini-3.5-flash',
+      'gemini-flash-lite-latest',
+    ],
     baseUrl = process.env.GEMINI_BASE_URL || DEFAULT_BASE_URL,
     timeoutMs = Number(process.env.GEMINI_DOC_TIMEOUT_MS || 90_000),
     fetchImpl = fetch,
@@ -249,7 +264,7 @@ export class DocumentReaderClient {
   }
 
   async read({ buffer, mimeType = 'application/pdf' }) {
-    if (!this.configured) throw new ApplicationError('Document reading is not set up on this server', 503, 'vision_unavailable');
+    if (!this.configured) throw new ApplicationError('Automatic handwriting reading is unavailable right now. Printed details or manual entry can still be used.', 503, 'vision_unavailable');
     const readers = this.models.slice(0, 2);
     const fallbacks = this.models.slice(2);
     const settled = await Promise.allSettled(readers.map((m) => this.#readWith(m, buffer, mimeType)));

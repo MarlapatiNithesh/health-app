@@ -27,6 +27,7 @@ export function createAuthRouter(authController, { jwtSecret = null, memberRepo 
   router.post('/logout',  asyncHandler(authController.logout));
   // logout-all requires a valid access token (acts on the authenticated member)
   if (jwtSecret) {
+    router.post('/me/verify-email/send', requireAuthentication(jwtSecret, memberRepo), forgotLimit, asyncHandler(authController.sendMyVerification));
     router.post('/logout-all', requireAuthentication(jwtSecret, memberRepo), asyncHandler(authController.logoutAll));
   }
 

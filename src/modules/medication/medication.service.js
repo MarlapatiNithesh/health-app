@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { ApplicationError, notFound } from '../../errors/application-error.js';
 import { logger } from '../../logger.js';
+import { globalCache } from '../../cache/cache-manager.js';
 import { REFILL_ALERT_DAYS } from '../../constants/care.js';
 import { missedDoseRules } from '../../domain/care-settings.js';
 import {
@@ -71,12 +72,20 @@ export class MedicationService {
   }
 
   async ensureDoses(memberId, fromDate, toDate, timeZone) {
-    const expired = await this.medicationRepo.completeExpiredMedications(this.now(), memberId);
-    await this.notifyCompletedCourses(expired);
-    await this.medicationRepo.ensureDoses(memberId, fromDate, toDate, timeZone);
+    const run = async () => {
+      const expired = await this.medicationRepo.completeExpiredMedications(this.now(), memberId);
+      await this.notifyCompletedCourses(expired);
+      await this.medicationRepo.ensureDoses(memberId, fromDate, toDate, timeZone);
+      return true;
+    };
+    if (process.env.NODE_ENV !== 'test' && fromDate === toDate) {
+      return globalCache.coalesce(`doses_ensured:${memberId}:${fromDate}:${timeZone}`, run, 120_000);
+    }
+    return run();
   }
 
   async realignForTimezone(memberId, timeZone) {
+    globalCache.invalidatePrefix(`doses_ensured:${memberId}`);
     const now = this.now();
     const today = localDate(timeZone || 'UTC', now);
     await this.medicationRepo.realignDosesForTimezone(memberId, today, timeZone || 'UTC');
@@ -344,23 +353,25 @@ export class MedicationService {
   /* ── doses ─────────────────────────────────────────────────────── */
 
   async takeDose(memberId, doseId, { takenAt = null } = {}) {
-    const { timeZone } = await this.#context(memberId);
     const now = this.now();
-    if (!(await this.medicationRepo.getDose(memberId, doseId))) throw notFound('Dose');
-
     const when = takenAt ?? now;
     if (when.getTime() > now.getTime() + 60_000) {
       throw new ApplicationError('A dose cannot be marked taken in the future', 422, 'taken_in_future');
     }
 
-    const { dose, transitioned } = await this.medicationRepo.takeDose(memberId, doseId, when);
-    await this.medicationRepo.suppressDoseReminders(memberId, doseId);
-    const current = dose ?? await this.medicationRepo.getDose(memberId, doseId);
+    const [{ timeZone }, existing] = await Promise.all([
+      this.settings ? this.settings.load(memberId) : this.#context(memberId),
+      this.medicationRepo.getDose(memberId, doseId),
+    ]);
+    if (!existing) throw notFound('Dose');
 
+    const { dose, transitioned } = await this.medicationRepo.takeDose(memberId, doseId, when);
+    const current = dose ?? existing;
     const today = localDate(timeZone, now);
     const [todays, alerts] = await Promise.all([
       this.medicationRepo.listDoses(memberId, today),
       this.getRefillAlerts(memberId, timeZone),
+      this.medicationRepo.suppressDoseReminders(memberId, doseId).catch(() => {}),
     ]);
     // the tablets just went down: if they are now low, the caregiver is told straight away (in the background)
     if (transitioned && alerts.length > 0) Promise.resolve(this.onLowStock?.(memberId)).catch(() => {});
@@ -376,9 +387,11 @@ export class MedicationService {
   }
 
   async snoozeDose(memberId, doseId, { minutes }) {
-    const { timeZone } = await this.#context(memberId);
     const now = this.now();
-    const existing = await this.medicationRepo.getDose(memberId, doseId);
+    const [{ timeZone }, existing] = await Promise.all([
+      this.settings ? this.settings.load(memberId) : this.#context(memberId),
+      this.medicationRepo.getDose(memberId, doseId),
+    ]);
     if (!existing) throw notFound('Dose');
 
     const until = new Date(now.getTime() + minutes * 60_000);
@@ -402,12 +415,16 @@ export class MedicationService {
   }
 
   async skipDose(memberId, doseId) {
-    const { timeZone } = await this.#context(memberId);
     const now = this.now();
-    if (!(await this.medicationRepo.getDose(memberId, doseId))) throw notFound('Dose');
-    const dose = await this.medicationRepo.skipDose(memberId, doseId);
-    if (!dose) throw new ApplicationError('Only a pending dose can be skipped', 409, 'dose_not_pending');
-    await this.medicationRepo.suppressDoseReminders(memberId, doseId);
+    const [{ timeZone }, dose] = await Promise.all([
+      this.settings ? this.settings.load(memberId) : this.#context(memberId),
+      this.medicationRepo.skipDose(memberId, doseId),
+    ]);
+    if (!dose) {
+      if (!(await this.medicationRepo.getDose(memberId, doseId))) throw notFound('Dose');
+      throw new ApplicationError('Only a pending dose can be skipped', 409, 'dose_not_pending');
+    }
+    await this.medicationRepo.suppressDoseReminders(memberId, doseId).catch(() => {});
     return { dose: doseDto(dose, { timeZone, now }) };
   }
 
@@ -489,17 +506,22 @@ export class MedicationService {
     const medications = allMedRows.filter((m) => m.status === 'active' && (!m.endAt || new Date(m.endAt) > now));
     const completedRows = allMedRows.filter((m) => m.status === 'completed' || m.status === 'expired' || (m.endAt && new Date(m.endAt) <= now));
 
-    // medicines that were saved without a tablet count get the usual pack size from the AI, once
+    // medicines that were saved without a tablet count get the usual pack size from the AI once (non-blocking during live HTTP GETs)
     const missing = medications.filter((m) => !m.details?.noCount && !m.details?.supply?.remaining && m.details?.supply?.remaining !== 0
       && !(this.packTried.get(m.id) > Date.now() - 600_000)).slice(0, 6);
     if (this.packLookup && missing.length) {
-      await Promise.all(missing.map(async (m) => {
+      const resolveMissing = () => Promise.all(missing.map(async (m) => {
         this.packTried.set(m.id, Date.now());
         try {
           const supply = await this.#estimatedSupply(m.name, m.dose);
           if (supply) m.details = (await this.medicationRepo.mergeMedicationDetails(memberId, m.id, { supply }))?.details ?? { ...m.details, supply };
         } catch { /* the count stays unknown; it is tried again later */ }
       }));
+      if (process.env.NODE_ENV === 'test') {
+        await resolveMissing();
+      } else {
+        void resolveMissing();
+      }
     }
     const mapMed = (med, inactive = false) => {
       const counts = doseCounts.get(med.id) ?? null;
@@ -521,13 +543,14 @@ export class MedicationService {
   async #estimatedSupply(name, dose, form = 'tablet') {
     if (!this.packLookup) return undefined;
     const found = await this.packLookup(name, dose ?? '', form);
-    return found?.count ? { remaining: found.count, perDose: 1, unit: form, estimated: true } : undefined;
+    return found?.count ? { remaining: found.count, unitsPerPack: found.count, perDose: 1, unit: form, estimated: true } : undefined;
   }
 
   async createMedication(memberId, input, { skipSupplyLookup = false } = {}) {
     const {
       schedule, purpose, startedAt, startedOn, endsOn,
-      durationDays, courseType, durationConfirmed, prescribedQuantity,
+      durationDays, courseType, durationConfirmed, prescribedQuantity, unitsPerPack,
+      documentId = null, source = 'manual',
       ...base
     } = input;
     const { timeZone } = await this.#context(memberId);
@@ -540,8 +563,15 @@ export class MedicationService {
     const isConfirmed = Boolean(effectiveEndDate || durationConfirmed || resolvedCourseType === 'ongoing');
 
     let { supply } = input;
-    if (supply === undefined && prescribedQuantity != null) {
-      supply = { remaining: prescribedQuantity, perDose: 1, unit: 'tablet' };
+    if (supply === undefined && (prescribedQuantity != null || unitsPerPack != null)) {
+      supply = {
+        remaining: prescribedQuantity ?? unitsPerPack,
+        ...(unitsPerPack != null ? { unitsPerPack } : {}),
+        perDose: 1,
+        unit: 'tablet',
+      };
+    } else if (supply && unitsPerPack != null && supply.unitsPerPack == null) {
+      supply = { ...supply, unitsPerPack };
     }
     if (supply === undefined && !skipSupplyLookup) supply = await this.#estimatedSupply(input.name, input.dose);
 
@@ -559,9 +589,18 @@ export class MedicationService {
     const details = Object.fromEntries(
       Object.entries({ schedule, supply, purpose, prescription }).filter(([, value]) => value !== undefined),
     );
-    const effectiveStartAt = startedAt ?? (startedOn ? startOfLocalDay(startedOn, timeZone) : now);
+    const todayDate = localDate(timeZone, now);
+    const effectiveStartAt = startedAt ?? (startedOn && startedOn < todayDate ? startOfLocalDay(startedOn, timeZone) : now);
     const record = await this.clinicalService.addMedication(memberId, {
       ...base,
+      documentId,
+      source: documentId ? 'document_extract' : source,
+      unitsPerPack: supply?.unitsPerPack ?? unitsPerPack ?? null,
+      prescribedQuantity: prescription.prescribedQuantity ?? null,
+      remainingUnits: supply?.remaining ?? null,
+      unitLabel: supply?.unit ?? null,
+      durationDays: effectiveDurationDays ?? null,
+      courseType: resolvedCourseType,
       startedAt: effectiveStartAt.toISOString(),
       details,
     });
@@ -570,6 +609,7 @@ export class MedicationService {
       finalEndAt = endOfLocalDay(effectiveEndDate, timeZone);
       await this.medicationRepo.setMedicationEnd(memberId, record.id, finalEndAt);
     }
+    globalCache.invalidatePrefix(`doses_ensured:${memberId}`);
     const dto = medicationDto(
       { ...record, status: 'active', startAt: record.startAt, endAt: finalEndAt, details },
       { now, timeZone },
@@ -588,6 +628,7 @@ export class MedicationService {
     await this.medicationRepo.setMedicationEnd(memberId, medicationId, this.now(), { stopped: true });
     await this.medicationRepo.removeOpenDoses(memberId, medicationId, localDate(timeZone, this.now()));
     await this.medicationRepo.clearRefillRequest(memberId, medicationId);
+    globalCache.invalidatePrefix(`doses_ensured:${memberId}`);
     return { stopped: true, id: medicationId };
   }
 
@@ -637,6 +678,7 @@ export class MedicationService {
     }
 
     const updated = await this.medicationRepo.mergeMedicationDetails(memberId, medicationId, next);
+    globalCache.invalidatePrefix(`doses_ensured:${memberId}`);
 
     if (patch.schedule || effectiveEndDate) {
       await this.medicationRepo.resetPendingDoses(memberId, medicationId, today);

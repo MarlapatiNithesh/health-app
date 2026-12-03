@@ -106,7 +106,7 @@ export class ChatService {
     if (!readable) {
       reply = `I cannot open ${name} (${mime || 'unknown type'}). Please share it as a PDF, a photo or a plain text file, and I will read it.`;
     } else if (!this.geminiClient?.apiKey) {
-      reply = 'File reading is not set up on this server.';
+      reply = 'Automatic file reading is unavailable right now. Please paste the key values or type your question here and I will help.';
     } else {
       let context = '';
       try { context = JSON.stringify(await this.clinicalRepo.getPatientContext(patientId)).slice(0, 2500); } catch { /* chart is optional */ }

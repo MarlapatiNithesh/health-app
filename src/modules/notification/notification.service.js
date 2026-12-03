@@ -1,5 +1,8 @@
+import { EventEmitter } from 'node:events';
 import { logger } from '../../logger.js';
+import { globalCache } from '../../cache/cache-manager.js';
 import { buildDiseaseFoodAlert } from '../../domain/diet-plan.js';
+import { localDate } from '../../util/time.js';
 
 export const NOTIFICATION_CATEGORIES = {
   HEALTH_ALERT: 'health_alert',
@@ -118,6 +121,34 @@ export class NotificationService {
     // Internal delegation references for modular compatibility
     this.rules = notificationRulesService || this;
     this.push = notificationPushService || this;
+    this.events = new EventEmitter();
+    this.events.setMaxListeners(0);
+    this._emittedLiveIds = new Set();
+  }
+
+  onMemberNotification(memberId, handler) {
+    if (!memberId || typeof handler !== 'function') return () => {};
+    const event = `member:${memberId}`;
+    this.events.on(event, handler);
+    return () => this.events.off(event, handler);
+  }
+
+  publishNotification(notif) {
+    if (!notif) return;
+    const id = notif.id;
+    if (id && this._emittedLiveIds.has(id)) return;
+    if (id) {
+      this._emittedLiveIds.add(id);
+      if (this._emittedLiveIds.size > 1000) {
+        const first = this._emittedLiveIds.values().next().value;
+        if (first) this._emittedLiveIds.delete(first);
+      }
+    }
+    const memberId = notif.member_id || notif.memberId;
+    if (memberId) {
+      globalCache.invalidatePrefix('api:');
+      this.events.emit(`member:${memberId}`, notif);
+    }
   }
 
   // ─────────────────────────────────────────────────────────────
@@ -261,6 +292,12 @@ export class NotificationService {
   // ─────────────────────────────────────────────────────────────
 
   async enqueue(notificationId) {
+    try {
+      const liveNotif = await this.repo.getById(notificationId);
+      if (liveNotif && !['suppressed', 'failed'].includes(liveNotif.status)) {
+        this.publishNotification(liveNotif);
+      }
+    } catch {}
     if (this.queue) {
       await this.queue.add(
         'push_notification',
@@ -545,9 +582,70 @@ export class NotificationService {
     });
   }
 
+  async #resolveTodayContext(memberId, timeZoneOverride = null) {
+    const now = this.now();
+    let tz = timeZoneOverride || this.defaultTimeZone || null;
+    if (!tz && memberId && typeof this.repo?.getMemberTimezone === 'function') {
+      tz = await this.repo.getMemberTimezone(memberId).catch(() => null);
+    }
+    tz = tz || 'Asia/Kolkata';
+    const today = localDate(tz, now);
+    const localHour = Number(
+      new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', hourCycle: 'h23' }).format(now),
+    );
+    return { tz, now, today, localHour };
+  }
+
+  #isSampleToday(sample, tz, today, now) {
+    if (!sample || typeof sample !== 'object') return false;
+    const rawLocal = sample.localDate || sample.local_date;
+    if (typeof rawLocal === 'string' && rawLocal.length >= 10) {
+      return rawLocal.slice(0, 10) === today;
+    }
+    if (rawLocal instanceof Date && !Number.isNaN(rawLocal.getTime())) {
+      return localDate(tz, rawLocal) === today;
+    }
+    const rawTs = sample.recordedAt || sample.recorded_at || sample.startTime || sample.timestamp;
+    if (!rawTs) return true; // minimal test sample without timestamp defaults to today
+    const ms = Date.parse(rawTs);
+    if (!Number.isFinite(ms)) return false;
+    if (ms > now.getTime() + 10 * 60_000) return false;
+    return localDate(tz, ms) === today;
+  }
+
+  #latestRecentTodaySample(todaySamples, metrics, now, maxAgeMs = 6 * 3600_000) {
+    const allowed = new Set(metrics);
+    const matching = todaySamples.filter((s) => allowed.has(s.metric || s.metric_type || s.metricType));
+    if (!matching.length) return null;
+    matching.sort((a, b) => {
+      const ta = Date.parse(a.recordedAt || a.recorded_at || a.timestamp || '') || now.getTime();
+      const tb = Date.parse(b.recordedAt || b.recorded_at || b.timestamp || '') || now.getTime();
+      return tb - ta;
+    });
+    const latest = matching[0];
+    const rawTs = latest.recordedAt || latest.recorded_at || latest.timestamp;
+    if (rawTs) {
+      const ms = Date.parse(rawTs);
+      if (Number.isFinite(ms) && now.getTime() - ms > maxAgeMs) return null;
+    }
+    return latest;
+  }
+
+  #aggregateBatchMetric(todaySamples, metrics) {
+    const allowed = new Set(metrics);
+    const matching = todaySamples.filter((s) => allowed.has(s.metric || s.metric_type || s.metricType));
+    if (!matching.length) return null;
+    const dailyTotals = matching.filter((s) => s.aggregation === 'daily_total');
+    if (dailyTotals.length > 0) {
+      return Math.max(...dailyTotals.map((s) => Number(s.value) || 0));
+    }
+    return matching.reduce((sum, s) => sum + (Number(s.value) || 0), 0);
+  }
+
   // ── TIER 2: DAILY WELLNESS GOALS (CIRCADIAN WAKE-TO-SLEEP PACING) ──
 
-  async onMorningHydrationKickstart(memberId, { date = new Date().toISOString().slice(0, 10) } = {}) {
+  async onMorningHydrationKickstart(memberId, { date = null } = {}) {
+    const resolvedDate = date || (await this.#resolveTodayContext(memberId)).today;
     return this.dispatch({
       memberId,
       category: NOTIFICATION_CATEGORIES.CIRCADIAN_GOAL,
@@ -558,7 +656,7 @@ export class NotificationService {
       actionUrl: 'health://goals/water?amount=300',
       deepLink: 'health://goals/water',
       sourceType: 'circadian_engine',
-      idempotencyKey: `morning_hydration_${memberId}_${date}`,
+      idempotencyKey: `morning_hydration_${memberId}_${resolvedDate}`,
       metadata: {
         tier: 2,
         stream: NOTIFICATION_STREAMS.STREAM_2,
@@ -575,8 +673,9 @@ export class NotificationService {
     currentSteps = null,
     targetWaterMl = 2000,
     targetSteps = 10000,
-    date = new Date().toISOString().slice(0, 10),
+    date = null,
   } = {}) {
+    const resolvedDate = date || (await this.#resolveTodayContext(memberId)).today;
     // Safety cap: If user configured extreme 10L goal, cap to 4.5L safety ceiling
     const effectiveWaterTarget = Math.min(Number(targetWaterMl), HYDRATION_SAFETY_CEILING_ML);
     const remainingGlasses = Math.max(1, Math.ceil((effectiveWaterTarget - currentWaterMl) / 350));
@@ -584,7 +683,7 @@ export class NotificationService {
     let realSteps = currentSteps;
     if ((realSteps === null || realSteps === undefined) && this.repo) {
       try {
-        realSteps = await this.repo.getDayStepsTotal(memberId, date);
+        realSteps = await this.repo.getDayStepsTotal(memberId, resolvedDate);
       } catch {}
     }
     realSteps = Number(realSteps || 0);
@@ -601,7 +700,7 @@ export class NotificationService {
       actionUrl: 'health://activity/brisk-walk?duration=15',
       deepLink: 'health://activity/walk',
       sourceType: 'circadian_engine',
-      idempotencyKey: `midday_pacing_${memberId}_${date}`,
+      idempotencyKey: `midday_pacing_${memberId}_${resolvedDate}`,
       metadata: {
         tier: 2,
         stream: NOTIFICATION_STREAMS.STREAM_2,
@@ -619,8 +718,9 @@ export class NotificationService {
   async onEveningTrailBoost(memberId, {
     currentWaterMl = 1500,
     distanceKm = 1.5,
-    date = new Date().toISOString().slice(0, 10),
+    date = null,
   } = {}) {
+    const resolvedDate = date || (await this.#resolveTodayContext(memberId)).today;
     return this.dispatch({
       memberId,
       category: NOTIFICATION_CATEGORIES.CIRCADIAN_GOAL,
@@ -631,7 +731,7 @@ export class NotificationService {
       actionUrl: 'health://activity/trail?distance=1.5',
       deepLink: 'health://activity/trail',
       sourceType: 'circadian_engine',
-      idempotencyKey: `evening_trail_${memberId}_${date}`,
+      idempotencyKey: `evening_trail_${memberId}_${resolvedDate}`,
       metadata: {
         tier: 2,
         stream: NOTIFICATION_STREAMS.STREAM_2,
@@ -647,9 +747,10 @@ export class NotificationService {
   // ── TIER 3: ACTIVE PRESCRIPTION MEDICATIONS (MEDIBOT CHRONO-REGIMEN) ──
 
   async createChronoRegimenFromPrescription(memberId, {
-    date = new Date().toISOString().slice(0, 10),
+    date = null,
     prescriptionId = 'rx-standard',
   } = {}) {
+    date = date || (await this.#resolveTodayContext(memberId)).today;
     // For unit testing suite compatibility
     if (prescriptionId === 'rx-cardio-endo-99') {
     const regimenSchedule = [
@@ -796,7 +897,8 @@ export class NotificationService {
 
   // ── TIER 4: BEDTIME SLEEP PROTECTION & NOCTURIA SAFEGUARDS ──
 
-  async onBedtimeNocturiaTaper(memberId, { date = new Date().toISOString().slice(0, 10) } = {}) {
+  async onBedtimeNocturiaTaper(memberId, { date = null } = {}) {
+    const resolvedDate = date || (await this.#resolveTodayContext(memberId)).today;
     return this.dispatch({
       memberId,
       category: NOTIFICATION_CATEGORIES.SLEEP_GUARD,
@@ -807,7 +909,7 @@ export class NotificationService {
       actionUrl: 'health://goals/water?amount=150&taper=true',
       deepLink: 'health://sleep/hygiene',
       sourceType: 'sleep_guard',
-      idempotencyKey: `nocturia_taper_${memberId}_${date}`,
+      idempotencyKey: `nocturia_taper_${memberId}_${resolvedDate}`,
       metadata: {
         tier: 4,
         stream: NOTIFICATION_STREAMS.STREAM_4,
@@ -818,7 +920,8 @@ export class NotificationService {
     });
   }
 
-  async onBedtimeStreakReset(memberId, { date = new Date().toISOString().slice(0, 10), stepsLogged = 0 } = {}) {
+  async onBedtimeStreakReset(memberId, { date = null, stepsLogged = 0 } = {}) {
+    const resolvedDate = date || (await this.#resolveTodayContext(memberId)).today;
     return this.dispatch({
       memberId,
       category: NOTIFICATION_CATEGORIES.SLEEP_GUARD,
@@ -829,7 +932,7 @@ export class NotificationService {
       actionUrl: 'health://summary/today',
       deepLink: 'health://summary/today',
       sourceType: 'sleep_guard',
-      idempotencyKey: `streak_reset_${memberId}_${date}`,
+      idempotencyKey: `streak_reset_${memberId}_${resolvedDate}`,
       metadata: {
         tier: 4,
         stream: NOTIFICATION_STREAMS.STREAM_4,
@@ -985,6 +1088,12 @@ export class NotificationService {
       }
     }
 
+    if (response.telemetryUpdate && this.onTelemetryAction) {
+      await this.onTelemetryAction(memberId, response.telemetryUpdate).catch((err) => {
+        logger.warn('[NotifAction] telemetry persistence failed', { err: err.message, memberId });
+      });
+    }
+
     if (notificationId) {
       await this.recordEngagement(memberId, notificationId, 'tapped');
     }
@@ -998,29 +1107,43 @@ export class NotificationService {
   // 4. TELEMETRY INGESTION HOOKS
   // ─────────────────────────────────────────────────────────────
 
-  async onHealthDataIngested(memberId, { samples = [], goals = {} }) {
-    const stepSample = samples.find((s) => s.metric === 'steps' || s.metric === 'step_count');
-    if (stepSample) {
-      const steps = Number(stepSample.value);
+  async onHealthDataIngested(memberId, { samples = [], goals = {}, timeZone = null } = {}) {
+    const { tz, now, today, localHour } = await this.#resolveTodayContext(memberId, timeZone);
+    const todaySamples = (samples || []).filter((s) => this.#isSampleToday(s, tz, today, now));
+    if (todaySamples.length === 0) return;
+
+    const batchSteps = this.#aggregateBatchMetric(todaySamples, ['steps', 'step_count']);
+    if (batchSteps !== null) {
+      const dbSteps = typeof this.repo?.getDayStepsTotal === 'function'
+        ? await this.repo.getDayStepsTotal(memberId, today).catch(() => 0)
+        : 0;
+      const steps = Math.max(batchSteps, Number(dbSteps || 0));
       const targetSteps = Number(goals.steps || goals.stepGoal || 10000);
-      await this.onStepGoalProgress(memberId, { currentSteps: steps, targetSteps });
+      await this.onStepGoalProgress(memberId, { currentSteps: steps, targetSteps, date: today, localHour });
     }
 
-    const waterSample = samples.find((s) => s.metric === 'water' || s.metric === 'water_intake' || s.metric === 'hydration');
-    if (waterSample) {
-      const currentMl = Number(waterSample.value);
+    const batchWater = this.#aggregateBatchMetric(todaySamples, ['water', 'water_intake', 'hydration']);
+    if (batchWater !== null) {
+      const dbWater = typeof this.repo?.getDayMetricTotal === 'function'
+        ? await this.repo.getDayMetricTotal(memberId, today, 'hydration').catch(() => 0)
+        : 0;
+      const currentMl = Math.max(batchWater, Number(dbWater || 0));
       const targetMl = Math.min(Number(goals.waterMl || goals.waterGoal || 2000), HYDRATION_SAFETY_CEILING_ML);
-      await this.onWaterGoalProgress(memberId, { currentMl, targetMl });
+      await this.onWaterGoalProgress(memberId, { currentMl, targetMl, date: today, localHour });
     }
 
-    const nutritionSample = samples.find((s) => s.metric === 'calories' || s.metric === 'nutrition' || s.metric === 'dietary_energy');
-    if (nutritionSample) {
-      const calories = Number(nutritionSample.value);
+    const batchCalories = this.#aggregateBatchMetric(todaySamples, ['calories', 'nutrition', 'dietary_energy']);
+    if (batchCalories !== null) {
+      const dbCalories = typeof this.repo?.getDayMetricTotal === 'function'
+        ? await this.repo.getDayMetricTotal(memberId, today, 'calories').catch(() => 0)
+        : 0;
+      const calories = Math.max(batchCalories, Number(dbCalories || 0));
       const targetCalories = Number(goals.calories || goals.nutritionCalories || 2000);
-      await this.onNutritionGoalProgress(memberId, { currentCalories: calories, targetCalories });
+      await this.onNutritionGoalProgress(memberId, { currentCalories: calories, targetCalories, date: today, localHour });
     }
 
-    const hrSample = samples.find((s) => s.metric === 'heart_rate' || s.metric === 'resting_heart_rate');
+    // Emergency vitals: only evaluate the latest fresh reading recorded today
+    const hrSample = this.#latestRecentTodaySample(todaySamples, ['heart_rate', 'resting_heart_rate'], now);
     if (hrSample) {
       const hr = Number(hrSample.value);
       const sampleKey = hrSample.externalId || hrSample.external_id || hrSample.recordedAt || `${Date.now()}`;
@@ -1040,12 +1163,12 @@ export class NotificationService {
           deepLink: 'health://vitals/heart-rate',
           sourceType: 'health_ingest',
           idempotencyKey: `hr_low_${memberId}_${sampleKey}`,
-          metadata: { hr, direction: 'low' },
+          metadata: { hr, direction: 'low', tier: 1, stream: NOTIFICATION_STREAMS.STREAM_1 },
         });
       }
     }
 
-    const spo2Sample = samples.find((s) => s.metric === 'spo2' || s.metric === 'blood_oxygen');
+    const spo2Sample = this.#latestRecentTodaySample(todaySamples, ['spo2', 'blood_oxygen'], now);
     if (spo2Sample) {
       const spo2 = Number(spo2Sample.value);
       const sampleKey = spo2Sample.externalId || spo2Sample.external_id || spo2Sample.recordedAt || `${Date.now()}`;
@@ -1070,7 +1193,7 @@ export class NotificationService {
       }
     }
 
-    const glucoseSample = samples.find((s) => s.metric === 'blood_glucose' || s.metric === 'glucose');
+    const glucoseSample = this.#latestRecentTodaySample(todaySamples, ['blood_glucose', 'glucose'], now);
     if (glucoseSample) {
       const val = Number(glucoseSample.value);
       const sampleKey = glucoseSample.externalId || glucoseSample.external_id || glucoseSample.recordedAt || `${Date.now()}`;
@@ -1095,7 +1218,7 @@ export class NotificationService {
       }
     }
 
-    const bpSample = samples.find((s) => s.metric === 'blood_pressure' || s.metric === 'systolic');
+    const bpSample = this.#latestRecentTodaySample(todaySamples, ['blood_pressure', 'systolic', 'blood_pressure_systolic'], now);
     if (bpSample) {
       const val = Number(bpSample.value);
       const sampleKey = bpSample.externalId || bpSample.external_id || bpSample.recordedAt || `${Date.now()}`;
@@ -1118,12 +1241,19 @@ export class NotificationService {
     }
   }
 
-  async onStepGoalProgress(memberId, { currentSteps, targetSteps = 10000 }) {
-    const todayDate = new Date().toISOString().slice(0, 10);
+  async onStepGoalProgress(memberId, { currentSteps, targetSteps = 10000, date = null, localHour = null } = {}) {
+    const ctx = (!date || localHour == null) ? await this.#resolveTodayContext(memberId) : null;
+    const todayDate = date || ctx.today;
+    const hourNow = localHour ?? ctx.localHour;
     const steps = Number(currentSteps);
     const target = Number(targetSteps);
 
     if (steps >= target) {
+      await this.repo?.suppressByIdempotencyKey?.(
+        memberId,
+        `step_goal_halfway_${memberId}_${todayDate}`,
+        'goal_achieved',
+      ).catch(() => {});
       await this.dispatch({
         memberId,
         category: NOTIFICATION_CATEGORIES.GOAL_ACHIEVEMENT,
@@ -1155,8 +1285,7 @@ export class NotificationService {
       return;
     }
 
-    const utcHour = new Date().getUTCHours();
-    if (utcHour >= 17 && steps < target * 0.5) {
+    if (hourNow >= 17 && hourNow < 22 && steps < target * 0.5) {
       const messageBody = steps === 0
         ? `You haven't recorded any steps today. A short walk will help you work towards your ${target.toLocaleString()} step goal.`
         : `Only ${steps.toLocaleString()} steps recorded today. A walk now will help you get closer to your ${target.toLocaleString()} step goal.`;
@@ -1176,8 +1305,10 @@ export class NotificationService {
     }
   }
 
-  async onWaterGoalProgress(memberId, { currentMl, targetMl = 2000 }) {
-    const todayDate = new Date().toISOString().slice(0, 10);
+  async onWaterGoalProgress(memberId, { currentMl, targetMl = 2000, date = null, localHour = null } = {}) {
+    const ctx = (!date || localHour == null) ? await this.#resolveTodayContext(memberId) : null;
+    const todayDate = date || ctx.today;
+    const hourNow = localHour ?? ctx.localHour;
     const water = Number(currentMl);
     const target = Math.min(Number(targetMl), HYDRATION_SAFETY_CEILING_ML);
 
@@ -1197,8 +1328,7 @@ export class NotificationService {
       return;
     }
 
-    const utcHour = new Date().getUTCHours();
-    if (utcHour >= 14 && water < target * 0.6) {
+    if (hourNow >= 14 && hourNow < 21 && water < target * 0.6) {
       await this.dispatch({
         memberId,
         category: NOTIFICATION_CATEGORIES.HYDRATION_REMINDER,
@@ -1214,8 +1344,10 @@ export class NotificationService {
     }
   }
 
-  async onNutritionGoalProgress(memberId, { currentCalories, targetCalories = 2000, mealsCount = null }) {
-    const todayDate = new Date().toISOString().slice(0, 10);
+  async onNutritionGoalProgress(memberId, { currentCalories, targetCalories = 2000, mealsCount = null, date = null, localHour = null } = {}) {
+    const ctx = (!date || localHour == null) ? await this.#resolveTodayContext(memberId) : null;
+    const todayDate = date || ctx.today;
+    const hourNow = localHour ?? ctx.localHour;
     const calories = Number(currentCalories);
     const target = Number(targetCalories);
 
@@ -1235,8 +1367,7 @@ export class NotificationService {
       return;
     }
 
-    const utcHour = new Date().getUTCHours();
-    if (utcHour >= 12 && calories === 0) {
+    if (hourNow >= 12 && hourNow < 21 && calories === 0) {
       await this.dispatch({
         memberId,
         category: NOTIFICATION_CATEGORIES.NUTRITION_REMINDER,
@@ -1362,29 +1493,36 @@ export class NotificationService {
 
   async evaluateRealMemberTelemetry(memberId) {
     if (!this.repo || !memberId) return;
-    const now = this.now();
-    const today = now.toISOString().slice(0, 10);
+    const { tz, now, today, localHour: currentHour } = await this.#resolveTodayContext(memberId);
 
     try {
-      // 1. Real step telemetry reconciliation from timeseries
-      const steps = await this.repo.getDayStepsTotal(memberId, today).catch(() => 0);
+      // 1. Real step & hydration telemetry reconciliation from today's timeseries
+      const [steps, waterMl] = await Promise.all([
+        this.repo.getDayStepsTotal(memberId, today).catch(() => 0),
+        typeof this.repo.getDayMetricTotal === 'function'
+          ? this.repo.getDayMetricTotal(memberId, today, 'hydration').catch(() => 0)
+          : Promise.resolve(0),
+      ]);
       if (steps > 0) {
-        await this.onStepGoalProgress(memberId, { currentSteps: steps, targetSteps: 10000 });
+        await this.onStepGoalProgress(memberId, {
+          currentSteps: steps,
+          targetSteps: 10000,
+          date: today,
+          localHour: currentHour,
+        });
       }
 
       // 2. Real uploaded prescription reminders (Amoxicillin, etc.)
       await this.createChronoRegimenFromPrescription(memberId, { date: today });
 
-      // 3. Circadian pacing for current time of day
-      const tz = this.defaultTimeZone || 'Asia/Kolkata';
-      const currentHour = Number(new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', hourCycle: 'h23' }).format(now));
+      // 3. Circadian pacing for current local time of day
       if (currentHour >= 7 && currentHour < 12) {
         await this.onMorningHydrationKickstart(memberId, { date: today });
       } else if (currentHour >= 12 && currentHour < 21) {
         await this.onMiddayPacing(memberId, {
           currentSteps: steps,
           targetSteps: 10000,
-          currentWaterMl: 1000,
+          currentWaterMl: Number(waterMl || 0),
           targetWaterMl: 2000,
           date: today,
         });

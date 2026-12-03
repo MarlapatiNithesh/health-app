@@ -11,6 +11,7 @@ import { mountStaticApp } from './middleware/static-app.js';
 import { MEAL_PHOTO_URL_PREFIX, mealPhotoDir } from './modules/nutrition/meal-photo.store.js';
 import { globalCache } from './cache/cache-manager.js';
 import { setupSwaggerDocs } from './docs/openapi.js';
+import { verifyAccessToken } from './security/tokens.js';
 
 export function createApp(config = loadConfig()) {
   if (!config.jwtSecret) throw new Error('JWT_SECRET is required');
@@ -43,11 +44,89 @@ export function createApp(config = loadConfig()) {
     }
   });
 
-  // Per-member GET cache is cleared after every successful change.
+  // Per-member GET read-through L1 cache (<5ms) + targeted write invalidation.
+  const cacheableGet = (req) => {
+    if (req.method !== 'GET') return false;
+    if (config.enableApiCache === false || process.env.NODE_ENV === 'test') return false;
+    const p = req.path || '';
+    if (p === '/notifications/stream' || p.endsWith('/file') || p.includes('/verify-email')) return false;
+    return p.startsWith('/me/') || p === '/me/records' || p.startsWith('/notifications') || p.startsWith('/medibot/patients/me') || p.startsWith('/medibot/documents');
+  };
+
+  const invalidateForMutation = (actorId, path = '') => {
+    const p = String(path || '');
+    if (p.startsWith('/me/guardians') || p.startsWith('/me/emergency')) {
+      globalCache.invalidatePrefix('api:');
+      globalCache.invalidate(`settings:${actorId}`);
+      return;
+    }
+    const invalidateRoutes = (...prefixes) => {
+      for (const prefix of prefixes) {
+        globalCache.invalidatePrefix(`api:${actorId}:${prefix}`);
+      }
+    };
+    if (p.startsWith('/notifications')) {
+      invalidateRoutes('/notifications');
+      return;
+    }
+    if (p.startsWith('/me/vitals')) {
+      invalidateRoutes('/me/vitals', '/me/today', '/me/identity', '/me/nutrition');
+      return;
+    }
+    if (p.startsWith('/me/nutrition')) {
+      invalidateRoutes('/me/nutrition', '/me/today', '/me/vitals', '/me/care');
+      return;
+    }
+    if (p.startsWith('/me/care')) {
+      invalidateRoutes('/me/care', '/me/today', '/me/identity', '/me/records', '/notifications');
+      if (!p.includes('/doses/') && !p.includes('/meals/')) {
+        globalCache.invalidatePrefix(`doses_ensured:${actorId}`);
+      }
+      return;
+    }
+    if (p.startsWith('/me/records') || p.startsWith('/medibot/')) {
+      invalidateRoutes('/me/records', '/me/care', '/me/today', '/me/identity', '/medibot/');
+      globalCache.invalidate(`settings:${actorId}`);
+      globalCache.invalidatePrefix(`doses_ensured:${actorId}`);
+      return;
+    }
+    globalCache.invalidate(`settings:${actorId}`);
+    globalCache.invalidate(`auth:status:${actorId}`);
+    globalCache.invalidatePrefix(`doses_ensured:${actorId}`);
+    globalCache.invalidatePrefix(`api:${actorId}`);
+  };
+
   app.use((req, res, next) => {
+    const startNs = process.hrtime.bigint();
+    const origJson = res.json.bind(res);
+    const bearer = req.headers.authorization?.match(/^Bearer\s+(\S+)$/i)?.[1];
+    const tokenMemberId = bearer ? verifyAccessToken(bearer, config.jwtSecret)?.sub : null;
+
+    if (tokenMemberId && cacheableGet(req)) {
+      const cacheKey = `api:${tokenMemberId}:${req.originalUrl}`;
+      const hit = globalCache.get(cacheKey);
+      if (hit !== undefined) {
+        res.setHeader('X-Cache', 'HIT');
+        res.setHeader('X-Response-Time-Ms', (Number(process.hrtime.bigint() - startNs) / 1e6).toFixed(2));
+        return origJson(hit);
+      }
+      res.setHeader('X-Cache', 'MISS');
+      res.json = (payload) => {
+        if (res.statusCode >= 200 && res.statusCode < 300) {
+          const ttlMs = (req.path || '').startsWith('/notifications') ? 30_000 : 120_000;
+          globalCache.set(cacheKey, payload, ttlMs);
+        }
+        res.setHeader('X-Response-Time-Ms', (Number(process.hrtime.bigint() - startNs) / 1e6).toFixed(2));
+        return origJson(payload);
+      };
+    }
+
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
       res.on('finish', () => {
-        if (req.memberId && res.statusCode >= 200 && res.statusCode < 400) globalCache.invalidatePrefix(`api:${req.memberId}`);
+        const actorId = req.memberId || tokenMemberId;
+        if (actorId && res.statusCode >= 200 && res.statusCode < 400) {
+          invalidateForMutation(actorId, req.path || '');
+        }
       });
     }
     next();

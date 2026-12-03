@@ -26,7 +26,7 @@ const Card = ({ title, children, right }) => (
   </section>
 );
 
-export function RecordsScreen({ openOcrModal, openPdfModal }) {
+export function RecordsScreen({ openOcrModal, openPdfModal, onOpenScreen }) {
   const [selectedDate, setSelectedDate] = useState(() => localDateKey());
   const [showAll, setShowAll] = useState(false);
   const [rereading, setRereading] = useState(null);
@@ -40,7 +40,7 @@ export function RecordsScreen({ openOcrModal, openPdfModal }) {
       api.getRecordsCalendar(dayKey(90), today),
     ]);
     return { day, overview, marks: calendar.days ?? {} };
-  }, [selectedDate]);
+  }, [selectedDate], { cacheKey: `records_day_${selectedDate}` });
 
   const days = [0, 1, 2, 3, 4].map((o) => ({ key: dayKey(o), offset: o }));
   const pickedFromCalendar = !days.some((d) => d.key === selectedDate);
@@ -154,16 +154,28 @@ export function RecordsScreen({ openOcrModal, openPdfModal }) {
           key={`${p.documentId}:${p.medicines.map((m) => `${m.name}${m.status ?? ''}`).join('|')}`}
           p={p}
           onChanged={reload}
+          onAddMedicine={onOpenScreen ? () => onOpenScreen('add_medicine') : undefined}
         />
       ))}
 
       {legacy.map((d) => (
         <Card key={d.id} title={d.typeLabel}>
           <p className="text-xs font-semibold text-neutral-800">{d.title}</p>
-          <p className="text-[10px] text-neutral-500 leading-snug">This paper was saved before FitSure could read handwriting. Read it again to see the medicines and tests.</p>
-          <button type="button" disabled={rereading === d.id} onClick={() => reread(d.id)} className="w-full py-2 rounded-xl bg-neutral-900 text-white font-bold text-xs cursor-pointer disabled:opacity-60">
-            {rereading === d.id ? 'Reading…' : 'Read this paper again'}
-          </button>
+          <p className="text-[10px] text-neutral-500 leading-snug">
+            {d.errorCode === 'vision_key_missing'
+              ? 'Printed clinic details were saved. Handwritten medicines could not be read automatically — tap Add in Care to add your medicines.'
+              : 'Could not extract medicines or test results from this paper yet. Tap Read again or add medicines manually in Care.'}
+          </p>
+          <div className="flex gap-2">
+            <button type="button" disabled={rereading === d.id} onClick={() => reread(d.id)} className="flex-1 py-2 rounded-xl bg-neutral-900 text-white font-bold text-xs cursor-pointer disabled:opacity-60">
+              {rereading === d.id ? 'Reading…' : 'Read this paper again'}
+            </button>
+            {onOpenScreen && d.kind !== 'lab_report' && (
+              <button type="button" onClick={() => onOpenScreen('add_medicine')} className="px-3 py-2 rounded-xl bg-[#97E432] text-neutral-950 font-bold text-xs cursor-pointer">
+                Add in Care
+              </button>
+            )}
+          </div>
         </Card>
       ))}
 
@@ -215,14 +227,14 @@ export function RecordsScreen({ openOcrModal, openPdfModal }) {
         <span className="text-[10px] font-bold text-neutral-500">{activeConditions.length} {showAll ? '▲' : '▼'}</span>
       </button>
       {showAll && (
-        <Card title="All my conditions">
+        <section className="bg-white rounded-2xl p-3.5 shadow-soft border border-neutral-100 space-y-2">
           {activeConditions.length > 0 ? activeConditions.map((c) => (
             <div key={c.id} className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-neutral-800">{c.name}</span>
               <span className="text-[10px] text-neutral-500 shrink-0">{c.subtitle}</span>
             </div>
           )) : <p className="text-[11px] text-neutral-500">No conditions saved yet. They are added when a paper you save mentions a diagnosis.</p>}
-        </Card>
+        </section>
       )}
 
       <button

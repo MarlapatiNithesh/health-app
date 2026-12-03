@@ -10,6 +10,7 @@
     "expo:android": "powershell -File scripts/build-android.ps1",
     "expo:ios": "npm --prefix expo-mobile run ios",
     "expo:web": "npm --prefix expo-mobile run web",
+    "expo:doctor": "npm --prefix expo-mobile run doctor",
     "adb:reverse": "adb reverse tcp:8081 tcp:8081 && adb reverse tcp:4000 tcp:4000 && adb reverse tcp:5173 tcp:5173",
     "mobile": "npm --prefix mobile-app run dev",
     "build:mobile": "npm --prefix mobile-app run build"

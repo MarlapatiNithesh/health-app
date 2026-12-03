@@ -64,7 +64,9 @@ export async function createTestEnv({
   const dbName = reuse ?? `t_${process.pid}_${Date.now()}_${Math.floor(Math.random() * 1e4)}`;
   const admin = new pg.Pool({ connectionString: ADMIN_URL, max: 1 });
   if (!reuse) await admin.query(`CREATE DATABASE ${dbName}`);
-  const dbUrl = ADMIN_URL.replace(/\/[^/]*$/, `/${dbName}`);
+  const adminUrlObj = new URL(ADMIN_URL);
+  adminUrlObj.pathname = `/${dbName}`;
+  const dbUrl = adminUrlObj.toString();
   const owner = new pg.Pool({ connectionString: dbUrl, max: leastPrivilege ? 2 : 12 });
   if (!reuse) await applyMigrations(owner);
   // TEST_LEAST_PRIVILEGE=1 runs the whole app as a plain role (no superuser, no BYPASSRLS),

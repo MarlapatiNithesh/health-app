@@ -55,6 +55,11 @@ export class AuthController {
     res.json({ status: 'ok', ...result });
   };
 
+  sendMyVerification = async (req, res) => {
+    const result = await this.svc.sendMyVerification(req.memberId);
+    res.json({ status: 'ok', ...result });
+  };
+
   forgotPassword = async (req, res) => {
     const { email } = req.body ?? {};
     const result = await this.svc.requestPasswordReset(email);

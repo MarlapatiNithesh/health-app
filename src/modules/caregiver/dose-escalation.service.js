@@ -1,6 +1,7 @@
 import { logger } from '../../logger.js';
 import { DEFAULT_MISSED_DOSE, DEFAULT_MISSED_MEAL } from '../../constants/vitals.js';
 import { localTime } from '../../util/time.js';
+import { normalizePhoneE164 } from '../../util/phone.js';
 
 const MAX_AGE_MINUTES = 1440;
 const BATCH = 500;
@@ -22,6 +23,7 @@ export class DoseEscalationService {
     notificationService = null,
     emergencyRepo = null,
     emailService,
+    twilioVoice = null,
     now = () => new Date(),
   }) {
     this.medicationRepo = medicationRepo;
@@ -31,6 +33,7 @@ export class DoseEscalationService {
     this.notificationService = notificationService;
     this.emergencyRepo = emergencyRepo;
     this.email = emailService;
+    this.twilioVoice = twilioVoice;
     this.now = now;
   }
 
@@ -198,18 +201,20 @@ export class DoseEscalationService {
 
     const byEmail = new Map();
 
-    // All enrolled CloseOne Guardians who accept email alerts
+    // All enrolled CloseOne Guardians who accept email or phone alerts
     for (const g of guardians) {
-      if (g.email && (!g.alertChannels || g.alertChannels.includes('email'))) {
-        byEmail.set(g.email.toLowerCase(), g);
+      if (g.email || g.phone) {
+        const key = (g.email || g.phone).toLowerCase();
+        byEmail.set(key, g);
       }
     }
 
     // Also include explicit caregiverContactId or legacy caregiver contact if not already included
-    const explicit = contacts.find((c) => c.id === preferredContactId && c.email)
-      ?? contacts.find((c) => c.role === 'caregiver' && c.email);
-    if (explicit && !byEmail.has(explicit.email.toLowerCase())) {
-      byEmail.set(explicit.email.toLowerCase(), explicit);
+    const explicit = contacts.find((c) => c.id === preferredContactId && (c.email || c.phone))
+      ?? contacts.find((c) => c.role === 'caregiver' && (c.email || c.phone));
+    if (explicit) {
+      const key = (explicit.email || explicit.phone).toLowerCase();
+      if (!byEmail.has(key)) byEmail.set(key, explicit);
     }
 
     return [...byEmail.values()];
@@ -244,23 +249,57 @@ export class DoseEscalationService {
     let lastErr = null;
 
     for (const recipient of recipients) {
-      try {
-        await this.email.sendMissedDoseToCaregiver(recipient.email, {
-          recipientName: recipient.name,
-          patientName: dose.fullName,
-          medication: dose.title,
-          scheduledTime,
-          minutesOverdue,
-        });
-        anySuccess = true;
-        outcomes.push({ guardianId: recipient.id, channel: 'email', status: 'sent' });
-      } catch (err) {
-        lastErr = err;
-        outcomes.push({ guardianId: recipient.id, channel: 'email', status: 'failed' });
+      if (recipient.email) {
+        try {
+          const emailRes = await this.email.sendMissedDoseToCaregiver(recipient.email, {
+            recipientName: recipient.name,
+            patientName: dose.fullName,
+            medication: dose.title,
+            scheduledTime,
+            minutesOverdue,
+            idempotencyKey: `missed_dose:${dose.id}:${recipient.email.toLowerCase()}`,
+          });
+          const status = emailRes?.status === 'skipped_unverified'
+            ? 'skipped_unverified'
+            : emailRes?.status === 'skipped_duplicate'
+              ? 'skipped_duplicate'
+              : 'sent';
+          if (status === 'sent') anySuccess = true;
+          outcomes.push({ guardianId: recipient.id, channel: 'email', status });
+        } catch (err) {
+          lastErr = err;
+          outcomes.push({ guardianId: recipient.id, channel: 'email', status: 'failed' });
+        }
+      }
+      if (recipient.phone && this.twilioVoice) {
+        try {
+          const callRes = await this.twilioVoice.placeEmergencyCall({
+            to: recipient.phone,
+            recipientName: recipient.name,
+            patientName: dose.fullName,
+            reason: `${dose.fullName} missed their ${scheduledTime} dose of ${dose.title} (${minutesOverdue} minutes overdue)`,
+            details: 'The dose was not marked taken in FitSure.',
+          });
+          if (callRes?.called) anySuccess = true;
+          outcomes.push({
+            guardianId: recipient.id,
+            channel: 'call',
+            phone: recipient.phone,
+            status: callRes?.called ? 'called' : (callRes?.status || 'not_configured'),
+            callSid: callRes?.callSid ?? null,
+          });
+        } catch (err) {
+          outcomes.push({ guardianId: recipient.id, channel: 'call', phone: recipient.phone, status: 'failed' });
+        }
       }
     }
 
+    const callTargets = recipients
+      .filter((r) => r.phone)
+      .map((r) => ({ name: r.name, phone: normalizePhoneE164(r.phone) || r.phone }));
+
     if (this.notificationRepo && accounts.length > 0) {
+      const spokenMessage = `Alert for ${dose.fullName}. ${dose.title} scheduled at ${scheduledTime} was NOT taken and is now ${minutesOverdue} minutes overdue.`;
       for (const acc of accounts) {
         const gNotif = await this.notificationRepo.createNotification({
           memberId: acc.guardianMemberId,
@@ -282,6 +321,8 @@ export class DoseEscalationService {
             scheduledTime,
             minutesOverdue,
             status: 'missed_dose_sos',
+            spokenMessage,
+            callTargets,
           },
         }).catch(() => null);
         if (gNotif) {
@@ -369,15 +410,21 @@ export class DoseEscalationService {
 
     for (const recipient of recipients) {
       try {
-        await this.email.sendMissedMealToCaregiver(recipient.email, {
+        const emailRes = await this.email.sendMissedMealToCaregiver(recipient.email, {
           recipientName: recipient.name,
           patientName: meal.fullName,
           mealName: meal.title,
           scheduledTime,
           minutesOverdue,
+          idempotencyKey: `missed_meal:${meal.id}:${recipient.email.toLowerCase()}`,
         });
-        anySuccess = true;
-        outcomes.push({ guardianId: recipient.id, channel: 'email', status: 'sent' });
+        const status = emailRes?.status === 'skipped_unverified'
+          ? 'skipped_unverified'
+          : emailRes?.status === 'skipped_duplicate'
+            ? 'skipped_duplicate'
+            : 'sent';
+        if (status === 'sent') anySuccess = true;
+        outcomes.push({ guardianId: recipient.id, channel: 'email', status });
       } catch (err) {
         lastErr = err;
         outcomes.push({ guardianId: recipient.id, channel: 'email', status: 'failed' });

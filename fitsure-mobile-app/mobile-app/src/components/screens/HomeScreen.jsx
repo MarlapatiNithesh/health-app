@@ -56,7 +56,7 @@ export function HomeScreen({
   };
 
   // Today's dashboard and the care plan come straight from the server and reload after every change.
-  const { data: live, error: loadError, reload: fetchDashboardData } = useLiveData(async () => {
+  const { data: live, setData: setLive, error: loadError, reload: fetchDashboardData } = useLiveData(async () => {
     const [dashboard, carePlan, meds, stats, history, summary, watching] = await Promise.all([
       api.getTodayDashboard(),
       api.getCarePlan().catch(() => null),
@@ -75,12 +75,19 @@ export function HomeScreen({
       summary: summary?.data ?? null,
       watching: watching?.patients ?? [],
     };
-  });
+  }, [], { cacheKey: 'home_dashboard' });
 
   useEffect(() => {
-    const onCareUpdated = () => fetchDashboardData?.();
+    let timer = null;
+    const onCareUpdated = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => { timer = null; fetchDashboardData?.(); }, 100);
+    };
     window.addEventListener('fitsure:care-updated', onCareUpdated);
-    return () => window.removeEventListener('fitsure:care-updated', onCareUpdated);
+    return () => {
+      if (timer) clearTimeout(timer);
+      window.removeEventListener('fitsure:care-updated', onCareUpdated);
+    };
   }, [fetchDashboardData]);
   const dashboard = live?.dashboard ?? null;
 
@@ -88,36 +95,62 @@ export function HomeScreen({
   const { data: dayView } = useLiveData(async () => {
     const nutrition = await api.getNutritionDay(selectedDate).catch(() => null);
     return { nutrition };
-  }, [selectedDate]);
+  }, [selectedDate], { cacheKey: `home_day_${selectedDate}` });
   const carePlan = live?.carePlan ?? null;
   const medicineById = Object.fromEntries((live?.medicines ?? []).map((m) => [m.id, m]));
   const waterGlasses = dashboard?.nutrition?.water?.glasses ?? dashboard?.recentActivity?.water ?? 0;
   const waterTarget = dashboard?.nutrition?.water?.targetGlasses || 8;
 
-  // Take dose action with real database persistence
+  // Take dose action with instant optimistic UI + real database persistence
   const handleTakeDose = async (doseId, name) => {
+    const prev = live;
+    setLive((cur) => {
+      if (!cur) return cur;
+      const updateDoses = (list) => (Array.isArray(list) ? list.map((d) => (d.id === doseId ? { ...d, status: 'taken' } : d)) : list);
+      const nextCareItems = updateDoses(cur.carePlan?.medication?.items);
+      const nextEssentials = (cur.dashboard?.essentials?.items || []).map((it) => (it.id === doseId ? { ...it, status: 'done' } : it));
+      const nextAttention = (cur.dashboard?.needsAttention?.items || []).filter((it) => it.id !== doseId);
+      return {
+        ...cur,
+        carePlan: cur.carePlan ? { ...cur.carePlan, medication: { ...cur.carePlan.medication, items: nextCareItems, taken: nextCareItems.filter((d) => d.status === 'taken').length } } : cur.carePlan,
+        dashboard: cur.dashboard ? {
+          ...cur.dashboard,
+          essentials: { ...cur.dashboard.essentials, items: nextEssentials, done: nextEssentials.filter((i) => i.status === 'done').length },
+          needsAttention: { ...cur.dashboard.needsAttention, items: nextAttention, count: nextAttention.length },
+        } : cur.dashboard,
+      };
+    });
+    showToast(`✓ ${name || 'Medication'} marked as taken!`);
     try {
       setActionLoadingId(doseId);
       await api.takeCareDose(doseId);
-      showToast(`✓ ${name || 'Medication'} marked as taken!`);
-      window.dispatchEvent(new Event('fitsure:care-updated'));
-      await fetchDashboardData();
     } catch (err) {
+      if (prev) setLive(prev);
       showToast(err?.message || 'Could not update dose');
     } finally {
       setActionLoadingId(null);
     }
   };
 
-  // Snooze dose action with real database persistence
+  // Snooze dose action with instant optimistic UI + real database persistence
   const handleSnoozeDose = async (doseId, name) => {
+    const prev = live;
+    setLive((cur) => {
+      if (!cur) return cur;
+      const nextCareItems = (cur.carePlan?.medication?.items || []).map((d) => (d.id === doseId ? { ...d, status: 'snoozed' } : d));
+      const nextAttention = (cur.dashboard?.needsAttention?.items || []).filter((it) => it.id !== doseId);
+      return {
+        ...cur,
+        carePlan: cur.carePlan ? { ...cur.carePlan, medication: { ...cur.carePlan.medication, items: nextCareItems } } : cur.carePlan,
+        dashboard: cur.dashboard ? { ...cur.dashboard, needsAttention: { ...cur.dashboard.needsAttention, items: nextAttention, count: nextAttention.length } } : cur.dashboard,
+      };
+    });
+    showToast(`⏰ ${name || 'Dose'} snoozed for 15 minutes.`);
     try {
       setActionLoadingId(doseId);
       await api.snoozeCareDose(doseId, 15);
-      showToast(`⏰ ${name || 'Dose'} snoozed for 15 minutes.`);
-      window.dispatchEvent(new Event('fitsure:care-updated'));
-      await fetchDashboardData();
     } catch (err) {
+      if (prev) setLive(prev);
       showToast(err?.message || 'Could not snooze dose');
     } finally {
       setActionLoadingId(null);

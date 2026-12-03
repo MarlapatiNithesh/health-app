@@ -37,7 +37,7 @@ const Fold = ({ title, right, open, onToggle, children, tone = 'bg-white border-
   </section>
 );
 
-export function CareScreen({ openAddMedModal }) {
+export function CareScreen({ openAddMedModal, onOpenScreen }) {
   const { confirm } = useDialog();
   const [busyId, setBusyId] = useState(null);
   const [toastMessage, setToastMessage] = useState('');
@@ -45,6 +45,7 @@ export function CareScreen({ openAddMedModal }) {
   const [showMeds, setShowMeds] = useState(false);
   const [showLow, setShowLow] = useState(false);
   const [openMed, setOpenMed] = useState(null);       // one medicine's details
+  const [openDoseId, setOpenDoseId] = useState(null); // clicked dose in Today's doses
   const [editing, setEditing] = useState(null);
   const [countText, setCountText] = useState('');
   const [renewTarget, setRenewTarget] = useState(null); // { med, durationDays, quantity, doctorConfirmed }
@@ -52,14 +53,14 @@ export function CareScreen({ openAddMedModal }) {
   const [voiceAlertTarget, setVoiceAlertTarget] = useState(null); // { type, title, subtitle, dose }
   const [guardianPortalData, setGuardianPortalData] = useState(null); // { token, initialData }
 
-  const { data, loading, error, reload } = useLiveData(async () => {
+  const { data, setData, loading, error, reload } = useLiveData(async () => {
     const [plan, meds, watching] = await Promise.all([
       api.getCarePlan(),
       api.listCareMedications().catch(() => null),
       api.getGuardedPatients().catch(() => null),
     ]);
     return { plan, medicines: meds?.items ?? [], watching: watching?.patients ?? [] };
-  });
+  }, [], { cacheKey: 'care_plan_screen' });
   const plan = data?.plan ?? null;
   const medicines = data?.medicines ?? [];
   const watching = data?.watching ?? [];
@@ -69,10 +70,19 @@ export function CareScreen({ openAddMedModal }) {
   const percentDone = total > 0 ? Math.round((taken / total) * 100) : 0;
 
   const showToast = (msg) => { setToastMessage(msg); setTimeout(() => setToastMessage(''), 3500); };
-  const act = async (id, run, message) => {
-    try { setBusyId(id); await run(); showToast(message); await reload(); }
-    catch (err) { showToast(err?.message || 'Could not save. Please try again.'); }
-    finally { setBusyId(null); }
+  const act = async (id, run, message, optimistic = null) => {
+    const prev = data;
+    if (typeof optimistic === 'function') setData((cur) => (cur ? optimistic(cur) : cur));
+    try {
+      setBusyId(id);
+      await run();
+      showToast(message);
+    } catch (err) {
+      if (prev && typeof optimistic === 'function') setData(prev);
+      showToast(err?.message || 'Could not save. Please try again.');
+    } finally {
+      setBusyId(null);
+    }
   };
 
   const rows = medicines.map((med) => {
@@ -94,14 +104,32 @@ export function CareScreen({ openAddMedModal }) {
   });
   const lowRows = rows.filter((r) => r.tracks && (r.state === 'finished' || r.state === 'low')).sort((a, b) => (a.remaining ?? 0) - (b.remaining ?? 0));
   const courseNotices = plan?.courseNotices ?? [];
+  const topCourseNotices = courseNotices.filter((n) => n.type !== 'duration_unconfirmed');
+  const unconfirmedDurationIds = new Set(courseNotices.filter((n) => n.type === 'duration_unconfirmed').map((n) => n.medicationId));
   const completedCourses = plan?.completedCourses ?? [];
   const byId = Object.fromEntries(rows.map((r) => [r.med.id, r]));
   const nextDose = doses.find((d) => d.status === 'due' || d.status === 'snoozed') ?? doses.find((d) => d.status === 'upcoming') ?? null;
   const defaultPart = nextDose ? partOfDay(nextDose.time) : null;
   const expandedPart = openPart === undefined ? defaultPart : (openPart ?? defaultPart);
 
-  const handleTake = (dose) => act(dose.id, () => api.takeCareDose(dose.id), `✓ ${tidyLabel(dose.name)} marked as taken`);
-  const handleSnooze = (dose) => act(dose.id, () => api.snoozeCareDose(dose.id, 15), 'We will remind you again in 15 minutes');
+  const handleTake = (dose) => act(
+    dose.id,
+    () => api.takeCareDose(dose.id),
+    `✓ ${tidyLabel(dose.name)} marked as taken`,
+    (cur) => {
+      const nextItems = (cur.plan?.medication?.items || []).map((d) => (d.id === dose.id ? { ...d, status: 'taken' } : d));
+      return { ...cur, plan: cur.plan ? { ...cur.plan, medication: { ...cur.plan.medication, items: nextItems, taken: nextItems.filter((d) => d.status === 'taken').length } } : cur.plan };
+    },
+  );
+  const handleSnooze = (dose) => act(
+    dose.id,
+    () => api.snoozeCareDose(dose.id, 15),
+    'We will remind you again in 15 minutes',
+    (cur) => {
+      const nextItems = (cur.plan?.medication?.items || []).map((d) => (d.id === dose.id ? { ...d, status: 'snoozed' } : d));
+      return { ...cur, plan: cur.plan ? { ...cur.plan, medication: { ...cur.plan.medication, items: nextItems } } : cur.plan };
+    },
+  );
   const handleRefill = (row) => act(`refill:${row.med.id}`, () => api.requestMedicationRefill(row.med.id), `Refill requested for ${row.med.name}`);
   const handleStop = async (row) => {
     const yes = await confirm({ title: `Do you stop taking ${row.label}?`, message: 'It will be removed from your medicines and its reminders will stop. Your history stays.', confirmLabel: 'Yes, remove it', cancelLabel: 'No, keep it', danger: true });
@@ -298,15 +326,15 @@ export function CareScreen({ openAddMedModal }) {
         </section>
       )}
 
-      {/* Prescription course notices (ending soon, continuation check, or confirm duration — distinct from low stock) */}
-      {courseNotices.length > 0 && (
+      {/* Prescription course continuation / ending soon notices in FitSure lime/amber palette (duration selection lives inside each medicine card) */}
+      {topCourseNotices.length > 0 && (
         <section className="space-y-2">
-          {courseNotices.map((notice) => (
-            <div key={`${notice.medicationId}:${notice.type}`} className="bg-sky-50/90 border border-sky-200 rounded-2xl p-3.5 space-y-2">
+          {topCourseNotices.map((notice) => (
+            <div key={`${notice.medicationId}:${notice.type}`} className="bg-amber-50/90 border border-amber-200 rounded-2xl p-3.5 space-y-2 shadow-soft">
               <div className="flex items-start justify-between gap-2">
                 <div>
-                  <h4 className="text-xs font-bold text-sky-950">{notice.title}</h4>
-                  <p className="text-[11px] text-sky-900 mt-0.5 leading-snug">{notice.message}</p>
+                  <h4 className="text-xs font-bold text-neutral-900">{notice.title}</h4>
+                  <p className="text-[11px] text-neutral-600 mt-0.5 leading-snug">{notice.message}</p>
                 </div>
               </div>
               {notice.continuationPrompt?.options && (
@@ -329,32 +357,11 @@ export function CareScreen({ openAddMedModal }) {
                           );
                         }
                       }}
-                      className="px-2.5 py-1.5 rounded-xl bg-white border border-sky-300 text-sky-950 font-bold text-[11px] cursor-pointer"
+                      className="px-2.5 py-1.5 rounded-xl bg-white border border-amber-300 text-neutral-900 font-bold text-[11px] cursor-pointer hover:bg-limeSoft transition"
                     >
                       {opt.label}
                     </button>
                   ))}
-                </div>
-              )}
-              {notice.type === 'duration_unconfirmed' && (
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  {[5, 7, 14].map((d) => (
-                    <button
-                      key={d}
-                      type="button"
-                      onClick={() => act(`dur:${notice.medicationId}`, () => api.updateCareMedication(notice.medicationId, { durationDays: d, courseType: 'fixed', durationConfirmed: true }), `Saved ${d}-day prescription duration`)}
-                      className="px-2.5 py-1 rounded-lg bg-white border border-sky-300 text-sky-950 font-bold text-[11px] cursor-pointer"
-                    >
-                      {d} days
-                    </button>
-                  ))}
-                  <button
-                    type="button"
-                    onClick={() => act(`dur:${notice.medicationId}`, () => api.updateCareMedication(notice.medicationId, { courseType: 'ongoing', durationConfirmed: true }), 'Marked as ongoing prescription')}
-                    className="px-2.5 py-1 rounded-lg bg-white border border-sky-300 text-sky-950 font-bold text-[11px] cursor-pointer"
-                  >
-                    Ongoing
-                  </button>
                 </div>
               )}
             </div>
@@ -477,15 +484,71 @@ export function CareScreen({ openAddMedModal }) {
                 const c = chip(dose);
                 const needs = dose.status === 'due' || dose.status === 'snoozed';
                 const info = byId[dose.medicationId];
+                const doseExpanded = openDoseId === dose.id;
+                const needsDuration = Boolean(info && (unconfirmedDurationIds.has(info.med.id) || info.presc?.durationConfirmed === false));
                 return (
                   <div key={dose.id} className={`p-2.5 rounded-xl border ${needs ? 'bg-amber-50/70 border-amber-200' : dose.status === 'taken' ? 'bg-emerald-50 border-emerald-100' : 'bg-neutral-50/80 border-neutral-100'}`}>
-                    <div className="flex items-start justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setOpenDoseId(doseExpanded ? null : dose.id)}
+                      className="w-full flex items-start justify-between gap-2 text-left cursor-pointer"
+                    >
                       <div className="min-w-0">
                         <p className="text-xs font-bold text-neutral-900 truncate">{tidyLabel(dose.name)}</p>
-                        <p className="text-[10px] text-neutral-500">{to12h(dose.time)}{info ? ` · ${plural(info.perDose, info.unit)}` : ''}{foodRule(dose.note) ? ` · ${foodRule(dose.note)}` : ''}</p>
+                        <p className="text-[10px] text-neutral-500">
+                          {to12h(dose.time)}
+                          {info ? ` · ${plural(info.perDose, info.unit)}` : ''}
+                          {foodRule(dose.note) ? ` · ${foodRule(dose.note)}` : ''}
+                          {info?.med?.durationDays ? ` · ${info.med.durationDays}d course` : ''}
+                        </p>
                       </div>
                       <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded shrink-0 ${c.tone}`}>{c.text}</span>
-                    </div>
+                    </button>
+                    {doseExpanded && info && (
+                      <div className="mt-2 pt-2 border-t border-neutral-200/70 space-y-2">
+                        <div className="flex items-center justify-between text-[10px]">
+                          <span className="font-bold text-neutral-700">
+                            {info.med.courseType === 'ongoing'
+                              ? 'Ongoing prescription'
+                              : info.med.durationDays
+                                ? `${info.med.durationDays}-day course${info.med.courseDaysLeft != null ? ` (${plural(info.med.courseDaysLeft, 'day')} left)` : ''}`
+                                : 'Confirm prescription duration'}
+                          </span>
+                          {(info.remaining != null || info.med.supply?.unitsPerPack != null) && (
+                            <span className="font-semibold text-neutral-600">
+                              {info.remaining != null ? `${plural(info.remaining, info.unit)} left` : ''}
+                              {info.med.supply?.unitsPerPack != null
+                                ? `${info.remaining != null ? ' · ' : ''}${info.med.supply.unitsPerPack}/sheet`
+                                : ''}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {[5, 7, 14].map((d) => {
+                            const activeDur = info.med.courseType !== 'ongoing' && Number(info.med.durationDays) === d && !needsDuration;
+                            return (
+                              <button
+                                key={d}
+                                type="button"
+                                disabled={busyId === `dur:${info.med.id}`}
+                                onClick={() => act(`dur:${info.med.id}`, () => api.updateCareMedication(info.med.id, { durationDays: d, courseType: 'fixed', durationConfirmed: true }), `Saved ${d}-day prescription duration`)}
+                                className={`px-2.5 py-1 rounded-lg border font-bold text-[11px] cursor-pointer transition ${activeDur ? 'bg-[#97E432] border-emerald-500 text-neutral-950' : 'bg-white border-neutral-200 text-neutral-800 hover:border-emerald-400'}`}
+                              >
+                                {d} days
+                              </button>
+                            );
+                          })}
+                          <button
+                            type="button"
+                            disabled={busyId === `dur:${info.med.id}`}
+                            onClick={() => act(`dur:${info.med.id}`, () => api.updateCareMedication(info.med.id, { courseType: 'ongoing', durationConfirmed: true }), 'Marked as ongoing prescription')}
+                            className={`px-2.5 py-1 rounded-lg border font-bold text-[11px] cursor-pointer transition ${info.med.courseType === 'ongoing' && !needsDuration ? 'bg-[#97E432] border-emerald-500 text-neutral-950' : 'bg-white border-neutral-200 text-neutral-800 hover:border-emerald-400'}`}
+                          >
+                            Ongoing
+                          </button>
+                        </div>
+                      </div>
+                    )}
                     {needs && (
                       <div className="flex space-x-2 mt-2">
                         <button disabled={busyId === dose.id} onClick={() => handleTake(dose)} className="flex-1 py-1.5 font-bold text-xs rounded-lg shadow-glow-lime bg-[#97E432] text-neutral-950 active:scale-95 transition cursor-pointer">{busyId === dose.id ? 'Saving…' : 'Take'}</button>
@@ -519,7 +582,43 @@ export function CareScreen({ openAddMedModal }) {
                 </button>
                 {open && (
                   <div className="px-3 pb-3 space-y-2 border-t border-neutral-100 pt-2">
-                    {row.med.endsOn && <p className="text-[10px] font-bold text-sky-800">Course ends {niceDay(row.med.endsOn)}{row.med.courseDaysLeft != null ? ` · ${plural(row.med.courseDaysLeft, 'day')} left` : ''}</p>}
+                    {row.med.endsOn && <p className="text-[10px] font-bold text-emerald-800">Course ends {niceDay(row.med.endsOn)}{row.med.courseDaysLeft != null ? ` · ${plural(row.med.courseDaysLeft, 'day')} left` : ''}</p>}
+                    <div className="rounded-xl bg-white border border-neutral-200 p-2.5 space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <p className="text-[10px] font-bold text-neutral-700">Course duration</p>
+                        <span className="text-[10px] font-semibold text-emerald-700">
+                          {row.med.courseType === 'ongoing'
+                            ? 'Ongoing'
+                            : row.med.durationDays
+                              ? `${row.med.durationDays} days`
+                              : 'Select duration'}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {[5, 7, 14].map((d) => {
+                          const activeDur = row.med.courseType !== 'ongoing' && Number(row.med.durationDays) === d && !unconfirmedDurationIds.has(row.med.id);
+                          return (
+                            <button
+                              key={d}
+                              type="button"
+                              disabled={busyId === `dur:${row.med.id}`}
+                              onClick={() => act(`dur:${row.med.id}`, () => api.updateCareMedication(row.med.id, { durationDays: d, courseType: 'fixed', durationConfirmed: true }), `Saved ${d}-day prescription duration`)}
+                              className={`px-2.5 py-1 rounded-lg border font-bold text-[11px] cursor-pointer transition ${activeDur ? 'bg-[#97E432] border-emerald-500 text-neutral-950' : 'bg-neutral-50 border-neutral-200 text-neutral-800 hover:border-emerald-400'}`}
+                            >
+                              {d} days
+                            </button>
+                          );
+                        })}
+                        <button
+                          type="button"
+                          disabled={busyId === `dur:${row.med.id}`}
+                          onClick={() => act(`dur:${row.med.id}`, () => api.updateCareMedication(row.med.id, { courseType: 'ongoing', durationConfirmed: true }), 'Marked as ongoing prescription')}
+                          className={`px-2.5 py-1 rounded-lg border font-bold text-[11px] cursor-pointer transition ${row.med.courseType === 'ongoing' && !unconfirmedDurationIds.has(row.med.id) ? 'bg-[#97E432] border-emerald-500 text-neutral-950' : 'bg-neutral-50 border-neutral-200 text-neutral-800 hover:border-emerald-400'}`}
+                        >
+                          Ongoing
+                        </button>
+                      </div>
+                    </div>
                     {row.tracks && (editing === row.med.id ? (
                       <div className="flex items-center gap-2">
                         <input type="number" inputMode="numeric" min="0" autoFocus value={countText} onChange={(e) => setCountText(e.target.value)} className="flex-1 min-w-0 px-3 py-1.5 rounded-lg border border-neutral-300 text-xs font-bold" placeholder="How many are left?" />
@@ -527,12 +626,24 @@ export function CareScreen({ openAddMedModal }) {
                         <button onClick={() => setEditing(null)} className="px-2.5 py-1.5 rounded-lg bg-white border border-neutral-300 text-neutral-600 font-semibold text-xs cursor-pointer">✕</button>
                       </div>
                     ) : (
-                      <div className="flex items-center justify-between">
-                        <p className={`text-xs font-bold ${row.state === 'low' || row.state === 'finished' ? 'text-red-600' : 'text-neutral-900'}`}>
-                          {row.remaining == null ? 'Supply count not set' : `${plural(row.remaining, row.unit)} left`}
-                          {row.daysLeft != null && row.remaining > 0 && <span className="text-[10px] font-semibold text-neutral-500"> · about {plural(row.daysLeft, 'day')}</span>}
-                        </p>
-                        <button onClick={() => { setEditing(row.med.id); setCountText(row.remaining != null ? String(row.remaining) : '3'); }} className="text-[10px] font-bold text-emerald-700 cursor-pointer">{row.remaining != null ? 'Correct' : 'Set count'}</button>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className={`text-xs font-bold ${row.state === 'low' || row.state === 'finished' ? 'text-red-600' : 'text-neutral-900'}`}>
+                            {row.remaining == null
+                              ? (row.med.supply?.unitsPerPack != null ? `${plural(row.med.supply.unitsPerPack, row.unit)} per sheet` : 'Pack count not set')
+                              : `${plural(row.remaining, row.unit)} left`}
+                            {row.daysLeft != null && row.remaining > 0 && <span className="text-[10px] font-semibold text-neutral-500"> · about {plural(row.daysLeft, 'day')}</span>}
+                          </p>
+                          {(row.med.supply?.unitsPerPack != null || row.med.supply?.prescribedQuantity != null) && (
+                            <p className="text-[10px] text-neutral-500">
+                              {[
+                                row.med.supply?.unitsPerPack != null ? `Sheet size: ${plural(row.med.supply.unitsPerPack, row.unit)}` : null,
+                                row.med.supply?.prescribedQuantity != null ? `Prescribed: ${row.med.supply.prescribedQuantity}` : null,
+                              ].filter(Boolean).join(' · ')}
+                            </p>
+                          )}
+                        </div>
+                        <button onClick={() => { setEditing(row.med.id); setCountText(row.remaining != null ? String(row.remaining) : (row.med.supply?.unitsPerPack != null ? String(row.med.supply.unitsPerPack) : '')); }} className="text-[10px] font-bold text-emerald-700 cursor-pointer shrink-0">{row.remaining != null ? 'Correct' : 'Set count'}</button>
                       </div>
                     ))}
                     <button onClick={() => handleGuardianRefill(row, row.state === 'low' || row.state === 'finished' ? 'critical' : 'routine')} disabled={busyId === `guardian:${row.med.id}`} className="w-full py-2 rounded-xl bg-gradient-to-r from-emerald-50 to-lime-50 border border-emerald-200 text-emerald-950 font-bold text-xs flex items-center justify-center gap-1.5 hover:shadow-xs active:scale-98 transition cursor-pointer">
@@ -569,7 +680,7 @@ export function CareScreen({ openAddMedModal }) {
       )}
 
       {/* Therapeutic Diet Plan selector, manual macro targets, and 7-slot meal timeline roadmap (below medicines) */}
-      <CareDietPlanSection onToast={showToast} />
+      <CareDietPlanSection onToast={showToast} onOpenScreen={onOpenScreen} />
 
       {/* Two-Way Audio Alert Modal */}
       {voiceAlertTarget && (

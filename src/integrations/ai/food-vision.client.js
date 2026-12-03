@@ -127,7 +127,7 @@ const LIVE_FALLBACK_CHAIN = ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest'
 export class FoodVisionClient {
   constructor({
     apiKey = process.env.GEMINI_API_KEY || '',
-    model = process.env.GEMINI_VISION_MODEL || 'gemini-3.5-flash-lite',
+    model = process.env.GEMINI_VISION_MODEL || 'gemini-3-flash-preview',
     fallbackModel = undefined,
     thinkingLevel = process.env.GEMINI_VISION_THINKING || '',
     baseUrl = process.env.GEMINI_BASE_URL || DEFAULT_BASE_URL,
@@ -140,7 +140,7 @@ export class FoodVisionClient {
     this.fallbackModel = fallbackModel !== undefined
       ? fallbackModel
       : (this.baseUrl === DEFAULT_BASE_URL && fetchImpl === fetch
-        ? (model === 'gemini-3.5-flash-lite' ? 'gemini-flash-lite-latest' : 'gemini-3.5-flash-lite')
+        ? 'gemini-flash-lite-latest'
         : '');
     this.useLiveChain = fallbackModel === undefined && this.baseUrl === DEFAULT_BASE_URL && fetchImpl === fetch;
     this.thinkingLevel = thinkingLevel;
@@ -180,7 +180,7 @@ export class FoodVisionClient {
 
   async analyze({ buffer = null, mimeType = 'image/jpeg', description = '', depthMap = null }) {
     if (!this.configured) {
-      throw new ApplicationError('Meal photo analysis is not set up on this server', 503, 'vision_unavailable');
+      throw new ApplicationError('Type what you ate below or scan the nutrition label to calculate calories.', 503, 'vision_unavailable');
     }
     const promptText = (description
       ? `${PROMPT}\n\nThe person says this photo shows (trust it for what the food is, but still judge the amount from the photo): "${String(description).slice(0, 300)}"`

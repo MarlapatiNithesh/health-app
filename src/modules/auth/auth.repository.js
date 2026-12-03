@@ -80,13 +80,13 @@ export class AuthRepository {
     return rows[0] ?? null;
   }
 
-  async createWithEmail({ email, passwordHash, fullName, primaryRole = 'patient', phoneE164 = null }, client = this.pool) {
+  async createWithEmail({ email, passwordHash, fullName, primaryRole = 'patient', phoneE164 = null, createdAt = null }, client = this.pool) {
     const { rows } = await client.query(
-      `INSERT INTO members (email, password_hash, full_name, primary_role, phone_e164, status, email_verified)
-       VALUES (lower($1), $2, $3, $4, $5, 'active', false)
+      `INSERT INTO members (email, password_hash, full_name, primary_role, phone_e164, status, email_verified, created_at)
+       VALUES (lower($1), $2, $3, $4, $5, 'active', false, COALESCE($6::timestamptz, now()))
        ON CONFLICT DO NOTHING
        RETURNING ${MEMBER_AUTH_SELECT}`,
-      [email.trim(), passwordHash, fullName ?? null, primaryRole, phoneE164],
+      [email.trim(), passwordHash, fullName ?? null, primaryRole, phoneE164, createdAt],
     );
     return rows[0] ?? null;
   }
@@ -111,14 +111,14 @@ export class AuthRepository {
     return rowCount;
   }
 
-  async createWithOAuth({ email, fullName, avatarUrl, provider, oauthProfile }, client = this.pool) {
+  async createWithOAuth({ email, fullName, avatarUrl, provider, oauthProfile, createdAt = null }, client = this.pool) {
     const oauthAccounts = { [provider]: oauthProfile };
     const { rows } = await client.query(
-      `INSERT INTO members (email, full_name, avatar_url, oauth_accounts, status, email_verified)
-       VALUES (lower($1), $2, $3, $4::jsonb, 'active', true)
+      `INSERT INTO members (email, full_name, avatar_url, oauth_accounts, status, email_verified, created_at)
+       VALUES (lower($1), $2, $3, $4::jsonb, 'active', true, COALESCE($5::timestamptz, now()))
        ON CONFLICT DO NOTHING
        RETURNING ${MEMBER_AUTH_SELECT}`,
-      [email?.trim() ?? null, fullName ?? null, avatarUrl ?? null, JSON.stringify(oauthAccounts)],
+      [email?.trim() ?? null, fullName ?? null, avatarUrl ?? null, JSON.stringify(oauthAccounts), createdAt],
     );
     return rows[0] ?? null;
   }
@@ -154,10 +154,25 @@ export class AuthRepository {
       `UPDATE members
        SET email_verified = true, updated_at = now()
        WHERE id = $1
-       RETURNING id, email_verified AS "emailVerified"`,
+       RETURNING id, email, email_verified AS "emailVerified"`,
       [memberId],
     );
-    return rows[0] ?? null;
+    const verifiedMember = rows[0] ?? null;
+    if (verifiedMember?.email) {
+      await client.query(
+        `UPDATE guardian_links
+            SET email_verified = true, email_verified_at = COALESCE(email_verified_at, now()), updated_at = now()
+          WHERE invite_email IS NOT NULL AND lower(invite_email) = lower($1)`,
+        [verifiedMember.email],
+      ).catch(() => {});
+      await client.query(
+        `UPDATE care_contacts
+            SET email_verified = true, email_verified_at = COALESCE(email_verified_at, now())
+          WHERE email IS NOT NULL AND lower(email) = lower($1)`,
+        [verifiedMember.email],
+      ).catch(() => {});
+    }
+    return verifiedMember ? { id: verifiedMember.id, emailVerified: verifiedMember.emailVerified } : null;
   }
 
   async markTermsAccepted(memberId, client = this.pool) {
@@ -167,11 +182,34 @@ export class AuthRepository {
     );
   }
 
-  async recordLogin(memberId, client = this.pool) {
+  async recordLogin(memberId, loginAt = null, client = this.pool) {
+    const ts = loginAt ?? new Date();
     await client.query(
-      'UPDATE members SET last_login_at = now() WHERE id = $1',
-      [memberId],
+      'UPDATE members SET last_login_at = $2::timestamptz WHERE id = $1',
+      [memberId, ts],
     );
+    // Any pending today doses/meals whose window or due time was before this login start are skipped so past-window alerts do not fire.
+    await client.query(
+      `UPDATE care_tasks ct
+          SET status = 'skipped',
+              metadata = ct.metadata || '{"skipReason":"before_login"}'::jsonb,
+              updated_at = now()
+         FROM members m
+        WHERE m.id = ct.member_id
+          AND ct.member_id = $1
+          AND ct.status = 'pending'
+          AND ct.kind IN ('medication', 'meal')
+          AND ct.for_date = timezone(COALESCE(NULLIF(m.timezone, ''), 'Asia/Kolkata'), $2::timestamptz)::date
+          AND (
+            (ct.kind = 'medication' AND ct.due_at < $2::timestamptz)
+            OR (
+              ct.kind = 'meal'
+              AND ((ct.for_date + COALESCE(NULLIF(ct.metadata ->> 'end', '')::time, (ct.due_at AT TIME ZONE COALESCE(NULLIF(m.timezone, ''), 'Asia/Kolkata'))::time + interval '60 minutes'))
+                   AT TIME ZONE COALESCE(NULLIF(m.timezone, ''), 'Asia/Kolkata')) <= $2::timestamptz
+            )
+          )`,
+      [memberId, ts],
+    ).catch(() => {});
   }
 
   async findContactById(memberId, client = this.pool) {

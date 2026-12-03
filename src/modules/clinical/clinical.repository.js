@@ -242,17 +242,34 @@ export class ClinicalRecordRepository {
 
   async createClinicalRecord(patientId, record) {
     return withTransaction(this.pool, async (client) => {
+      const detailsObj = record.details ?? {};
+      const supplyObj = detailsObj.supply ?? {};
+      const prescObj = detailsObj.prescription ?? {};
+      const unitsPerPack = record.unitsPerPack ?? supplyObj.unitsPerPack ?? null;
+      const prescribedQuantity = record.prescribedQuantity ?? prescObj.prescribedQuantity ?? null;
+      const remainingUnits = record.remainingUnits ?? supplyObj.remaining ?? null;
+      const unitLabel = record.unitLabel ?? supplyObj.unit ?? null;
+      const durationDays = record.durationDays ?? prescObj.durationDays ?? null;
+      const courseType = record.courseType ?? prescObj.courseType ?? null;
+
       const res = await client.query(
         `INSERT INTO clinical_records (
           patient_id, record_type, name, code_system, code, status, severity,
           value_num, value_text, unit, ref_low, ref_high, interpretation,
-          dose, frequency, route, start_at, end_at, details, source,
+          dose, frequency, route,
+          units_per_pack, prescribed_quantity, remaining_units, unit_label, duration_days, course_type,
+          start_at, end_at, details, source,
           document_id, provenance_id, confidence, verification_status, verified_at
         ) VALUES (
           $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
-          $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25
+          $14, $15, $16,
+          $17, $18, $19, $20, $21, $22,
+          $23, $24, $25, $26, $27, $28, $29, $30, $31
         ) RETURNING id, patient_id AS "patientId", record_type AS "recordType",
                     name, code, status, severity, dose, frequency, route,
+                    units_per_pack AS "unitsPerPack", prescribed_quantity AS "prescribedQuantity",
+                    remaining_units::float8 AS "remainingUnits", unit_label AS "unitLabel",
+                    duration_days AS "durationDays", course_type AS "courseType",
                     start_at AS "startAt", created_at AS "createdAt"`,
         [
           patientId,
@@ -271,9 +288,15 @@ export class ClinicalRecordRepository {
           record.dose ?? null,
           record.frequency ?? null,
           record.route ?? null,
+          unitsPerPack,
+          prescribedQuantity,
+          remainingUnits,
+          unitLabel,
+          durationDays,
+          courseType,
           record.startAt ?? new Date(),
           record.endAt ?? null,
-          JSON.stringify(record.details ?? {}),
+          JSON.stringify(detailsObj),
           record.source ?? 'manual',
           record.documentId ?? null,
           record.provenanceId ?? null,

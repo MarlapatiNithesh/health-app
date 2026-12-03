@@ -193,14 +193,20 @@ export class GuardianService {
     await this.medicationRepo.ensureDoses(memberId, date, date, timeZone);
     const meds = await this.medicationRepo.listMedications(memberId, at);
     const hour = Number(new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', hourCycle: 'h23' }).format(at));
-    const [triggers, latest, totals, meals, tasks, lastMove] = await Promise.all([
+    const [triggers, latest, totals, meals, tasks, lastMove, loginWindow] = await Promise.all([
       this.#triggers(memberId),
       this.vitalsRepo.getLatest(memberId, SOURCE_TAIL, { source: 'any' }),
       this.vitalsRepo.getDayTotalsForMetrics(memberId, date, ['hydration']),
       this.nutritionRepo.listMealsForDate(memberId, date),
       this.taskRepo.listTasksForDate(memberId, date),
       this.vitalsRepo.getLastStepsAt(memberId, new Date(at.getTime() - 24 * 3_600_000)),
+      this.caregiverRepo.pool.query(
+        `SELECT last_login_at AS "lastLoginAt", created_at AS "createdAt" FROM members WHERE id = $1`,
+        [memberId],
+      ).then((r) => r.rows[0] ?? null).catch(() => null),
     ]);
+    const loginAt = loginWindow?.lastLoginAt ? new Date(loginWindow.lastLoginAt) : null;
+    const loginSameDay = Boolean(loginAt && localDate(timeZone, loginAt) === date);
     const by = Object.fromEntries(triggers.map((t) => [t.key, t]));
     const breached = [];
     const flag = (key, detail, subject = null) => by[key].enabled && breached.push({ key, title: by[key].title, plainTitle: by[key].plainTitle, detail, subject });
@@ -211,11 +217,13 @@ export class GuardianService {
     if (spo2 && spo2.value < 90 && at - new Date(spo2.recordedAt) < 6 * 3_600_000) flag('biometric_vitals', `Low SpO2 ${spo2.value}%`, 'spo2');
 
     const overdue = tasks.filter((t) => t.kind === 'medication' && ['pending', 'upcoming'].includes(t.status) && t.dueAt
+      && (!loginSameDay || new Date(t.dueAt) >= loginAt)
       && (at - new Date(t.dueAt)) / 60_000 >= by.missed_medication.threshold);
     for (const task of overdue) flag('missed_medication', `${task.title} overdue by ${Math.round((at - new Date(task.dueAt)) / 60_000)} minutes`, task.id);
 
     const loggedMealTypes = new Set(meals.map((m) => String(m.mealType || '').toLowerCase()));
     const overdueMeals = tasks.filter((t) => t.kind === 'meal' && ['pending', 'upcoming'].includes(t.status) && t.dueAt
+      && (!loginSameDay || new Date(t.dueAt) >= loginAt)
       && !loggedMealTypes.has(String(t.metadata?.mealType || '').toLowerCase())
       && (at - new Date(t.dueAt)) / 60_000 >= by.missed_meal.threshold);
     for (const mealTask of overdueMeals) flag('missed_meal', `${mealTask.title} not logged for ${Math.round((at - new Date(mealTask.dueAt)) / 60_000)} minutes`, mealTask.metadata?.mealType || mealTask.title);
@@ -606,7 +614,7 @@ export class GuardianService {
               memberId: guardianMemberId,
               category: 'medication_reminder',
               priority: 'high',
-              title: `💊 Low Stock: ${lm.name} (${p.patientName})`,
+              title: `💊 Refill Needed — Low Stock: ${lm.name} (${p.patientName})`,
               body: `${p.patientName}: ${lm.name} has ${lm.daysLeft <= 0 ? 'run out' : `about ${lm.daysLeft} day${lm.daysLeft === 1 ? '' : 's'} left`} (${lm.remaining ?? '?'} ${lm.unit}).`,
               actionLabel: 'Order Refill',
               sourceType: 'guardian_alert',
@@ -696,6 +704,7 @@ export class GuardianService {
       medicalFlags,
       patientDashboard,
       patientNutritionDay,
+      prescriptionDocs,
     ] = await Promise.all([
       this.getStatus(patientId).catch(() => ({ breached: [], ok: true })),
       this.medicationRepo.listDoses(patientId, today).catch(() => []),
@@ -732,6 +741,22 @@ export class GuardianService {
       this.nutritionService?.getDay
         ? this.nutritionService.getDay(patientId, today).catch(() => null)
         : Promise.resolve(null),
+      canSeeClinical
+        ? this.caregiverRepo.pool.query(
+          `SELECT id AS "documentId",
+                  COALESCE(title, original_filename) AS title,
+                  COALESCE(document_date, (uploaded_at AT TIME ZONE $2)::date)::text AS date,
+                  meta -> 'reading' AS reading,
+                  error_code AS "errorCode"
+             FROM health_documents
+            WHERE patient_id = $1
+              AND deleted_at IS NULL
+              AND (doc_type = 'prescription' OR (doc_type <> 'lab_report' AND meta ? 'reading'))
+            ORDER BY uploaded_at DESC
+            LIMIT 10`,
+          [patientId, timeZone],
+        ).then((r) => r.rows).catch(() => [])
+        : Promise.resolve([]),
     ]);
 
     const doses = dosesRaw.map((d) => doseDto(d, { timeZone, now: at }));
@@ -836,6 +861,29 @@ export class GuardianService {
 
     const allergies = medicalFlags.filter((r) => r.recordType === 'allergy').map((r) => r.name);
     const conditions = medicalFlags.filter((r) => r.recordType === 'condition').map((r) => r.name);
+    const pendingPrescriptions = canSeeClinical
+      ? (prescriptionDocs || [])
+        .map((rx) => {
+          const reading = rx.reading || {};
+          const meds = Array.isArray(reading.medicines) ? reading.medicines : [];
+          const pendingMedicines = meds.filter((m) => !m.status || m.status === 'prescribed');
+          const unclear = Array.isArray(reading.unclear) ? reading.unclear : (
+            rx.errorCode === 'vision_key_missing'
+              ? ['Handwritten medicines were not extracted automatically yet; awaiting patient confirmation in Care.']
+              : []
+          );
+          return {
+            documentId: rx.documentId ?? null,
+            title: rx.title || [reading.clinic, reading.doctorName].filter(Boolean).join(' · ') || 'Uploaded Prescription',
+            date: rx.date ?? null,
+            doctorName: reading.doctorName ?? null,
+            clinic: reading.clinic ?? null,
+            pendingMedicines,
+            unclear,
+          };
+        })
+        .filter((rx) => rx.pendingMedicines.length > 0 || rx.unclear.length > 0)
+      : [];
 
     return {
       patient: {
@@ -899,6 +947,7 @@ export class GuardianService {
         items: medications,
         lowStock: lowStockMeds,
         doses,
+        pendingPrescriptions,
         adherence: {
           taken: takenDoses.length,
           total: doses.length,

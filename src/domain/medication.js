@@ -43,15 +43,24 @@ function countRemainingSlotsToday(schedule, now, timeZone) {
   return count;
 }
 
-export function supplyInfo(details) {
+export function supplyInfo(details, row = null) {
   const schedule = Array.isArray(details?.schedule) ? details.schedule : [];
-  const remaining = isNonNegativeNumber(details?.supply?.remaining) ? details.supply.remaining : null;
+  const rowRem = row && isNonNegativeNumber(row.remainingUnits) ? row.remainingUnits : null;
+  const remaining = isNonNegativeNumber(details?.supply?.remaining) ? details.supply.remaining : rowRem;
   const perDose = isPositiveNumber(details?.supply?.perDose) ? details.supply.perDose : 1;
   const perDay = perDose * schedule.length;
+  const unitsPerPack = isPositiveNumber(details?.supply?.unitsPerPack)
+    ? details.supply.unitsPerPack
+    : (row && isPositiveNumber(row.unitsPerPack) ? row.unitsPerPack : null);
+  const prescribedQuantity = isPositiveNumber(details?.prescription?.prescribedQuantity)
+    ? details.prescription.prescribedQuantity
+    : (row && isPositiveNumber(row.prescribedQuantity) ? row.prescribedQuantity : null);
   return {
     remaining,
+    unitsPerPack,
+    prescribedQuantity,
     perDose,
-    unit: details?.supply?.unit ?? null,
+    unit: details?.supply?.unit ?? row?.unitLabel ?? null,
     daysLeft: remaining != null && perDay > 0 ? Math.floor(remaining / perDay) : null,
   };
 }
@@ -265,7 +274,7 @@ export function medicationDto(row, {
     label: medicationLabel(row),
     purpose: details.purpose ?? null,
     schedule: Array.isArray(details.schedule) ? details.schedule : [],
-    supply: supplyInfo(details),
+    supply: supplyInfo(details, row),
     tracksStock: details.noCount !== true, // drops, syrups and creams are not counted in tablets
     refillRequested,
     startedAt: row.startAt ?? null,

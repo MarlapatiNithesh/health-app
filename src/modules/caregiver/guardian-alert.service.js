@@ -72,11 +72,20 @@ export class GuardianAlertService {
       if (claim) {
         for (const guardian of reachable) {
           try {
+            const alertDay = this.now().toISOString().slice(0, 10);
             const result = await this.email.sendEmergencyAlert(guardian.email, {
               recipientName: guardian.name, patientName, symptom: `Safety alert: ${breach.title}`, mapsUrl: null,
               vitalsSummary: breach.detail, medicalSummary: '', occurredAt: 'Just now',
+              idempotencyKey: `guardian_alert:${memberId}:${triggerKeyWithSubject}:${claim.id ?? alertDay}:${guardian.email.toLowerCase()}`,
             });
-            outcomes.push({ guardianId: guardian.id, channel: 'email', status: result?.delivered ? 'sent' : 'not_configured' });
+            const status = result?.status === 'skipped_unverified'
+              ? 'skipped_unverified'
+              : result?.status === 'skipped_duplicate'
+                ? 'skipped_duplicate'
+                : result?.delivered
+                  ? 'sent'
+                  : 'not_configured';
+            outcomes.push({ guardianId: guardian.id, channel: 'email', status });
           } catch (err) {
             outcomes.push({ guardianId: guardian.id, channel: 'email', status: 'failed' });
             logger.error('[GuardianAlerts] email failed', { memberId, err: err.message });
@@ -94,7 +103,7 @@ export class GuardianAlertService {
               category: breach.key === 'low_medicine' ? 'medication_reminder' : 'safety_alert',
               priority: breach.key === 'biometric_vitals' ? 'critical' : 'high',
               title: breach.key === 'low_medicine'
-                ? `💊 Low Stock: ${breach.subject || 'Medicine'} (${patientName})`
+                ? `💊 Refill Needed — Low Stock: ${breach.subject || 'Medicine'} (${patientName})`
                 : `🛡️ ${patientName}: ${breach.plainTitle || breach.title}`,
               body: `${patientName}: ${breach.detail}`,
               actionLabel: breach.key === 'low_medicine' ? 'Order Refill' : 'View Alert',

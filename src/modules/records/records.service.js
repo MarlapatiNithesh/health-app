@@ -467,9 +467,11 @@ export class RecordsService {
       typeLabel: DOCUMENT_TYPE_LABELS[row.docType] ?? DOCUMENT_TYPE_LABELS.other,
       summary: row.summary ?? null,
       reading: row.meta?.reading ?? null,
-      needsReread: !row.meta?.reading, // saved by an older version: reading it again gives the full, correct result
+      needsReread: !row.meta?.reading && row.extractionStatus !== 'processing', // saved by an older version or failed OCR: reading it again gives the full result
       medicines: Array.isArray(row.meta?.reading?.medicines) ? row.meta.reading.medicines : [],
       extractionStatus: row.extractionStatus,
+      errorCode: row.errorCode ?? null,
+      ocrEngine: row.ocrEngine ?? null,
     };
   }
 
@@ -551,7 +553,19 @@ export class RecordsService {
     const { timeZone } = await this.#context(memberId);
     const row = await this.recordsRepo.getDocumentReading(memberId, documentId, timeZone);
     if (!row) throw new ApplicationError('Document not found', 404, 'not_found');
-    return { documentId: row.id, kind: row.docType, title: row.title, date: row.filedDate ?? row.documentDate, printedDate: row.documentDate, reading: row.reading ?? null };
+    return {
+      documentId: row.id,
+      kind: row.docType,
+      title: row.title,
+      date: row.filedDate ?? row.documentDate,
+      printedDate: row.documentDate,
+      reading: row.reading ?? null,
+      extractionStatus: row.extractionStatus ?? null,
+      summary: row.summary ?? null,
+      errorCode: row.errorCode ?? null,
+      ocrEngine: row.ocrEngine ?? null,
+      ...(row.isDuplicate ? { isDuplicate: true } : {}),
+    };
   }
 
   /**
@@ -575,7 +589,15 @@ export class RecordsService {
       if (!med) continue;
       if (item.name && item.name.trim() && item.name.trim() !== med.name) { med.name = item.name.trim().slice(0, 120); med.userCorrected = true; med.legibility = 1; }
       const current = (await this.medicationService.listMedications(memberId)).items;
-      const match = current.find((m) => key(m.name) && (key(m.name) === key(med.name) || key(m.name).includes(key(med.name)) || key(med.name).includes(key(m.name))));
+      const medKey = key(med.name);
+      const strengthKey = key(med.strength);
+      const match = (med.medicationId ? current.find((m) => m.id === med.medicationId) : null)
+        || current.find((m) => {
+          const curKey = key(m.name);
+          if (!curKey || curKey !== medKey) return false;
+          const curDoseKey = key(m.dose);
+          return !strengthKey || !curDoseKey || curDoseKey === strengthKey;
+        });
 
       if (!item.take) {
         // "not taking": it must not appear anywhere; if it was switched on before, it is stopped
@@ -600,18 +622,42 @@ export class RecordsService {
       const note = { before_meal: 'Before food', after_meal: 'After food', with_food: 'With food', empty_stomach: 'Empty stomach' }[med.mealRule];
       const schedule = times.map((time) => ({ time, ...(note ? { note } : {}) }));
       const solid = /^(tablet|capsule|tab|cap)/i.test(med.form || '');
+      const unitLabel = med.unitLabel || (/cap/i.test(med.form || '') ? 'capsule' : 'tablet');
       const daysLeft = endDay ? Math.round((new Date(`${endDay}T00:00:00Z`) - new Date(`${today}T00:00:00Z`)) / 86_400_000) + 1 : null;
-      // a course counts its own tablets (times a day x days left); otherwise the usual pack size is looked up
-      const supply = solid && n > 0 && daysLeft ? { remaining: n * daysLeft, perDose: 1, unit: 'tablet' } : undefined;
+      const unitsPerPack = solid ? (med.unitsPerPack ?? null) : null;
+      const prescribedQuantity = solid
+        ? (med.prescribedQuantity ?? (n > 0 && daysLeft ? n * daysLeft : null))
+        : null;
+      // When sheet size (unitsPerPack) was extracted automatically, start supply at sheet count (unless Rx printed an exact higher/custom qty)
+      const initialRemaining = solid
+        ? (unitsPerPack != null ? Math.max(unitsPerPack, prescribedQuantity ?? 0) : prescribedQuantity)
+        : null;
+      const supply = solid && initialRemaining != null
+        ? {
+          remaining: initialRemaining,
+          ...(unitsPerPack != null ? { unitsPerPack } : {}),
+          perDose: 1,
+          unit: unitLabel,
+          ...(med.prescribedQuantity == null && unitsPerPack != null ? { estimated: true } : {}),
+        }
+        : undefined;
       const route = /drop|ointment|cream|gel|lotion/i.test(med.form || '') ? 'topical' : /inject/i.test(med.form || '') ? 'im' : /inhal/i.test(med.form || '') ? 'inhaled' : 'oral';
       const frequency = { 0: 'as needed', 1: 'once daily', 2: 'twice daily', 3: 'three times daily', 4: 'four times daily' }[n];
 
       let saved;
       if (match) {
-        saved = (await this.medicationService.updateMedication(memberId, match.id, { ...(schedule.length ? { schedule } : {}), ...(supply ? { supply } : {}), ...(endDay ? { endsOn: endDay } : {}) })).medication;
+        saved = (await this.medicationService.updateMedication(memberId, match.id, {
+          ...(schedule.length ? { schedule } : {}),
+          ...(supply ? { supply } : {}),
+          ...(prescribedQuantity != null ? { prescribedQuantity } : {}),
+          ...(endDay ? { endsOn: endDay } : {}),
+        })).medication;
       } else {
         saved = (await this.medicationService.createMedication(memberId, {
           name: med.name, ...(med.strength ? { dose: med.strength } : {}), frequency, route,
+          documentId,
+          ...(unitsPerPack != null ? { unitsPerPack } : {}),
+          ...(prescribedQuantity != null ? { prescribedQuantity } : {}),
           ...(schedule.length ? { schedule } : {}), ...(supply ? { supply } : {}), ...(endDay ? { endsOn: endDay } : {}),
           ...(med.instructions ? { purpose: med.instructions.slice(0, 120) } : {}),
           startedAt: new Date(`${today}T00:00:00Z`),
@@ -659,10 +705,11 @@ export class RecordsService {
     const prescriptions = documents.filter((d) => d.meta?.reading && d.docType !== 'lab_report').map((d) => {
       const r = d.meta.reading;
       return {
-        documentId: d.id, date: d.filedDate, time: d.filedTime, printedDate: d.documentDate, doctor: r.doctorName ?? null, clinic: r.clinic ?? null,
+        documentId: d.id, title: d.title, date: d.filedDate, time: d.filedTime, printedDate: d.documentDate, doctor: r.doctorName ?? null, clinic: r.clinic ?? null,
         patient: { name: r.patientName ?? null, age: r.patientAge ?? null, sex: r.patientSex ?? null },
         vitals: r.vitals ?? null, complaints: r.complaints ?? [], history: r.history ?? [], diagnoses: r.diagnoses ?? [],
         testsAdvised: r.testsAdvised ?? [], advice: r.advice ?? [], plan: r.plan ?? null, followUp: r.followUp ?? null,
+        unclear: r.unclear ?? [],
         medicines: (r.medicines ?? []).map((m) => this.#medicineLine(m, activeIds, activeById)),
       };
     });

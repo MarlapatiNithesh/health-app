@@ -46,26 +46,34 @@ export function LogVitalsModal({ isOpen, onClose, initialType = 'glucose', onSav
     const advice = [];
     const saved = {};
     try {
+      const jobs = [];
       if (hasGlucose) {
-        const res = await api.logVitalReading({
-          metric: 'blood_glucose',
-          value: Number(glucose),
-          unit: 'mg/dL',
-          context: GLUCOSE_CONTEXT[context] || 'other',
-        });
-        saved.glucose = glucose;
-        if (res?.advice?.message) advice.push(res.advice.message);
+        jobs.push(
+          api.logVitalReading({
+            metric: 'blood_glucose',
+            value: Number(glucose),
+            unit: 'mg/dL',
+            context: GLUCOSE_CONTEXT[context] || 'other',
+          }).then((res) => {
+            saved.glucose = glucose;
+            if (res?.advice?.message) advice.push(res.advice.message);
+          }),
+        );
       }
       if (hasPressure) {
-        const res = await api.logVitalReading({
-          metric: 'blood_pressure',
-          systolic: Number(systolic),
-          diastolic: Number(diastolic),
-        });
-        saved.systolic = systolic;
-        saved.diastolic = diastolic;
-        if (res?.advice?.message) advice.push(res.advice.message);
+        jobs.push(
+          api.logVitalReading({
+            metric: 'blood_pressure',
+            systolic: Number(systolic),
+            diastolic: Number(diastolic),
+          }).then((res) => {
+            saved.systolic = systolic;
+            saved.diastolic = diastolic;
+            if (res?.advice?.message) advice.push(res.advice.message);
+          }),
+        );
       }
+      await Promise.all(jobs);
     } catch (err) {
       // Whatever was already saved stays saved; tell the person what did not go through.
       setError(err?.message || 'Could not save the reading. Please try again.');

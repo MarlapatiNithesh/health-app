@@ -2,11 +2,13 @@ import { parseReferenceRange, parseReportDate, reportTitle } from '../../util/re
 import path from 'node:path';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
+import { inflateRawSync, inflateSync } from 'node:zlib';
 import { logger } from '../../logger.js';
 import { DocumentMapper } from './document.mapper.js';
 import { globalS3Storage } from '../../integrations/storage/s3.storage.js';
 import { globalGeminiClient } from '../../integrations/ai/gemini.client.js';
 import { globalDocumentReader } from '../../integrations/ai/document-reader.client.js';
+import { MedicineVisionClient } from '../../integrations/ai/medicine-vision.client.js';
 import { enqueueBackground } from '../../workers/worker.js';
 import { ApplicationError } from '../../errors/application-error.js';
 
@@ -21,6 +23,7 @@ export class DocumentService {
     s3Storage = globalS3Storage,
     geminiClient = globalGeminiClient,
     reader = globalDocumentReader,
+    medicineVision = new MedicineVisionClient(),
     uploadDir = './uploads/documents',
     confidenceAutoCommit = 0.85,
     confidenceUserConfirm = 0.60,
@@ -32,6 +35,7 @@ export class DocumentService {
     this.s3Storage = s3Storage;
     this.geminiClient = geminiClient;
     this.reader = reader;
+    this.medicineVision = medicineVision;
     this.uploadDir = uploadDir;
     this.confidenceAutoCommit = confidenceAutoCommit;
     this.confidenceUserConfirm = confidenceUserConfirm;
@@ -96,12 +100,13 @@ export class DocumentService {
 
     const runExtraction = async (docId) => {
       try {
-        await this.#runExtractionPipeline(patientId, docId, file.buffer, file.mimetype || 'application/pdf', visualHash, docType, autoType);
+        return await this.#runExtractionPipeline(patientId, docId, file.buffer, file.mimetype || 'application/pdf', visualHash, docType, autoType, { isReprocess: false });
       } catch (err) {
         logger.error('Document extraction pipeline error', { documentId: docId, error: err.message });
         if (typeof this.documentRepo?.updateExtractionStatus === 'function') {
           await this.documentRepo.updateExtractionStatus(docId, 'failed', { errorCode: err.message }).catch(() => { });
         }
+        return null;
       }
     };
 
@@ -121,7 +126,18 @@ export class DocumentService {
       return { ...queuedDto, processingInBackground: true };
     }
 
-    await runExtraction(document.id);
+    const extractResult = await runExtraction(document.id);
+    if (extractResult?.duplicateOfDocumentId) {
+      const existingDup = await this.documentRepo.findDocumentById(patientId, extractResult.duplicateOfDocumentId);
+      if (existingDup) {
+        return DocumentMapper.toDto({
+          ...existingDup,
+          isDuplicate: true,
+          duplicateAction: 'kept_existing',
+          changeClassification: 'EXACT_DUPLICATE',
+        });
+      }
+    }
 
     const refreshed = await this.documentRepo.findDocumentById(patientId, document.id);
     return refreshed || DocumentMapper.toDto({
@@ -172,34 +188,281 @@ export class DocumentService {
   #extractTextFromPdf(buffer) {
     if (!buffer || buffer.length === 0) return '';
     try {
+      const collectFromSource = (src) => {
+        const pieces = [];
+        const tjRegex = /\(([^)]+)\)\s*Tj/g;
+        let match;
+        while ((match = tjRegex.exec(src)) !== null) {
+          if (match[1]) pieces.push(match[1]);
+        }
+        const tjArrayRegex = /\[(.*?)\]\s*TJ/g;
+        while ((match = tjArrayRegex.exec(src)) !== null) {
+          const inner = match[1];
+          const innerPieces = inner.match(/\(([^)]+)\)/g);
+          if (innerPieces) {
+            pieces.push(innerPieces.map((p) => p.slice(1, -1)).join(''));
+          }
+        }
+        return pieces;
+      };
+
       const raw = buffer.toString('latin1');
-      const textPieces = [];
-      const tjRegex = /\(([^)]+)\)\s*Tj/g;
-      let match;
-      while ((match = tjRegex.exec(raw)) !== null) {
-        if (match[1]) textPieces.push(match[1]);
-      }
-      const tjArrayRegex = /\[(.*?)\]\s*TJ/g;
-      while ((match = tjArrayRegex.exec(raw)) !== null) {
-        const inner = match[1];
-        const innerPieces = inner.match(/\(([^)]+)\)/g);
-        if (innerPieces) {
-          textPieces.push(innerPieces.map(p => p.slice(1, -1)).join(''));
+      const textPieces = collectFromSource(raw);
+
+      // Also inflate FlateDecode text streams inside PDFs
+      const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+      let sm;
+      while ((sm = streamRegex.exec(raw)) !== null) {
+        const chunk = Buffer.from(sm[1], 'latin1');
+        if (chunk.length > 4_000_000) continue;
+        let inflated = null;
+        try { inflated = inflateSync(chunk); } catch {
+          try { inflated = inflateRawSync(chunk); } catch { inflated = null; }
+        }
+        if (inflated) {
+          textPieces.push(...collectFromSource(inflated.toString('latin1')));
         }
       }
+
       return textPieces.join(' ').replace(/\\[nrtbf]/g, ' ').replace(/\s+/g, ' ').trim();
     } catch {
       return '';
     }
   }
 
-  #computeContentFingerprint(entities = [], normalizedText = '') {
-    const sortedTokens = entities
-      .map((e) => `${e.fieldName}:${(e.normalizedValue || e.rawValue || '').toLowerCase().trim()}`)
-      .sort()
-      .join('|');
-    const input = sortedTokens.length > 5 ? sortedTokens : normalizedText;
-    return createHash('sha256').update(input).digest('hex');
+  #extractEmbeddedImagesFromPdf(buffer, maxImages = 3) {
+    if (!buffer || buffer.length === 0) return [];
+    const images = [];
+    let offset = 0;
+    while (images.length < maxImages) {
+      const start = buffer.indexOf(Buffer.from([0xFF, 0xD8, 0xFF]), offset);
+      if (start === -1) break;
+      const end = buffer.indexOf(Buffer.from([0xFF, 0xD9]), start + 3);
+      if (end === -1) break;
+      const slice = buffer.subarray(start, end + 2);
+      if (slice.length > 1024) {
+        images.push(slice);
+      }
+      offset = end + 2;
+    }
+    return images;
+  }
+
+  async #runTesseractOnImages(buffers) {
+    if (!Array.isArray(buffers) || buffers.length === 0) return '';
+    const { createWorker } = await import('tesseract.js');
+    const worker = await createWorker('eng', 1, {
+      cachePath: path.join(os.tmpdir(), 'fitsure-tessdata'),
+      errorHandler: (err) => logger.warn('Tesseract worker error', { error: err?.message }),
+    });
+    try {
+      const texts = [];
+      for (const buf of buffers) {
+        const ret = await worker.recognize(buf);
+        if (ret?.data?.text) texts.push(ret.data.text);
+      }
+      return texts.join('\n').trim();
+    } finally {
+      await worker.terminate().catch(() => { });
+    }
+  }
+
+  async #enrichMedicineSheetCounts(reading) {
+    const meds = Array.isArray(reading?.medicines) ? reading.medicines : [];
+    if (!meds.length) return;
+
+    const unitForForm = (form) => {
+      const f = String(form || '').toLowerCase();
+      if (f.includes('cap')) return 'capsule';
+      if (f.includes('drop')) return 'drops';
+      if (f.includes('syrup') || f.includes('susp') || f.includes('liquid')) return 'ml';
+      if (f.includes('inhal')) return 'puff';
+      if (f.includes('sachet') || f.includes('powder')) return 'sachet';
+      if (f.includes('tab')) return 'tablet';
+      return 'tablet';
+    };
+
+    const lookupDbPack = async (name) => {
+      const pool = this.clinicalRepo?.pool ?? this.documentRepo?.pool;
+      if (!pool || !name) return null;
+      try {
+        const clean = String(name).trim().toLowerCase();
+        const { rows } = await pool.query(
+          `SELECT units_per_pack, unit_label
+             FROM indian_medicines
+            WHERE lower(generic_name) = $1
+               OR EXISTS (SELECT 1 FROM unnest(brand_names) b WHERE lower(b) = $1 OR lower(b) LIKE $2)
+            LIMIT 1`,
+          [clean, `%${clean}%`],
+        );
+        return rows[0]?.units_per_pack ? { count: Number(rows[0].units_per_pack), unit: rows[0].unit_label } : null;
+      } catch {
+        return null;
+      }
+    };
+
+    await Promise.all(meds.map(async (m) => {
+      const solid = /^(tablet|capsule|tab|cap)/i.test(m.form || '') || !m.form || m.form === 'other';
+      m.unitLabel = m.unitLabel || unitForForm(m.form);
+      if (m.prescribedQuantity == null && solid && m.timesPerDay > 0 && m.durationDays > 0) {
+        m.prescribedQuantity = Math.round(m.timesPerDay * m.durationDays);
+      }
+      if (!solid || m.unitsPerPack != null) return;
+
+      const dbPack = await lookupDbPack(m.name);
+      if (dbPack?.count) {
+        m.unitsPerPack = dbPack.count;
+        if (dbPack.unit) m.unitLabel = dbPack.unit;
+        return;
+      }
+
+      if (this.medicineVision?.configured) {
+        try {
+          const res = await this.medicineVision.packSize({ name: m.name, dose: m.strength || '', form: m.form || 'tablet' });
+          if (res?.known && res.packSize) {
+            m.unitsPerPack = Math.round(res.packSize);
+          }
+        } catch {
+          // leave null when unknown; never invent dummy counts
+        }
+      }
+    }));
+  }
+
+  #buildPrescriptionSignature(reading, entities = []) {
+    if (reading?.medicines?.length) {
+      const medsSig = reading.medicines
+        .map((m) => [
+          String(m.name || '').toLowerCase().replace(/[^a-z0-9]/g, ''),
+          String(m.strength || '').toLowerCase().replace(/[^a-z0-9]/g, ''),
+          String(m.dosePattern || m.timesPerDay || '').toLowerCase().replace(/[^a-z0-9]/g, ''),
+          String(m.durationDays || ''),
+        ].join(':'))
+        .sort()
+        .join('|');
+      const testsSig = (reading.testsAdvised || []).map((t) => String(t).toLowerCase().replace(/[^a-z0-9]/g, '')).sort().join('|');
+      const doctorSig = String(reading.doctorName || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const dateSig = String(reading.documentDate || '');
+      return createHash('sha256').update(`rx:${medsSig}::${testsSig}::${doctorSig}::${dateSig}`).digest('hex');
+    }
+    if (entities.length > 0) {
+      const entSig = entities
+        .map((e) => `${e.fieldName}:${(e.normalizedValue || e.rawValue || '').toLowerCase().trim()}`)
+        .sort()
+        .join('|');
+      return createHash('sha256').update(`ent:${entSig}`).digest('hex');
+    }
+    return null;
+  }
+
+  #computeContentFingerprint(entities = [], normalizedText = '', reading = null) {
+    const rxSig = this.#buildPrescriptionSignature(reading, entities);
+    if (rxSig) return rxSig;
+    return createHash('sha256').update(normalizedText || '').digest('hex');
+  }
+
+  #buildFallbackReading(extractedText = '', entities = [], docType = 'prescription', { ocrEngine = 'tesseract.js', visionConfigured = false } = {}) {
+    const cleanLines = String(extractedText || '')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+
+    const cleanDoctorName = (raw) => {
+      if (!raw) return null;
+      const stripped = String(raw).replace(/^[\s*•\-:|]+/, '').trim();
+      const m = stripped.match(/\bDr\.?\s+([A-Z][a-zA-Z]{1,20}(?:\s+[A-Z][a-zA-Z]{1,20}|\s+[A-Z]\.?){0,3})/);
+      if (m) return `Dr. ${m[1].replace(/\s+/g, ' ').trim()}`;
+      return stripped.replace(/[^a-zA-Z.\s]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) || null;
+    };
+    const cleanHospitalName = (raw) => {
+      if (!raw) return null;
+      return String(raw)
+        .replace(/^[\s*•\-:|]+/, '')
+        .replace(/^(?:consultant|dept\.?\s+of|department\s+of)\s+/i, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 90) || null;
+    };
+
+    const doctorEntity = entities.find((e) => e.fieldName === 'doctor_name')?.rawValue || null;
+    const doctorLine = cleanDoctorName(doctorEntity || cleanLines.find((l) => /^[\s*•\-:|]*dr\.?\s+[a-z]/i.test(l)));
+    const hospitalEntity = entities.find((e) => e.fieldName === 'hospital_name')?.rawValue || null;
+    const hospitalLine = cleanHospitalName(hospitalEntity || cleanLines.find((l) => /\b(?:hospital|clinic|medical\s+cent(?:er|re)|medanta|apollo|aiims|fortis)\b/i.test(l)));
+    const dateEntity = entities.find((e) => e.fieldName === 'date')?.rawValue || null;
+
+    const medicines = [];
+    const medEntities = entities.filter((e) => e.fieldName === 'medication_name');
+    for (let i = 0; i < medEntities.length; i += 1) {
+      const m = medEntities[i];
+      const idx = entities.indexOf(m);
+      const nextMedIdx = i + 1 < medEntities.length ? entities.indexOf(medEntities[i + 1]) : entities.length;
+      const nearby = entities.slice(idx + 1, nextMedIdx);
+      const dose = nearby.find((f) => f.fieldName === 'dose')?.rawValue ?? null;
+      const freq = nearby.find((f) => f.fieldName === 'frequency')?.rawValue ?? null;
+      medicines.push({
+        name: m.normalizedValue || m.rawValue,
+        strength: dose,
+        form: 'tablet',
+        timesPerDay: /bd|twice/i.test(freq || '') ? 2 : /tid|tds|thrice/i.test(freq || '') ? 3 : /od|daily/i.test(freq || '') ? 1 : null,
+        dosePattern: freq,
+        durationDays: null,
+        mealRule: 'none',
+        instructions: null,
+        legibility: 0.75,
+        usedFor: null,
+        alternatives: [],
+        status: 'prescribed',
+      });
+    }
+
+    const diagnoses = [...new Set(entities.filter((e) => e.fieldName === 'diagnosis').map((e) => e.normalizedValue || e.rawValue))];
+    const labResults = [];
+    for (let i = 0; i < entities.length; i += 1) {
+      if (entities[i].fieldName === 'lab_test') {
+        const val = entities.slice(i + 1, i + 4).find((e) => e.fieldName === 'lab_value')?.rawValue ?? null;
+        const unit = entities.slice(i + 1, i + 5).find((e) => e.fieldName === 'lab_unit')?.rawValue ?? null;
+        const ref = entities.slice(i + 1, i + 6).find((e) => e.fieldName === 'lab_reference')?.rawValue ?? null;
+        labResults.push({ name: entities[i].normalizedValue || entities[i].rawValue, value: val, unit, referenceRange: ref });
+      }
+    }
+
+    const unclear = [];
+    if (docType === 'prescription' && medicines.length === 0) {
+      unclear.push(
+        visionConfigured
+          ? 'Handwritten medicine lines could not be read clearly. Try a brighter, closer photo or add medicines manually in Care.'
+          : 'Printed details were saved. Handwritten medicines could not be read automatically — tap Add medicine in Care to add them.',
+      );
+    }
+
+    if (!doctorLine && !hospitalLine && medicines.length === 0 && labResults.length === 0 && diagnoses.length === 0 && cleanLines.length === 0) {
+      return null;
+    }
+
+    return {
+      version: 1,
+      documentType: docType,
+      clinic: hospitalLine,
+      doctorName: doctorLine,
+      doctorRegNo: null,
+      patientName: null,
+      patientAge: null,
+      patientSex: null,
+      documentDate: dateEntity,
+      vitals: null,
+      complaints: [],
+      history: [],
+      diagnoses,
+      testsAdvised: [],
+      labResults,
+      medicines,
+      advice: [],
+      plan: null,
+      followUp: null,
+      unclear,
+      model: ocrEngine,
+      readAt: new Date().toISOString(),
+    };
   }
 
   #generateClinicalSummary(docType, entities = []) {
@@ -259,20 +522,34 @@ export class DocumentService {
     return chunks;
   }
 
-  async #runExtractionPipeline(patientId, documentId, buffer, mimeType, visualHash, docTypeGiven = 'lab_report', autoType = false) {
+  async #runExtractionPipeline(patientId, documentId, buffer, mimeType, visualHash, docTypeGiven = 'lab_report', autoType = false, { isReprocess = false } = {}) {
     if (typeof this.documentRepo?.updateExtractionStatus === 'function') {
       await this.documentRepo.updateExtractionStatus(documentId, 'processing');
     }
 
     let extractedText = '';
-    const isMultimodal = mimeType?.startsWith('image/') || mimeType === 'application/pdf' || mimeType?.includes('pdf');
-    let ocrEngine = isMultimodal ? 'gemini_vision' : 'raw_text';
+    const isPdf = mimeType === 'application/pdf' || mimeType?.includes('pdf');
+    const isImage = mimeType?.startsWith('image/');
+    const isMultimodal = isImage || isPdf;
+    const visionConfigured = Boolean(this.reader?.configured || this.geminiClient?.apiKey);
+    let ocrEngine = isMultimodal ? 'unavailable' : 'raw_text';
+
+    const looksLikePrintableText = (buf) => {
+      if (!buf || buf.length === 0) return false;
+      const sample = buf.slice(0, Math.min(buf.length, 256));
+      if (sample.slice(0, 5).toString('latin1').startsWith('%PDF-')) return false;
+      let printable = 0;
+      for (const b of sample) {
+        if (b === 9 || b === 10 || b === 13 || (b >= 32 && b <= 126)) printable += 1;
+      }
+      return printable / sample.length >= 0.85;
+    };
 
     // One careful read of the whole paper (handwriting included): what it is, the tests advised, each medicine with its own dose
     let reading = null;
     if (isMultimodal && this.reader?.configured) {
       try {
-        reading = await this.reader.read({ buffer, mimeType: mimeType?.includes('pdf') ? 'application/pdf' : mimeType });
+        reading = await this.reader.read({ buffer, mimeType: isPdf ? 'application/pdf' : mimeType });
       } catch (readErr) {
         logger.warn('Document reader failed, falling back to plain text reading', { documentId, error: readErr.message });
       }
@@ -285,74 +562,112 @@ export class DocumentService {
       } else if (isMultimodal) {
         extractedText = await this.geminiClient.transcribeImage(
           buffer,
-          mimeType?.includes('pdf') ? 'application/pdf' : mimeType
+          isPdf ? 'application/pdf' : mimeType
         );
         if (extractedText) {
           ocrEngine = 'gemini_vision';
-        } else if (mimeType?.includes('pdf')) {
+        } else if (isPdf) {
           const pdfStreamText = this.#extractTextFromPdf(buffer);
-          if (pdfStreamText && pdfStreamText.length > 5) {
+          if (pdfStreamText && pdfStreamText.length > 15) {
             extractedText = pdfStreamText;
             ocrEngine = 'pdf_stream_extractor';
           } else {
-            extractedText = buffer.toString('utf8');
-          }
-        } else if (mimeType?.startsWith('image/')) {
-          try {
-            const { createWorker } = await import('tesseract.js');
-            const worker = await createWorker('eng', 1, {
-              cachePath: path.join(os.tmpdir(), 'fitsure-tessdata'),
-              errorHandler: (err) => logger.warn('Tesseract worker error', { error: err?.message }),
-            });
-            try {
-              const ret = await worker.recognize(buffer);
-              extractedText = ret?.data?.text || '';
-              ocrEngine = 'tesseract.js';
-            } finally {
-              // Always release the worker thread, including when recognition fails on a corrupt image.
-              await worker.terminate().catch(() => { });
+            const embeddedImages = this.#extractEmbeddedImagesFromPdf(buffer, 3);
+            if (embeddedImages.length > 0) {
+              const tessText = await this.#runTesseractOnImages(embeddedImages);
+              if (tessText) {
+                extractedText = tessText;
+                ocrEngine = 'tesseract.js';
+              }
             }
-          } catch (tessErr) {
-            logger.warn('Tesseract OCR fallback failed', { error: tessErr.message });
-            extractedText = buffer.toString('utf8');
+            if (!extractedText && looksLikePrintableText(buffer)) {
+              extractedText = buffer.toString('utf8');
+              ocrEngine = 'raw_text';
+            }
           }
-        } else {
-          extractedText = buffer.toString('utf8');
+        } else if (isImage) {
+          const tessText = await this.#runTesseractOnImages([buffer]);
+          if (tessText) {
+            extractedText = tessText;
+            ocrEngine = 'tesseract.js';
+          } else if (looksLikePrintableText(buffer)) {
+            extractedText = buffer.toString('utf8');
+            ocrEngine = 'raw_text';
+          }
         }
       } else {
         extractedText = buffer.toString('utf8');
       }
     } catch (ocrErr) {
       logger.warn('OCR extraction fallback used', { error: ocrErr.message });
-      extractedText = buffer.toString('utf8');
+      if (!isMultimodal || looksLikePrintableText(buffer)) {
+        extractedText = buffer.toString('utf8');
+      }
     }
 
-    const normalizedText = extractedText.toLowerCase().replace(/[^a-z0-9]/g, ' ').replace(/\s+/g, ' ').trim();
+    const normalizedText = (extractedText || '').toLowerCase().replace(/[^a-z0-9]/g, ' ').replace(/\s+/g, ' ').trim();
     const textHash = createHash('sha256').update(normalizedText).digest('hex');
 
     const entities = reading ? this.#entitiesFromReading(reading) : await this.#extractEntities(extractedText);
-    const contentFingerprint = this.#computeContentFingerprint(entities, normalizedText);
+
+    // When the person did not say what it is, the content decides: results mean a lab report, medicines a prescription.
+    const count = (name) => entities.filter((e) => e.fieldName === name).length;
+    let docType = docTypeGiven;
+    if (autoType && reading) {
+      docType = reading.documentType;
+    } else if (autoType) {
+      // plain-text fallback: results with values mean a lab report; a list of tests with no values is only advice
+      if (count('lab_value') >= 1 && count('lab_test') >= 1) docType = 'lab_report';
+      else if (count('medication_name') > 0 || count('lab_test') > 0) docType = 'prescription';
+      else if (/discharge/i.test(extractedText)) docType = 'discharge_summary';
+      else if (count('diagnosis') + count('clinical_finding') > 0) docType = 'doctor_note';
+    }
+
+    const effectiveReading = reading || this.#buildFallbackReading(extractedText, entities, docType, { ocrEngine, visionConfigured });
+    if (effectiveReading?.medicines?.length) {
+      await this.#enrichMedicineSheetCounts(effectiveReading).catch(() => {});
+    }
+    const rxSignature = this.#buildPrescriptionSignature(effectiveReading, entities);
+    const contentFingerprint = this.#computeContentFingerprint(entities, normalizedText, effectiveReading);
+
+    const hasClinicalPayload = Boolean(
+      rxSignature
+      || (effectiveReading?.medicines?.length ?? 0) > 0
+      || (effectiveReading?.labResults?.length ?? 0) > 0
+      || entities.some((e) => ['medication_name', 'lab_test', 'lab_value', 'diagnosis'].includes(e.fieldName))
+    );
 
     let parentDocument = null;
-    if (this.documentRepo?.findNearDuplicateByContent && normalizedText.length > 20) {
-      parentDocument = await this.documentRepo.findNearDuplicateByContent(patientId, textHash);
-      if (!parentDocument && contentFingerprint) {
-        parentDocument = await this.documentRepo.findNearDuplicateByContent(patientId, contentFingerprint);
-      }
-      if (!parentDocument && this.documentRepo?.findDocumentByContentFingerprint) {
-        parentDocument = await this.documentRepo.findDocumentByContentFingerprint(patientId, contentFingerprint);
+    if (!isReprocess && (hasClinicalPayload || normalizedText.length > 20)) {
+      if (typeof this.documentRepo?.findNearDuplicateForPatient === 'function') {
+        parentDocument = await this.documentRepo.findNearDuplicateForPatient(patientId, documentId, {
+          textHash: hasClinicalPayload ? textHash : null,
+          contentFingerprint: hasClinicalPayload ? contentFingerprint : null,
+          rxSignature,
+        });
+      } else if (this.documentRepo?.findNearDuplicateByContent && normalizedText.length > 20) {
+        parentDocument = await this.documentRepo.findNearDuplicateByContent(patientId, textHash);
+        if (!parentDocument && contentFingerprint) {
+          parentDocument = await this.documentRepo.findNearDuplicateByContent(patientId, contentFingerprint);
+        }
+        if (!parentDocument && this.documentRepo?.findDocumentByContentFingerprint) {
+          parentDocument = await this.documentRepo.findDocumentByContentFingerprint(patientId, contentFingerprint);
+        }
       }
     }
 
-    if (parentDocument) {
+    if (parentDocument && parentDocument.id !== documentId) {
       const parentEntities = (parentDocument.extractions || []).map((e) => `${e.fieldName}:${e.normalizedValue}`);
       const currentEntities = entities.map((e) => `${e.fieldName}:${e.normalizedValue}`);
       const entitiesMatch = parentEntities.length > 0 && currentEntities.length === parentEntities.length &&
         currentEntities.every((item) => parentEntities.includes(item));
-      const fingerprintMatch = parentDocument.contentFingerprint && parentDocument.contentFingerprint === contentFingerprint;
+      const fingerprintMatch = Boolean(parentDocument.contentFingerprint && contentFingerprint && parentDocument.contentFingerprint === contentFingerprint);
+      const rxMatch = Boolean(rxSignature && parentDocument.meta?.reading?.rxSignature && parentDocument.meta.reading.rxSignature === rxSignature);
+      const textMatch = Boolean(hasClinicalPayload && parentDocument.contentTextHash && parentDocument.contentTextHash === textHash);
 
-      if (fingerprintMatch || entitiesMatch || parentDocument.contentTextHash === textHash) {
-        logger.info('Near-duplicate document detected (pen mark revision with identical medical content)', {
+      if (rxMatch || fingerprintMatch || entitiesMatch || textMatch) {
+        logger.info('Same-user duplicate prescription/document detected; keeping existing document', {
+          patientId,
           documentId,
           parentDocumentId: parentDocument.id,
         });
@@ -361,41 +676,27 @@ export class DocumentService {
           await this.documentRepo.updateDocumentMetadata(documentId, {
             contentFingerprint,
             visualHash,
-            changeClassification: 'VISUAL_CHANGE_ONLY',
+            changeClassification: 'EXACT_DUPLICATE',
             diffSummary: {
-              changeType: 'VISUAL_CHANGE_ONLY',
+              changeType: 'EXACT_DUPLICATE',
               parentDocumentId: parentDocument.id,
-              note: 'Handwritten pen mark or line detected; medical prescription records preserved without duplication.',
+              note: 'Duplicate document for the same user removed automatically; existing document preserved.',
             },
-            summary: parentDocument.summary || this.#generateClinicalSummary(parentDocument.docType || 'prescription', entities),
-          });
+            summary: parentDocument.summary || this.#generateClinicalSummary(parentDocument.docType || docType, entities),
+          }).catch(() => { });
         }
 
         if (typeof this.documentRepo?.updateExtractionStatus === 'function') {
           await this.documentRepo.updateExtractionStatus(documentId, 'done', {
             ocrEngine,
-            nerModel: 'medibot_revision_linked',
-          });
+            nerModel: 'medibot_dedupe_v1',
+          }).catch(() => { });
         }
-        return;
-      } else {
-        logger.info('Revised medical document version with modified clinical entities detected', {
-          documentId,
-          parentDocumentId: parentDocument.id,
-        });
 
-        if (typeof this.documentRepo?.updateDocumentMetadata === 'function') {
-          await this.documentRepo.updateDocumentMetadata(documentId, {
-            contentFingerprint,
-            visualHash,
-            changeClassification: 'NEW_VERSION',
-            diffSummary: {
-              changeType: 'NEW_VERSION',
-              parentDocumentId: parentDocument.id,
-              note: 'Handwritten modification or amended dosage detected in revised prescription.',
-            },
-          });
+        if (typeof this.documentRepo?.softDeleteDocument === 'function') {
+          await this.documentRepo.softDeleteDocument(patientId, documentId).catch(() => { });
         }
+        return { duplicateOfDocumentId: parentDocument.id };
       }
     }
 
@@ -403,7 +704,8 @@ export class DocumentService {
       await this.documentRepo.updateContentTextHash(documentId, textHash).catch(() => { });
     }
 
-    const docSummary = this.#generateClinicalSummary('prescription', entities);
+    const readingSummary = effectiveReading ? this.#readingSummary(effectiveReading, docType) : null;
+    const docSummary = readingSummary || this.#generateClinicalSummary(docType, entities);
     if (typeof this.documentRepo?.updateDocumentMetadata === 'function') {
       await this.documentRepo.updateDocumentMetadata(documentId, {
         summary: docSummary,
@@ -420,19 +722,6 @@ export class DocumentService {
         extractionModel: 'scispacy_en_core_sci_sm',
         confidence: 0.90,
       });
-    }
-
-    // When the person did not say what it is, the content decides: results mean a lab report, medicines a prescription.
-    const count = (name) => entities.filter((e) => e.fieldName === name).length;
-    let docType = docTypeGiven;
-    if (autoType && reading) {
-      docType = reading.documentType;
-    } else if (autoType) {
-      // plain-text fallback: results with values mean a lab report; a list of tests with no values is only advice
-      if (count('lab_value') >= 1 && count('lab_test') >= 1) docType = 'lab_report';
-      else if (count('medication_name') > 0 || count('lab_test') > 0) docType = 'prescription';
-      else if (/discharge/i.test(extractedText)) docType = 'discharge_summary';
-      else if (count('diagnosis') + count('clinical_finding') > 0) docType = 'doctor_note';
     }
 
     const fields = entities.map((e, idx) => ({
@@ -453,14 +742,18 @@ export class DocumentService {
     const autoCommitFields = fields.filter((f) => f.confidence >= this.confidenceAutoCommit && f.fieldName !== 'medication_name');
     // Show the report under the date printed on it, with a readable title, not the upload day and file name.
     const printedDate = parseReportDate(fields.find((f) => f.fieldName === 'date')?.rawValue, new Date());
-    const provider = fields.find((f) => f.fieldName === 'hospital_name')?.rawValue ?? null;
-    const doctor = fields.find((f) => f.fieldName === 'doctor_name')?.rawValue ?? null;
+    const provider = fields.find((f) => f.fieldName === 'hospital_name')?.rawValue ?? effectiveReading?.clinic ?? null;
+    const doctor = fields.find((f) => f.fieldName === 'doctor_name')?.rawValue ?? effectiveReading?.doctorName ?? null;
+    const storedReading = effectiveReading
+      ? { ...effectiveReading, documentType: docType, ...(rxSignature ? { rxSignature } : {}) }
+      : null;
+
     if (typeof this.documentRepo?.setDocumentMeta === 'function') {
       await this.documentRepo.setDocumentMeta(documentId, {
         title: reportTitle({ docType, provider, doctor }),
         docType: autoType ? docType : null,
         documentDate: printedDate ? printedDate.toISOString().slice(0, 10) : null,
-        ...(reading ? { reading: { ...reading, documentType: docType }, summary: this.#readingSummary(reading, docType) } : {}),
+        ...(storedReading ? { reading: storedReading, summary: docSummary } : {}),
       }).catch((err) => logger.warn('Document title skipped', { error: err.message }));
     }
     for (const f of autoCommitFields) {
@@ -490,19 +783,31 @@ export class DocumentService {
       })
     );
 
+    const needsVisionForHandwriting = !reading
+      && isMultimodal
+      && docType === 'prescription'
+      && (storedReading?.medicines?.length ?? 0) === 0;
+    const unreadable = !reading && !storedReading && normalizedText.length < 15;
+    const errorCode = needsVisionForHandwriting && !visionConfigured
+      ? 'vision_key_missing'
+      : (unreadable ? 'ocr_unreadable' : null);
+
     const finalStatus = reading
       ? 'done'
-      : (autoCommitFields.length === fields.filter((f) => f.fieldName !== 'medication_name').length && fields.length > 0 ? 'done' : 'review_needed');
+      : needsVisionForHandwriting || unreadable
+        ? 'review_needed'
+        : (autoCommitFields.length === fields.filter((f) => f.fieldName !== 'medication_name').length && fields.length > 0 ? 'done' : 'review_needed');
 
     if (typeof this.documentRepo?.updateExtractionStatus === 'function') {
       await this.documentRepo.updateExtractionStatus(documentId, finalStatus, {
         ocrEngine,
         nerModel: 'medibot_ner_v1',
+        errorCode,
       });
     }
 
     if (typeof this.clinicalRepo?.createHealthEvent === 'function') {
-      const eventType = docSummary.toLowerCase().includes('prescription') ? 'prescription' : 'lab_result';
+      const eventType = docType === 'prescription' ? 'prescription' : 'lab_result';
       await this.clinicalRepo.createHealthEvent(patientId, {
         eventType,
         eventTime: new Date(),
@@ -513,6 +818,7 @@ export class DocumentService {
         logger.warn('Health event recording skipped', { error: err.message });
       });
     }
+    return { duplicateOfDocumentId: null, status: finalStatus };
   }
 
   // The reading as plain text: it is what gets searched and compared for duplicates
@@ -570,7 +876,7 @@ export class DocumentService {
     if (!document) throw new ApplicationError('Document not found', 404, 'not_found');
     const { buffer, mimeType } = await this.getOriginalFile(patientId, documentId);
     await this.documentRepo.clearDerivedData(patientId, documentId);
-    await this.#runExtractionPipeline(patientId, documentId, buffer, mimeType || 'application/pdf', document.visualHash, document.docType, true);
+    await this.#runExtractionPipeline(patientId, documentId, buffer, mimeType || 'application/pdf', document.visualHash, document.docType, true, { isReprocess: true });
     return this.documentRepo.findDocumentById(patientId, documentId);
   }
 

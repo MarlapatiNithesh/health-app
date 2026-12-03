@@ -50,11 +50,16 @@ export class CaregiverRepository {
   }
 
   async createContact(memberId, contact, client = this.pool) {
+    const cleanEmail = contact.email ? contact.email.trim().toLowerCase() : null;
     const { rows } = await client.query(
-      `INSERT INTO care_contacts (member_id, name, role, specialty, email, phone)
-       VALUES ($1, $2, $3, $4, $5, $6)
+      `INSERT INTO care_contacts (member_id, name, role, specialty, email, phone, email_verified, email_verified_at)
+       VALUES (
+         $1, $2, $3, $4, $5, $6,
+         EXISTS (SELECT 1 FROM members WHERE email IS NOT NULL AND lower(email) = $7 AND email_verified = TRUE),
+         CASE WHEN EXISTS (SELECT 1 FROM members WHERE email IS NOT NULL AND lower(email) = $7 AND email_verified = TRUE) THEN now() ELSE NULL END
+       )
        RETURNING ${CONTACT_SELECT}`,
-      [memberId, contact.name, contact.role, contact.specialty ?? null, contact.email ?? null, contact.phone ?? null],
+      [memberId, contact.name, contact.role, contact.specialty ?? null, contact.email ?? null, contact.phone ?? null, cleanEmail],
     );
     return rows[0];
   }
@@ -69,8 +74,16 @@ export class CaregiverRepository {
 
   async listGuardians(memberId, client = this.pool) {
     const { rows } = await client.query(
-      `SELECT ${GUARDIAN_SELECT} FROM care_contacts WHERE member_id = $1 AND is_guardian
-        ORDER BY CASE access_level WHEN 'primary' THEN 0 WHEN 'clinical' THEN 1 ELSE 2 END, name`,
+      `SELECT c.id, c.name, c.role, c.relationship, c.phone, c.email,
+              c.access_level AS "accessLevel", c.alert_channels AS "alertChannels",
+              c.created_at AS "createdAt",
+              gl.guardian_member_id AS "guardianMemberId",
+              (gl.guardian_member_id IS NOT NULL) AS linked,
+              COALESCE(c.email_verified, false) OR COALESCE(gl.email_verified, false) AS "emailVerified"
+         FROM care_contacts c
+         LEFT JOIN guardian_links gl ON gl.care_contact_id = c.id AND gl.status = 'active'
+        WHERE c.member_id = $1 AND c.is_guardian
+        ORDER BY CASE c.access_level WHEN 'primary' THEN 0 WHEN 'clinical' THEN 1 ELSE 2 END, c.name`,
       [memberId],
     );
     return rows;
@@ -78,7 +91,16 @@ export class CaregiverRepository {
 
   async getGuardian(memberId, id, client = this.pool) {
     const { rows } = await client.query(
-      `SELECT ${GUARDIAN_SELECT} FROM care_contacts WHERE member_id = $1 AND id = $2 AND is_guardian`, [memberId, id],
+      `SELECT c.id, c.name, c.role, c.relationship, c.phone, c.email,
+              c.access_level AS "accessLevel", c.alert_channels AS "alertChannels",
+              c.created_at AS "createdAt",
+              gl.guardian_member_id AS "guardianMemberId",
+              (gl.guardian_member_id IS NOT NULL) AS linked,
+              COALESCE(c.email_verified, false) OR COALESCE(gl.email_verified, false) AS "emailVerified"
+         FROM care_contacts c
+         LEFT JOIN guardian_links gl ON gl.care_contact_id = c.id AND gl.status = 'active'
+        WHERE c.member_id = $1 AND c.id = $2 AND c.is_guardian`,
+      [memberId, id],
     );
     return rows[0] ?? null;
   }
@@ -119,9 +141,14 @@ export class CaregiverRepository {
       `INSERT INTO guardian_links (
          patient_id, guardian_member_id, care_contact_id, guardian_name, relationship,
          access_level, invite_email, invite_phone_e164, invite_token_hash, status,
-         alert_channels, accepted_at
+         alert_channels, accepted_at, email_verified, email_verified_at
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'active', $10, CASE WHEN $2::uuid IS NOT NULL THEN now() ELSE NULL END)
+       VALUES (
+         $1, $2, $3, $4, $5, $6, $7, $8, $9, 'active', $10,
+         CASE WHEN $2::uuid IS NOT NULL THEN now() ELSE NULL END,
+         EXISTS (SELECT 1 FROM members WHERE email IS NOT NULL AND lower(email) = $7 AND email_verified = TRUE),
+         CASE WHEN EXISTS (SELECT 1 FROM members WHERE email IS NOT NULL AND lower(email) = $7 AND email_verified = TRUE) THEN now() ELSE NULL END
+       )
        ON CONFLICT (care_contact_id) WHERE care_contact_id IS NOT NULL
        DO UPDATE SET
          guardian_member_id = COALESCE(guardian_links.guardian_member_id, EXCLUDED.guardian_member_id),
@@ -132,6 +159,8 @@ export class CaregiverRepository {
          invite_phone_e164  = COALESCE(EXCLUDED.invite_phone_e164, guardian_links.invite_phone_e164),
          alert_channels     = EXCLUDED.alert_channels,
          status             = 'active',
+         email_verified     = guardian_links.email_verified OR EXCLUDED.email_verified,
+         email_verified_at  = COALESCE(guardian_links.email_verified_at, EXCLUDED.email_verified_at),
          updated_at         = now()
        RETURNING id, guardian_member_id AS "guardianMemberId", status`,
       [
@@ -167,10 +196,15 @@ export class CaregiverRepository {
       );
       guardianRow = rows[0] ?? null;
     } else {
+      const cleanEmail = input.email ? input.email.trim().toLowerCase() : null;
       const { rows } = await client.query(
-        `INSERT INTO care_contacts (member_id, name, role, email, phone, relationship, is_guardian, access_level, alert_channels)
-         VALUES ($1, $2, 'caregiver', $3, $4, $5, TRUE, $6, $7) RETURNING ${GUARDIAN_SELECT}`,
-        [memberId, input.name, input.email ?? null, input.phone ?? null, input.relationship ?? null, input.accessLevel, input.alertChannels],
+        `INSERT INTO care_contacts (member_id, name, role, email, phone, relationship, is_guardian, access_level, alert_channels, email_verified, email_verified_at)
+         VALUES (
+           $1, $2, 'caregiver', $3, $4, $5, TRUE, $6, $7,
+           EXISTS (SELECT 1 FROM members WHERE email IS NOT NULL AND lower(email) = $8 AND email_verified = TRUE),
+           CASE WHEN EXISTS (SELECT 1 FROM members WHERE email IS NOT NULL AND lower(email) = $8 AND email_verified = TRUE) THEN now() ELSE NULL END
+         ) RETURNING ${GUARDIAN_SELECT}`,
+        [memberId, input.name, input.email ?? null, input.phone ?? null, input.relationship ?? null, input.accessLevel, input.alertChannels, cleanEmail],
       );
       guardianRow = rows[0] ?? null;
     }

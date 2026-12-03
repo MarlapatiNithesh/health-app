@@ -42,92 +42,47 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql IMMUTABLE;
 
-DO $$
-BEGIN
-  IF EXISTS (SELECT 1 FROM pg_type WHERE typname = 'vector') THEN
-    CREATE TABLE IF NOT EXISTS indian_medicines (
-      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      generic_name TEXT NOT NULL,
-      brand_names TEXT[] NOT NULL DEFAULT '{}',
-      jan_aushadhi_code TEXT,
-      jan_aushadhi_name TEXT,
-      jan_aushadhi_mrp_inr NUMERIC(8,2),
-      cdsco_schedule TEXT NOT NULL CHECK (cdsco_schedule IN ('OTC', 'Schedule H', 'Schedule H1', 'Schedule X')),
-      therapeutic_class TEXT NOT NULL,
-      atc_code VARCHAR(10),
-      line_of_treatment TEXT NOT NULL DEFAULT 'first_line',
-      timing_sig TEXT NOT NULL DEFAULT 'PC',
-      standard_duration_days INT DEFAULT 5,
-      indications TEXT[] NOT NULL DEFAULT '{}',
-      dosage_guidelines_adult TEXT NOT NULL,
-      dosage_guidelines_pediatric TEXT,
-      route TEXT NOT NULL DEFAULT 'oral',
-      contraindications TEXT[] NOT NULL DEFAULT '{}',
-      common_adverse_effects TEXT[] NOT NULL DEFAULT '{}',
-      pregnancy_category TEXT NOT NULL DEFAULT 'B',
-      red_flag_warnings TEXT,
-      clinical_embedding vector(384),
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
+CREATE TABLE IF NOT EXISTS indian_medicines (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  generic_name TEXT NOT NULL,
+  brand_names TEXT[] NOT NULL DEFAULT '{}',
+  jan_aushadhi_code TEXT,
+  jan_aushadhi_name TEXT,
+  jan_aushadhi_mrp_inr NUMERIC(8,2),
+  cdsco_schedule TEXT NOT NULL CHECK (cdsco_schedule IN ('OTC', 'Schedule H', 'Schedule H1', 'Schedule X')),
+  therapeutic_class TEXT NOT NULL,
+  atc_code VARCHAR(10),
+  line_of_treatment TEXT NOT NULL DEFAULT 'first_line',
+  timing_sig TEXT NOT NULL DEFAULT 'PC',
+  standard_duration_days INT DEFAULT 5,
+  units_per_pack INT DEFAULT 10,
+  unit_label TEXT NOT NULL DEFAULT 'tablet',
+  indications TEXT[] NOT NULL DEFAULT '{}',
+  dosage_guidelines_adult TEXT NOT NULL,
+  dosage_guidelines_pediatric TEXT,
+  route TEXT NOT NULL DEFAULT 'oral',
+  contraindications TEXT[] NOT NULL DEFAULT '{}',
+  common_adverse_effects TEXT[] NOT NULL DEFAULT '{}',
+  pregnancy_category TEXT NOT NULL DEFAULT 'B',
+  red_flag_warnings TEXT,
+  clinical_embedding vector(384),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 
-    CREATE TABLE IF NOT EXISTS clinical_disease_protocols (
-      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      disease_code VARCHAR(20) NOT NULL UNIQUE,
-      disease_name TEXT NOT NULL,
-      domain TEXT NOT NULL,
-      cardinal_symptoms TEXT[] NOT NULL DEFAULT '{}',
-      first_line_drugs TEXT[] NOT NULL DEFAULT '{}',
-      second_line_drugs TEXT[] NOT NULL DEFAULT '{}',
-      physician_dossier_drugs TEXT[] NOT NULL DEFAULT '{}',
-      home_care TEXT[] NOT NULL DEFAULT '{}',
-      ayurvedic_care TEXT[] NOT NULL DEFAULT '{}',
-      clinical_summary TEXT NOT NULL,
-      symptom_embedding vector(384),
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-  ELSE
-    CREATE TABLE IF NOT EXISTS indian_medicines (
-      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      generic_name TEXT NOT NULL,
-      brand_names TEXT[] NOT NULL DEFAULT '{}',
-      jan_aushadhi_code TEXT,
-      jan_aushadhi_name TEXT,
-      jan_aushadhi_mrp_inr NUMERIC(8,2),
-      cdsco_schedule TEXT NOT NULL CHECK (cdsco_schedule IN ('OTC', 'Schedule H', 'Schedule H1', 'Schedule X')),
-      therapeutic_class TEXT NOT NULL,
-      atc_code VARCHAR(10),
-      line_of_treatment TEXT NOT NULL DEFAULT 'first_line',
-      timing_sig TEXT NOT NULL DEFAULT 'PC',
-      standard_duration_days INT DEFAULT 5,
-      indications TEXT[] NOT NULL DEFAULT '{}',
-      dosage_guidelines_adult TEXT NOT NULL,
-      dosage_guidelines_pediatric TEXT,
-      route TEXT NOT NULL DEFAULT 'oral',
-      contraindications TEXT[] NOT NULL DEFAULT '{}',
-      common_adverse_effects TEXT[] NOT NULL DEFAULT '{}',
-      pregnancy_category TEXT NOT NULL DEFAULT 'B',
-      red_flag_warnings TEXT,
-      clinical_embedding double precision[],
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-
-    CREATE TABLE IF NOT EXISTS clinical_disease_protocols (
-      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      disease_code VARCHAR(20) NOT NULL UNIQUE,
-      disease_name TEXT NOT NULL,
-      domain TEXT NOT NULL,
-      cardinal_symptoms TEXT[] NOT NULL DEFAULT '{}',
-      first_line_drugs TEXT[] NOT NULL DEFAULT '{}',
-      second_line_drugs TEXT[] NOT NULL DEFAULT '{}',
-      physician_dossier_drugs TEXT[] NOT NULL DEFAULT '{}',
-      home_care TEXT[] NOT NULL DEFAULT '{}',
-      ayurvedic_care TEXT[] NOT NULL DEFAULT '{}',
-      clinical_summary TEXT NOT NULL,
-      symptom_embedding double precision[],
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-  END IF;
-END $$;
+CREATE TABLE IF NOT EXISTS clinical_disease_protocols (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  disease_code VARCHAR(20) NOT NULL UNIQUE,
+  disease_name TEXT NOT NULL,
+  domain TEXT NOT NULL,
+  cardinal_symptoms TEXT[] NOT NULL DEFAULT '{}',
+  first_line_drugs TEXT[] NOT NULL DEFAULT '{}',
+  second_line_drugs TEXT[] NOT NULL DEFAULT '{}',
+  physician_dossier_drugs TEXT[] NOT NULL DEFAULT '{}',
+  home_care TEXT[] NOT NULL DEFAULT '{}',
+  ayurvedic_care TEXT[] NOT NULL DEFAULT '{}',
+  clinical_summary TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_indian_medicines_generic ON indian_medicines (generic_name);
 CREATE INDEX IF NOT EXISTS idx_indian_medicines_generic ON indian_medicines (LOWER(generic_name));

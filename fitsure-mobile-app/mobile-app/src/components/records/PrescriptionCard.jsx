@@ -29,7 +29,7 @@ export function prescriptionFromReading(row) {
 
 // One prescription: what the doctor wrote, the tests advised (not results) and each medicine on its own line.
 // The person chooses which medicines they really take; only those reach My Medicines, Home and the reminders.
-export default function PrescriptionCard({ p, onChanged }) {
+export default function PrescriptionCard({ p, onChanged, onAddMedicine }) {
   const today = localDateKey();
   const unsaved = p.medicines.every((m) => !m.status || m.status === 'prescribed');
   const [editing, setEditing] = useState(unsaved);
@@ -42,6 +42,7 @@ export default function PrescriptionCard({ p, onChanged }) {
   const [statuses, setStatuses] = useState(() => p.medicines.map((m) => m.status));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [savedNotice, setSavedNotice] = useState('');
   const [again, setAgain] = useState(false);
   const [showMeds, setShowMeds] = useState(unsaved); // a saved prescription is folded: one line until tapped
   const [showTests, setShowTests] = useState(false);
@@ -57,6 +58,8 @@ export default function PrescriptionCard({ p, onChanged }) {
       })));
       setStatuses((res.medicines ?? []).map((m) => m.status));
       window.dispatchEvent(new CustomEvent(DATA_CHANGED_EVENT, { detail: { endpoint: 'documents', method: 'POST' } }));
+      window.dispatchEvent(new CustomEvent('fitsure:care-updated'));
+      setSavedNotice('Saved to My Medicines & Guardian view');
       setEditing(false);
       onChanged?.();
     } catch (err) {
@@ -162,7 +165,15 @@ export default function PrescriptionCard({ p, onChanged }) {
                       <p className="text-xs font-bold text-neutral-900 truncate">{m.name}</p>
                     )}
                     <p className="text-[10px] text-neutral-600">{[m.strength, how].filter(Boolean).join(' · ')}</p>
-                    {(count || m.usedFor) && <p className="text-[10px] text-neutral-400">{[count && `${count} ${m.form && /capsule/i.test(m.form) ? 'capsules' : 'tablets'} in total`, m.usedFor && `Usually for ${m.usedFor}`].filter(Boolean).join(' · ')}</p>}
+                    {(m.unitsPerPack || m.prescribedQuantity || count || m.usedFor) && (
+                      <p className="text-[10px] text-neutral-500">
+                        {[
+                          m.unitsPerPack && `${m.unitsPerPack} ${m.unitLabel || (m.form && /capsule/i.test(m.form) ? 'capsules' : 'tablets')} per sheet`,
+                          (m.prescribedQuantity || count) && `${m.prescribedQuantity || count} prescribed`,
+                          m.usedFor && `Usually for ${m.usedFor}`,
+                        ].filter(Boolean).join(' · ')}
+                      </p>
+                    )}
                     {!editing && statuses[i] === 'taking' && (m.takeTimes ?? []).length > 0 && (
                       <p className="text-[10px] font-bold text-emerald-800">Take at {m.takeTimes.map(to12h).join(', ')}{m.takeUntil ? ` · until ${niceDate(m.takeUntil)}` : ''}</p>
                     )}
@@ -181,6 +192,7 @@ export default function PrescriptionCard({ p, onChanged }) {
             );
           })}
 
+          {savedNotice && <p className="text-[11px] font-bold text-emerald-700">{savedNotice}</p>}
           {error && <p className="text-[11px] font-bold text-red-700">{error}</p>}
           {editing && (
             <button type="button" disabled={saving} onClick={save} className="w-full py-2.5 rounded-xl bg-[#97E432] text-neutral-950 font-black text-xs active:scale-95 transition cursor-pointer disabled:opacity-60">
@@ -189,7 +201,14 @@ export default function PrescriptionCard({ p, onChanged }) {
           )}
         </div>
       ) : (
-        <p className="text-[11px] text-neutral-500">No medicine was found on this paper.</p>
+        <div className="space-y-1.5">
+          <p className="text-[11px] text-neutral-500">No medicine was found on this paper.</p>
+          {onAddMedicine && (
+            <button type="button" onClick={onAddMedicine} className="px-3 py-1.5 rounded-xl bg-[#97E432] text-neutral-950 font-bold text-[11px] cursor-pointer">
+              Add medicine manually in Care
+            </button>
+          )}
+        </div>
       )}
 
       {(p.advice.length > 0 || p.plan || p.followUp) && (

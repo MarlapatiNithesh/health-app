@@ -23,22 +23,25 @@ CREATE TABLE IF NOT EXISTS care_tasks (
 );
 
 CREATE INDEX IF NOT EXISTS idx_care_tasks_member_date ON care_tasks USING btree (member_id, for_date, priority);
+CREATE INDEX IF NOT EXISTS idx_care_tasks_kind_status_due ON care_tasks USING btree (kind, status, due_at) WHERE status = 'pending';
 CREATE UNIQUE INDEX IF NOT EXISTS uq_care_tasks_member_source ON care_tasks USING btree (member_id, source_key) WHERE (source_key IS NOT NULL);
 
 CREATE TABLE IF NOT EXISTS care_contacts (
-  id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  member_id      UUID NOT NULL REFERENCES members(id) ON DELETE CASCADE,
-  name           TEXT NOT NULL,
-  role           TEXT NOT NULL,
-  specialty      TEXT,
-  email          TEXT,
-  phone          TEXT,
-  relationship   TEXT,
-  is_guardian    BOOLEAN DEFAULT false NOT NULL,
-  access_level   TEXT DEFAULT 'view'::text NOT NULL,
-  alert_channels TEXT[] DEFAULT '{"email"}' NOT NULL,
-  created_at     TIMESTAMPTZ DEFAULT now() NOT NULL,
-  updated_at     TIMESTAMPTZ DEFAULT now() NOT NULL
+  id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  member_id         UUID NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+  name              TEXT NOT NULL,
+  role              TEXT NOT NULL,
+  specialty         TEXT,
+  email             TEXT,
+  email_verified    BOOLEAN DEFAULT false NOT NULL,
+  email_verified_at TIMESTAMPTZ,
+  phone             TEXT,
+  relationship      TEXT,
+  is_guardian       BOOLEAN DEFAULT false NOT NULL,
+  access_level      TEXT DEFAULT 'view'::text NOT NULL,
+  alert_channels    TEXT[] DEFAULT '{"email"}' NOT NULL,
+  created_at        TIMESTAMPTZ DEFAULT now() NOT NULL,
+  updated_at        TIMESTAMPTZ DEFAULT now() NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_care_contacts_member ON care_contacts USING btree (member_id);
@@ -63,15 +66,17 @@ CREATE INDEX IF NOT EXISTS idx_record_shares_member ON record_shares USING btree
 CREATE UNIQUE INDEX IF NOT EXISTS uq_record_shares_token_hash ON record_shares USING btree (token_hash);
 
 CREATE TABLE IF NOT EXISTS alarm_settings (
-  member_id         UUID PRIMARY KEY REFERENCES members(id) ON DELETE CASCADE,
-  smart_chimes      BOOLEAN DEFAULT true NOT NULL,
-  medication_tones  JSONB DEFAULT '{}'::jsonb NOT NULL,
-  meal_windows      JSONB DEFAULT '{}'::jsonb NOT NULL,
-  hydration         JSONB DEFAULT '{}'::jsonb NOT NULL,
-  glucose_alarm     JSONB DEFAULT '{}'::jsonb NOT NULL,
-  guardian_triggers JSONB DEFAULT '{}'::jsonb NOT NULL,
-  created_at        TIMESTAMPTZ DEFAULT now() NOT NULL,
-  updated_at        TIMESTAMPTZ DEFAULT now() NOT NULL
+  member_id            UUID PRIMARY KEY REFERENCES members(id) ON DELETE CASCADE,
+  smart_chimes         BOOLEAN DEFAULT true NOT NULL,
+  medication_tones     JSONB DEFAULT '{}'::jsonb NOT NULL,
+  meal_windows         JSONB DEFAULT '{}'::jsonb NOT NULL,
+  hydration            JSONB DEFAULT '{}'::jsonb NOT NULL,
+  glucose_alarm        JSONB DEFAULT '{}'::jsonb NOT NULL,
+  guardian_triggers    JSONB DEFAULT '{}'::jsonb NOT NULL,
+  sleep_schedule       JSONB DEFAULT '{}'::jsonb NOT NULL,
+  pre_reminder_minutes INT DEFAULT 15 NOT NULL,
+  created_at           TIMESTAMPTZ DEFAULT now() NOT NULL,
+  updated_at           TIMESTAMPTZ DEFAULT now() NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS guardian_alert_log (

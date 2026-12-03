@@ -547,11 +547,72 @@ function pickIndianFoodsForSlot({ slotShare, calorieTarget, macroTargets, dietar
   return `${servings} ${primary.food.servingLabel} ${primary.food.name} + 1 ${secondary.food.servingLabel} ${secondary.food.name}`;
 }
 
+export function recommendBestDietPlan({
+  goal = null,
+  clinicalFlags = {},
+  calorieTarget = null,
+  macroTargets = null,
+  targetMode = 'auto',
+} = {}) {
+  let key = 'maintain_health';
+  let reason = 'Best match for balanced daily wellness';
+
+  if (clinicalFlags?.diabetes) {
+    key = 'diabetic';
+    reason = 'Best match for blood sugar & glycemic control';
+  } else if (clinicalFlags?.kidneyUric) {
+    key = 'kidney_uric';
+    reason = 'Best match for kidney & uric acid care';
+  } else if (clinicalFlags?.hypertension || clinicalFlags?.cholesterol) {
+    key = 'hypertension';
+    reason = 'Best match for heart & blood pressure (DASH)';
+  } else if (goal === 'weight' || goal === 'weight_loss') {
+    key = 'lean_weight_loss';
+    reason = 'Best match for your Weight Loss goal';
+  } else if (goal === 'weight_gain') {
+    key = 'weight_gain';
+    reason = 'Best match for your Weight Gain goal';
+  } else if (goal === 'muscle_gain') {
+    key = 'muscle_gain';
+    reason = 'Best match for your Muscle Gain goal';
+  } else if (goal === 'metabolic') {
+    key = 'diabetic';
+    reason = 'Best match for Blood Sugar & Metabolic Control';
+  } else if (goal === 'cardio') {
+    key = 'hypertension';
+    reason = 'Best match for Heart & Blood Pressure Care';
+  } else if (targetMode === 'manual' && calorieTarget) {
+    const pG = Number(macroTargets?.proteinG ?? 0);
+    if (calorieTarget >= 2350 && pG >= 120) {
+      key = 'muscle_gain';
+      reason = 'Best match for your high-protein manual surplus';
+    } else if (calorieTarget >= 2300) {
+      key = 'weight_gain';
+      reason = 'Best match for your manual calorie surplus';
+    } else if (calorieTarget <= 1700) {
+      key = 'lean_weight_loss';
+      reason = 'Best match for your manual calorie deficit';
+    }
+  }
+
+  const plan = THERAPEUTIC_DIET_MAP.get(key) || THERAPEUTIC_DIET_PLANS[0];
+  return {
+    key: plan.key,
+    title: plan.title,
+    shortTitle: plan.shortTitle,
+    badge: plan.badge,
+    heroImage: plan.heroImage,
+    evidenceSource: plan.evidenceSource,
+    reason,
+  };
+}
+
 /**
  * Builds the 7-node visual timeline roadmap for either a therapeutic diet preset OR manual macro targets.
  */
 export function buildDietTimelineRoadmap({
   planKey = null,
+  recommendedPlanKey = null,
   targetMode = 'auto',
   calorieTarget = null,
   macroTargets = null,
@@ -568,6 +629,7 @@ export function buildDietTimelineRoadmap({
   };
 
   const preset = planKey && planKey !== 'manual' ? THERAPEUTIC_DIET_MAP.get(planKey) : null;
+  const fallbackPreset = THERAPEUTIC_DIET_MAP.get(recommendedPlanKey || 'maintain_health') || THERAPEUTIC_DIET_MAP.get('maintain_health');
   let remKcal = Math.round(effectiveKcal);
   let remP = Math.round(effectiveMacros.proteinG);
   let remC = Math.round(effectiveMacros.carbsG);
@@ -584,20 +646,20 @@ export function buildDietTimelineRoadmap({
     const fibG = isLast ? remFib : Math.round(effectiveMacros.fiberG * bp.share);
     remKcal -= slotKcal; remP -= pG; remC -= cG; remF -= fG; remFib -= fibG;
 
-    const slotCfg = preset?.slots?.[bp.key];
+    const slotCfg = preset?.slots?.[bp.key] || fallbackPreset?.slots?.[bp.key];
     let titleText;
-    let tipText;
+    let tipText = null;
     let image = '/images/diets/dash-balanced-thali.jpg';
 
-    if (slotCfg && targetMode !== 'manual') {
+    if (slotCfg) {
       const rawPick = dietaryPreference === 'non_veg'
         ? (slotCfg.non_veg || slotCfg.egg || slotCfg.veg)
         : dietaryPreference === 'egg'
           ? (slotCfg.egg || slotCfg.veg)
           : slotCfg.veg;
       titleText = filterAllergy(rawPick, allergies);
-      tipText = slotCfg.tip;
-      image = slotCfg.image || preset.heroImage;
+      tipText = preset ? slotCfg.tip : null;
+      image = slotCfg.image || preset?.heroImage || fallbackPreset?.heroImage || image;
     } else {
       titleText = bp.key === 'early_morning'
         ? filterAllergy('Lukewarm water + 4 soaked almonds', allergies)
@@ -610,9 +672,6 @@ export function buildDietTimelineRoadmap({
             dietaryPreference,
             allergies,
           });
-      tipText = targetMode === 'manual'
-        ? `Matched to your manual ${effectiveKcal} kcal · ${effectiveMacros.proteinG}g P target`
-        : 'Portion balanced to your daily macro split';
       image = bp.key === 'breakfast' || bp.key === 'mid_morning'
         ? '/images/diets/diabetic-chilla-plate.jpg'
         : bp.key === 'dinner'

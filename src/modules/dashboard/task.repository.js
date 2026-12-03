@@ -103,36 +103,58 @@ export class TaskRepository {
 
   async ensureMealTasks(memberId, forDate, timeZone, mealWindows, client = this.pool) {
     const entries = Object.entries(mealWindows || {}).filter(([, w]) => w?.start && w?.end);
+    if (entries.length === 0) return;
+    const tz = timeZone || 'UTC';
+    const names = [];
+    const subtitles = [];
+    const starts = [];
+    const ends = [];
+    const sourceKeys = [];
+    const metas = [];
     for (const [mealType, win] of entries) {
-      const label = `${mealType[0].toUpperCase()}${mealType.slice(1)}`;
-      const sourceKey = `meal:${mealType}:${forDate}`;
-      await client.query(
-        `INSERT INTO care_tasks
-           (member_id, kind, title, subtitle, status, priority, for_date, due_at, action_label, source_key, metadata)
-         VALUES (
-           $1, 'meal', $2, $3, 'pending', 'normal', $4::date,
-           ($4::date + $5::time) AT TIME ZONE $6::text,
-           'Mark Meal Done', $7, $8::jsonb
-         )
-         ON CONFLICT (member_id, source_key) WHERE source_key IS NOT NULL DO NOTHING`,
-        [
-          memberId,
-          label,
-          win.note || `Scheduled ${win.start} – ${win.end}`,
-          forDate,
-          win.start,
-          timeZone || 'UTC',
-          sourceKey,
-          JSON.stringify({
-            taskKind: 'meal',
-            mealType,
-            start: win.start,
-            end: win.end,
-            reminderMinutesBefore: win.reminderMinutesBefore ?? 15,
-          }),
-        ],
-      );
+      names.push(`${mealType[0].toUpperCase()}${mealType.slice(1)}`);
+      subtitles.push(win.note || `Scheduled ${win.start} – ${win.end}`);
+      starts.push(win.start);
+      ends.push(win.end);
+      sourceKeys.push(`meal:${mealType}:${forDate}`);
+      metas.push(JSON.stringify({
+        taskKind: 'meal',
+        mealType,
+        start: win.start,
+        end: win.end,
+        reminderMinutesBefore: win.reminderMinutesBefore ?? 15,
+      }));
     }
+
+    // Only create pending meal slots whose window has NOT already ended before the member's
+    // signup or latest login on `forDate` (so logging in at lunch never schedules breakfast).
+    await client.query(
+      `WITH member_since AS (
+         SELECT GREATEST(
+                  CASE WHEN (created_at AT TIME ZONE $6::text)::date = $4::date THEN created_at ELSE '-infinity'::timestamptz END,
+                  CASE WHEN last_login_at IS NOT NULL AND (last_login_at AT TIME ZONE $6::text)::date = $4::date THEN last_login_at ELSE '-infinity'::timestamptz END
+                ) AS since
+           FROM members
+          WHERE id = $1
+       ),
+       slots AS (
+         SELECT t.title, t.subtitle, t.start_str, t.end_str, t.source_key, t.metadata,
+                ($4::date + t.start_str::time) AT TIME ZONE $6::text AS slot_start,
+                ($4::date + t.end_str::time) AT TIME ZONE $6::text AS slot_end,
+                COALESCE(ms.since, '-infinity'::timestamptz) AS since
+           FROM unnest($2::text[], $3::text[], $5::text[], $7::text[], $8::text[], $9::jsonb[])
+                AS t(title, subtitle, start_str, end_str, source_key, metadata)
+           LEFT JOIN member_since ms ON TRUE
+       )
+       INSERT INTO care_tasks
+         (member_id, kind, title, subtitle, status, priority, for_date, due_at, action_label, source_key, metadata)
+       SELECT $1, 'meal', s.title, s.subtitle, 'pending', 'normal', $4::date,
+              GREATEST(s.slot_start, s.since), 'Mark Meal Done', s.source_key, s.metadata
+         FROM slots s
+        WHERE s.slot_end > s.since
+       ON CONFLICT (member_id, source_key) WHERE source_key IS NOT NULL DO NOTHING`,
+      [memberId, names, subtitles, forDate, starts, tz, ends, sourceKeys, metas],
+    );
 
     // Auto-complete any pending meal tasks today whose mealType was already logged in meal_logs
     const { rows: doneRows } = await client.query(
@@ -171,9 +193,22 @@ export class TaskRepository {
 
   async listOverdueMealTasks(now, { maxAgeMinutes = 360, limit = 500 } = {}, client = this.pool) {
     const { rows } = await client.query(
-      `SELECT ct.id, ct.member_id AS "memberId", ct.title, ct.subtitle, ct.for_date::text AS "forDate",
-              ct.due_at AS "dueAt", ct.metadata,
-              m.timezone, m.full_name AS "fullName",
+      `WITH m_active AS (
+         SELECT id,
+                COALESCE(NULLIF(timezone, ''), 'Asia/Kolkata') AS tz,
+                full_name,
+                GREATEST(
+                  CASE WHEN (created_at AT TIME ZONE COALESCE(NULLIF(timezone, ''), 'Asia/Kolkata'))::date = timezone(COALESCE(NULLIF(timezone, ''), 'Asia/Kolkata'), $1::timestamptz)::date
+                       THEN created_at ELSE '-infinity'::timestamptz END,
+                  CASE WHEN last_login_at IS NOT NULL AND (last_login_at AT TIME ZONE COALESCE(NULLIF(timezone, ''), 'Asia/Kolkata'))::date = timezone(COALESCE(NULLIF(timezone, ''), 'Asia/Kolkata'), $1::timestamptz)::date
+                       THEN last_login_at ELSE '-infinity'::timestamptz END
+                ) AS active_since
+           FROM members
+          WHERE status = 'active'
+       )
+       SELECT ct.id, ct.member_id AS "memberId", ct.title, ct.subtitle, ct.for_date::text AS "forDate",
+              GREATEST(ct.due_at, m.active_since) AS "dueAt", ct.metadata,
+              m.tz AS timezone, m.full_name AS "fullName",
               a.guardian_triggers AS "guardianTriggers",
               EXISTS (
                 SELECT 1 FROM meal_logs ml
@@ -182,13 +217,14 @@ export class TaskRepository {
                    AND lower(ml.meal_type) = lower(ct.metadata ->> 'mealType')
               ) AS "alreadyLogged"
          FROM care_tasks ct
-         JOIN members m ON m.id = ct.member_id
+         JOIN m_active m ON m.id = ct.member_id
          LEFT JOIN alarm_settings a ON a.member_id = ct.member_id
         WHERE ct.kind = 'meal' AND ct.status = 'pending'
-          AND ct.due_at <= $1::timestamptz
-          AND ct.due_at > $1::timestamptz - make_interval(mins => $2::int)
-          AND m.status = 'active'
-        ORDER BY ct.due_at ASC
+          AND ct.for_date = timezone(m.tz, $1::timestamptz)::date
+          AND GREATEST(ct.due_at, m.active_since) <= $1::timestamptz
+          AND GREATEST(ct.due_at, m.active_since) > $1::timestamptz - make_interval(mins => $2::int)
+          AND ((ct.for_date + COALESCE(NULLIF(ct.metadata ->> 'end', '')::time, (ct.due_at AT TIME ZONE m.tz)::time + interval '60 minutes')) AT TIME ZONE m.tz) > m.active_since
+        ORDER BY GREATEST(ct.due_at, m.active_since) ASC
         LIMIT $3`,
       [now, maxAgeMinutes, limit],
     );

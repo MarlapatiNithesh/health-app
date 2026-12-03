@@ -334,10 +334,11 @@ export class NotificationRepository {
     );
   }
 
-  async listForMember(memberId, { status, category, limit = 50, offset = 0 } = {}) {
+  async listForMember(memberId, { status, category, includePast = false, limit = 50, offset = 0 } = {}) {
     const conditions = ['n.member_id = $1'];
     const params = [memberId];
     let idx = 2;
+    const memberTzSql = "COALESCE(NULLIF(m.timezone, ''), 'Asia/Kolkata')";
 
     if (status) {
       conditions.push(`n.status = $${idx++}`);
@@ -345,11 +346,29 @@ export class NotificationRepository {
     } else {
       conditions.push(`n.status NOT IN ('dismissed', 'suppressed', 'failed')`);
       conditions.push(`(n.scheduled_at IS NULL OR n.scheduled_at <= now())`);
+      conditions.push(`(n.expires_at IS NULL OR n.expires_at > now())`);
+      if (!includePast) {
+        conditions.push(`(
+          timezone(${memberTzSql}, n.created_at)::date = timezone(${memberTzSql}, now())::date
+          OR (
+            n.scheduled_at IS NOT NULL
+            AND timezone(${memberTzSql}, n.scheduled_at)::date = timezone(${memberTzSql}, now())::date
+          )
+          OR (
+            (n.priority = 'critical' OR n.category IN ('emergency_protocol', 'safety_alert'))
+            AND n.status NOT IN ('read', 'dismissed')
+            AND n.created_at >= now() - INTERVAL '24 hours'
+          )
+        )`);
+      }
       conditions.push(`NOT EXISTS (
         SELECT 1 FROM care_tasks ct
         WHERE n.source_type = 'care_task'
           AND ct.id::text = n.source_ref_id
-          AND ct.status IN ('done', 'skipped')
+          AND (
+            ct.status IN ('done', 'skipped')
+            OR (${!includePast ? `n.priority <> 'critical' AND ct.for_date < timezone(${memberTzSql}, now())::date` : 'false'})
+          )
       )`);
     }
     if (category) {
@@ -364,6 +383,7 @@ export class NotificationRepository {
     const { rows } = await this.pool.query(
       `SELECT n.*
        FROM notifications n
+       JOIN members m ON m.id = n.member_id
        WHERE ${conditions.join(' AND ')}
        ORDER BY n.created_at DESC
        LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
@@ -373,22 +393,36 @@ export class NotificationRepository {
   }
 
   async pollDue(limit = 100) {
+    const memberTzSql = "COALESCE(NULLIF(m.timezone, ''), 'Asia/Kolkata')";
     const { rows } = await this.pool.query(
       `SELECT n.* FROM notifications n
+       JOIN members m ON m.id = n.member_id
        WHERE n.status IN ('pending', 'deferred', 'scheduled')
          AND (n.scheduled_at IS NULL OR n.scheduled_at <= now())
          AND (n.expires_at IS NULL OR n.expires_at > now())
+         AND (
+           n.priority = 'critical'
+           OR n.category IN ('emergency_protocol', 'safety_alert')
+           OR timezone(${memberTzSql}, n.created_at)::date = timezone(${memberTzSql}, now())::date
+           OR (
+             n.scheduled_at IS NOT NULL
+             AND timezone(${memberTzSql}, n.scheduled_at)::date = timezone(${memberTzSql}, now())::date
+           )
+         )
          AND NOT EXISTS (
            SELECT 1 FROM care_tasks ct
            WHERE n.source_type = 'care_task'
              AND ct.id::text = n.source_ref_id
-             AND ct.status IN ('done', 'skipped')
+             AND (
+               ct.status IN ('done', 'skipped')
+               OR (n.priority <> 'critical' AND ct.for_date < timezone(${memberTzSql}, now())::date)
+             )
          )
        ORDER BY
          CASE n.priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END,
          n.created_at ASC
        LIMIT $1
-       FOR UPDATE SKIP LOCKED`,
+       FOR UPDATE OF n SKIP LOCKED`,
       [limit],
     );
     return rows;
@@ -475,10 +509,47 @@ export class NotificationRepository {
     return rows;
   }
 
-  async getDayStepsTotal(memberId, date) {
+  async getMemberTimezone(memberId) {
     const { rows } = await this.pool.query(
-      `SELECT COALESCE(SUM(value), 0) AS steps FROM timeseries WHERE member_id = $1 AND metric_type = 'steps' AND local_date = $2`,
-      [memberId, date]);
-    return Number(rows[0].steps);
+      `SELECT COALESCE(NULLIF(timezone, ''), 'Asia/Kolkata') AS timezone FROM members WHERE id = $1`,
+      [memberId],
+    );
+    return rows[0]?.timezone || 'Asia/Kolkata';
+  }
+
+  async suppressByIdempotencyKey(memberId, idempotencyKey, reason = 'superseded') {
+    if (!memberId || !idempotencyKey) return 0;
+    const { rowCount } = await this.pool.query(
+      `UPDATE notifications
+       SET status = 'suppressed',
+           metadata = COALESCE(metadata, '{}'::jsonb) || $3::jsonb,
+           updated_at = now()
+       WHERE member_id = $1
+         AND idempotency_key = $2
+         AND status NOT IN ('dismissed', 'suppressed')`,
+      [memberId, idempotencyKey, JSON.stringify({ suppressReason: reason })],
+    );
+    return rowCount;
+  }
+
+  async getDayMetricTotal(memberId, date, metric) {
+    const { rows } = await this.pool.query(
+      `SELECT COALESCE(max(prov_total), 0) AS total FROM (
+         SELECT provider,
+                COALESCE(
+                  max(value) FILTER (WHERE aggregation = 'daily_total'),
+                  sum(value) FILTER (WHERE aggregation <> 'daily_total')
+                ) AS prov_total
+           FROM timeseries
+          WHERE member_id = $1 AND metric_type = $2 AND local_date = $3::date
+          GROUP BY provider
+       ) x`,
+      [memberId, metric, date],
+    );
+    return Number(rows[0]?.total ?? 0);
+  }
+
+  async getDayStepsTotal(memberId, date) {
+    return this.getDayMetricTotal(memberId, date, 'steps');
   }
 }

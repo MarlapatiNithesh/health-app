@@ -1,6 +1,6 @@
 // Personalized clinical diet plan calculation from age, weight, height, gender, goal,
 // active conditions, and prescribed medicines (from clinical records / uploaded prescriptions).
-import { THERAPEUTIC_DIET_MAP, buildDietTimelineRoadmap } from './therapeutic-diets.js';
+import { THERAPEUTIC_DIET_MAP, buildDietTimelineRoadmap, recommendBestDietPlan } from './therapeutic-diets.js';
 
 const GOAL_LABELS = {
   weight: 'Weight Loss',
@@ -191,8 +191,16 @@ export function buildPersonalizedDietPlan(params = {}) {
   }
 
   const waterTargetMl = waterTargetGlasses ? waterTargetGlasses * 250 : 2000;
+  const recommendedPlan = recommendBestDietPlan({
+    goal,
+    clinicalFlags: plan.clinicalFlags,
+    calorieTarget,
+    macroTargets,
+    targetMode,
+  });
   const timelineRoadmap = buildDietTimelineRoadmap({
     planKey: preset?.key ?? null,
+    recommendedPlanKey: recommendedPlan.key,
     targetMode,
     calorieTarget,
     macroTargets,
@@ -208,7 +216,8 @@ export function buildPersonalizedDietPlan(params = {}) {
     activeDietPlanKey: preset?.key ?? null,
     activeDietPlanTitle: preset?.title ?? (targetMode === 'manual' ? 'Custom Manual Targets' : null),
     activeDietPlanBadge: preset?.badge ?? (targetMode === 'manual' ? 'Manual · Dynamic Food Match' : null),
-    heroImage: preset?.heroImage ?? null,
+    recommendedPlan,
+    heroImage: preset?.heroImage ?? recommendedPlan.heroImage ?? null,
     evidenceSource: preset?.evidenceSource ?? null,
     dietaryPreference,
     calorieTarget,
