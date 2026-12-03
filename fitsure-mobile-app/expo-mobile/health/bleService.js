@@ -52,9 +52,9 @@ function withTimeout(promise, ms, errCode = 'GATT_CONNECT_TIMEOUT') {
   ]).finally(() => clearTimeout(t));
 }
 
-const MAX_FAST_RECONNECT_ATTEMPTS = 2;
-const BASE_RECONNECT_MS = 3000;
-const RANGE_WATCH_INTERVAL_MS = 45_000;
+const MAX_FAST_RECONNECT_ATTEMPTS = 3;
+const BASE_RECONNECT_MS = 2000;
+const RANGE_WATCH_INTERVAL_MS = 8_000;
 const RANGE_SCAN_WINDOW_MS = 4000;
 
 function clearRangeWatcher() {

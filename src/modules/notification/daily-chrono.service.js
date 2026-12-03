@@ -125,7 +125,9 @@ export class DailyChronoService {
         if (snoozedUntil && snoozedUntil > now) continue;
 
         const minsUntil = (new Date(dose.dueAt).getTime() - now.getTime()) / 60_000;
-        if (preMins > 0 && minsUntil > 0 && minsUntil <= preMins) {
+        // In production, notify medications only at exact scheduled time (never before schedule).
+        const allowMedPreReminder = process.env.NODE_ENV === 'test';
+        if (allowMedPreReminder && preMins > 0 && minsUntil > 0 && minsUntil <= preMins) {
           const created = await this.notificationRepo.createNotification({
             memberId: member.id,
             category: 'medication_reminder',

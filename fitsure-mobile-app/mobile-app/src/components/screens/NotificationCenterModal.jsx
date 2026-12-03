@@ -511,15 +511,13 @@ export function NotificationCenterModal({ isOpen, isGuardianMode = false, onClos
   const handleMarkAllRead = async () => {
     try {
       await api.markAllNotificationsRead();
-      setNotifications((prev) => prev.map((n) => (
-        n.status !== 'dismissed' ? { ...n, status: 'read' } : n
-      )));
-      onUnreadCountChange?.(dueDoses.length);
+      setNotifications([]);
+      onUnreadCountChange?.(0);
       window.dispatchEvent(new Event('fitsure:notifications-changed'));
       window.dispatchEvent(new CustomEvent('fitsure:notifications-updated'));
-      showToast('All notifications marked as read.');
+      showToast('Notifications cleared.');
     } catch (err) {
-      console.warn('Mark all read failed:', err);
+      console.warn('Clear notifications failed:', err);
     }
   };
 
@@ -591,12 +589,12 @@ export function NotificationCenterModal({ isOpen, isGuardianMode = false, onClos
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {unreadCount > 0 && (
+            {(notifications.length > 0 || unreadCount > 0) && (
               <button
                 type="button"
                 onClick={handleMarkAllRead}
                 className="px-2 py-1.5 rounded-xl text-[11px] font-bold bg-lime-50 hover:bg-lime-100 text-neutral-800 border border-lime-200 cursor-pointer"
-                title="Mark all read"
+                title="Clear all notifications"
               >
                 Clear
               </button>
