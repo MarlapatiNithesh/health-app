@@ -235,9 +235,12 @@ export class NotificationRepository {
   async markAllRead(memberId) {
     const { rowCount } = await this.pool.query(
       `UPDATE notifications
-       SET status = 'read', read_at = COALESCE(read_at, now()), updated_at = now()
+       SET status = 'dismissed',
+           read_at = COALESCE(read_at, now()),
+           dismissed_at = COALESCE(dismissed_at, now()),
+           updated_at = now()
        WHERE member_id = $1
-         AND status NOT IN ('read', 'dismissed', 'suppressed', 'failed')`,
+         AND status NOT IN ('dismissed', 'suppressed', 'failed')`,
       [memberId],
     );
     return rowCount;
