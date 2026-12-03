@@ -25,7 +25,7 @@ export function AuthScreen({ onOpenScreen }) {
       }
       if (!res?.accessToken || !res?.member) throw new Error('Sign-in did not work. Please try again.');
       await loginWithToken(res.accessToken, res.member, res.refreshToken);
-      onOpenScreen?.('today');
+      // AuthContext + App.jsx useEffect automatically transition to the home tab once authenticated.
     } catch (err) {
       setError(err.message || 'Could not sign in.');
       setLoading(false);

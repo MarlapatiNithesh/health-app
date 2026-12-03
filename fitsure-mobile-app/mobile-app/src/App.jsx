@@ -548,7 +548,7 @@ export default function App() {
       case 'medibot':
       case 'more':
         // These tabs show the member's own data, so they need a real signed-in session.
-        if (!isAuthenticated) {
+        if (!isAuthenticated && !localStorage.getItem('wellness_token')) {
           setActiveScreen('auth');
           break;
         }

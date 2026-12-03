@@ -1637,10 +1637,10 @@ function Shell() {
           overScrollMode="never"
         />
 
-        {loading && !failed && (
+        {loading && !failed && !String(currentUrl || '').startsWith('file://') && (
           <View style={styles.overlay}>
-            <ActivityIndicator size="large" color="#06B6D4" />
-            <Text style={styles.overlayTitle}>Loading Fitsure…</Text>
+            <ActivityIndicator size="large" color="#84CC16" />
+            <Text style={styles.overlayTitle}>Loading FitSure…</Text>
           </View>
         )}
 
@@ -1704,18 +1704,18 @@ export default function App() {
 
 // ─── Styles ──────────────────────────────────────────────────────────────────
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: '#050811' },
+  root: { flex: 1, backgroundColor: '#FFFFFF' },
   flex: { flex: 1 },
-  web: { flex: 1, backgroundColor: '#050811' },
+  web: { flex: 1, backgroundColor: '#FFFFFF' },
   overlay: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: '#050811',
+    backgroundColor: '#FFFFFF',
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 32,
   },
   overlayTitle: {
-    color: '#F1F5F9',
+    color: '#0F172A',
     fontSize: 18,
     fontWeight: '700',
     marginTop: 16,

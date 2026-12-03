@@ -2,7 +2,9 @@
 // Connects seamlessly to backend at http://localhost:4000 (via Vite proxy or direct URL)
 import { toNative } from '../native/nativeBridge';
 
-const BASE_URL = ''; // Relative path uses Vite proxy to localhost:4000
+const BASE_URL = (typeof window !== 'undefined' && window.location?.protocol === 'file:')
+  ? 'https://health-app-4qiu.onrender.com'
+  : (import.meta.env?.VITE_API_URL || ''); // Relative path uses Vite proxy to localhost:4000
 
 let nativeScanCounter = 0;
 function nativeUploadOnce(endpoint, dataUrl, mime, filename, dishHint = '') {

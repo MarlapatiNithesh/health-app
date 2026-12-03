@@ -79,6 +79,8 @@ export const getDevServerHost = () => {
   }
 };
 
+const PROD_API_URL = 'https://health-app-4qiu.onrender.com';
+
 export const getDefaultApiHost = () => {
   const rawApiUrl = process.env.EXPO_PUBLIC_API_URL
     ? process.env.EXPO_PUBLIC_API_URL.replace(/\/+$/, '')
@@ -86,7 +88,7 @@ export const getDefaultApiHost = () => {
   if (rawApiUrl) return rawApiUrl;
   const devHost = getDevServerHost();
   if (devHost) return `http://${devHost}:4000`;
-  return isAndroid ? 'http://127.0.0.1:4000' : 'http://localhost:4000';
+  return PROD_API_URL;
 };
 
 export const buildWebCandidates = () => {
@@ -99,18 +101,12 @@ export const buildWebCandidates = () => {
   const list = [
     envWebUrl,
     envApiWebUrl,
-    isAndroid ? 'http://127.0.0.1:4000/app/' : null,
     devHost ? `http://${devHost}:4000/app/` : null,
     devMachineIp && devMachineIp !== devHost ? `http://${devMachineIp}:4000/app/` : null,
-    isAndroid ? 'http://127.0.0.1:5173/' : null,
-    devHost ? `http://${devHost}:5173/` : null,
-    devMachineIp && devMachineIp !== devHost ? `http://${devMachineIp}:5173/` : null,
-    isAndroid ? 'http://10.0.2.2:4000/app/' : null,
-    isAndroid ? 'http://10.0.2.2:5173/' : null,
-    'http://127.0.0.1:4000/app/',
+    isAndroid ? 'file:///android_asset/app/index.html' : null,
+    `${PROD_API_URL}/app/`,
+    isAndroid ? 'http://127.0.0.1:4000/app/' : null,
     'http://localhost:4000/app/',
-    'http://127.0.0.1:5173/',
-    'http://localhost:5173/',
   ];
 
   return Array.from(new Set(list.filter(Boolean)));

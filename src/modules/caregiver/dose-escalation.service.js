@@ -168,19 +168,24 @@ export class DoseEscalationService {
     return Boolean(created);
   }
 
+  /**
+   * Sends at most 2 concise meal reminders to the patient:
+   * - Reminder 1 at +60 minutes (1 hour past scheduled meal time)
+   * - Reminder 2 at +120 minutes (2 hours past scheduled meal time)
+   * Never mentions guardian alerts in patient-facing copy.
+   */
   async #remindMeal(meal, minutesOverdue) {
-    if (minutesOverdue < 0 || minutesOverdue >= 60) return false;
-    const slot = Math.floor(minutesOverdue / 20);
-    if (slot > 2) return false; // Strictly 3 reminders max: T+0m, T+20m, T+40m (then Guardian at 60m)
+    if (minutesOverdue < 60 || minutesOverdue >= 240) return false;
+    const slot = minutesOverdue >= 120 ? 2 : 1;
 
     const created = await this.notificationRepo.createNotification({
       memberId: meal.memberId,
       category: 'nutrition_reminder',
-      priority: 'high',
-      title: `Time for ${meal.title}`,
-      body: slot === 0
-        ? (meal.subtitle ?? 'Remember to eat on time and log your meal.')
-        : `Meal reminder (${slot}/2) · ${minutesOverdue} minutes past scheduled time`,
+      priority: 'normal',
+      title: `Reminder: ${meal.title}`,
+      body: slot === 1
+        ? `It's been 1 hour since ${meal.title}. Tap to log your meal when ready.`
+        : `Second reminder: ${meal.title} is still unlogged (2 hours past schedule).`,
       sourceType: 'care_task',
       sourceRefId: meal.id,
       actionLabel: 'Mark Meal Done',
