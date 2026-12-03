@@ -4,13 +4,15 @@ import { idParam, parse } from '../../validation/schemas.js';
 import { saveMealPhoto } from './meal-photo.store.js';
 import { ok } from '../../middleware/async-handler.js';
 import {
-  barcodeBody, calculateBody, dayQuery, historyQuery, mealCreateBody, mealUpdateBody, statsQuery, waterBody,
+  barcodeBody, calculateBody, dayQuery, dietPlanUpdateBody, historyQuery, mealCreateBody, mealUpdateBody, statsQuery, waterBody,
 } from './nutrition.validation.js';
 
 export class NutritionController {
   constructor(service) { this.service = service; }
 
   getDay = async (req, res) => ok(res, await this.service.getDay(req.memberId, parse(dayQuery, req.query).date));
+  listDietPlans = async (req, res) => ok(res, await this.service.listDietPlans(req.memberId));
+  saveDietPlan = async (req, res) => ok(res, await this.service.saveDietPlan(req.memberId, parse(dietPlanUpdateBody, req.body)));
   getHistory = async (req, res) => ok(res, await this.service.getHistory(req.memberId, parse(historyQuery, req.query).days));
   getStats = async (req, res) => ok(res, await this.service.getStats(req.memberId, parse(statsQuery, req.query).days));
   logMeal = async (req, res) => ok(res, await this.service.logMeal(req.memberId, parse(mealCreateBody, req.body)), 201);

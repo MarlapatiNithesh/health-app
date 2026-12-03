@@ -9,6 +9,8 @@ const PROFILE_SELECT = `
   bp_target AS "bpTarget", glucose_benchmark AS "glucoseBenchmark",
   dietary_frameworks AS "dietaryFrameworks", allergies, calorie_target AS "calorieTarget",
   water_target_glasses AS "waterTargetGlasses", macro_targets AS "macroTargets",
+  active_diet_plan_key AS "activeDietPlanKey", target_mode AS "targetMode",
+  dietary_preference AS "dietaryPreference",
   onboarding_step AS "onboardingStep", baseline_saved_at AS "baselineSavedAt", completed_at AS "completedAt"
 `;
 
@@ -20,6 +22,7 @@ const MEAL_COLUMNS = {
 const PROFILE_COLUMNS = {
   bpTarget: 'bp_target', glucoseBenchmark: 'glucose_benchmark', dietaryFrameworks: 'dietary_frameworks',
   allergies: 'allergies', calorieTarget: 'calorie_target', waterTargetGlasses: 'water_target_glasses',
+  activeDietPlanKey: 'active_diet_plan_key', targetMode: 'target_mode', dietaryPreference: 'dietary_preference',
   onboardingStep: 'onboarding_step', baselineSavedAt: 'baseline_saved_at', completedAt: 'completed_at',
 };
 
@@ -97,7 +100,8 @@ export class NutritionRepository {
       updates.push(`${column} = EXCLUDED.${column}`);
     }
     if (patch.macroTargets !== undefined) {
-      values.push(JSON.stringify(patch.macroTargets)); columns.push('macro_targets'); casts.push(`$${values.length}::jsonb`);
+      values.push(patch.macroTargets == null ? null : JSON.stringify(patch.macroTargets));
+      columns.push('macro_targets'); casts.push(`$${values.length}::jsonb`);
       updates.push('macro_targets = EXCLUDED.macro_targets');
     }
     const { rows } = await client.query(

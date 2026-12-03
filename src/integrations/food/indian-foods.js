@@ -3,7 +3,7 @@
  * aligned with ICMR-NIN Indian Food Composition Tables (IFCT) & standard home recipes.
  * Used as a regional nutrition fallback when USDA FoodData Central has no close dish match.
  */
-const INDIAN_FOODS = [
+export const INDIAN_FOODS = [
   // Flatbreads & Grains
   {
     name: 'Whole Wheat Roti / Chapati',

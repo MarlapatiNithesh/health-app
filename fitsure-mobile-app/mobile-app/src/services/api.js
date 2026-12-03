@@ -1134,6 +1134,12 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ foods }),
     }),
+  getNutritionPlans: () => request('/me/nutrition/plans'),
+  saveNutritionPlan: (data) =>
+    request('/me/nutrition/plan', {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    }),
 
   // ── Wearables & Telemetry Anomalies ──
   evaluateTelemetryAnomaly: (payload) =>
