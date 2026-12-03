@@ -1,5 +1,6 @@
 // Personalized clinical diet plan calculation from age, weight, height, gender, goal,
 // active conditions, and prescribed medicines (from clinical records / uploaded prescriptions).
+import { THERAPEUTIC_DIET_MAP, buildDietTimelineRoadmap } from './therapeutic-diets.js';
 
 const GOAL_LABELS = {
   weight: 'Weight Loss',
@@ -128,32 +129,96 @@ export function buildPersonalizedDietPlan(params = {}) {
     : null;
   const tdee = bmr ? Math.round(bmr * activity.factor) : null;
 
+  const hasManualInputs = profile?.calorieTarget != null || (profile?.macroTargets && Object.keys(profile.macroTargets).length > 0);
+  const targetMode = profile?.targetMode || (hasManualInputs ? 'manual' : 'auto');
+  const dietaryPreference = profile?.dietaryPreference || 'veg';
+  const preset = targetMode === 'preset' && profile?.activeDietPlanKey
+    ? (THERAPEUTIC_DIET_MAP.get(profile.activeDietPlanKey) || null)
+    : null;
+
+  let calorieTarget = plan.calorieTarget;
   let macroTargets = plan.macroTargets ? { ...plan.macroTargets } : null;
-  if (macroTargets && plan.calorieTarget && !profile?.macroTargets) {
+  if (targetMode === 'manual' && !calorieTarget && profile?.macroTargets) {
+    const pm = profile.macroTargets;
+    const derived = Math.round((Number(pm.proteinG || 0) * 4) + (Number(pm.carbsG || 0) * 4) + (Number(pm.fatG || 0) * 9));
+    if (derived > 0) calorieTarget = derived;
+  }
+
+  if (macroTargets && calorieTarget && targetMode === 'auto' && !profile?.macroTargets) {
     if (goal === 'weight_gain') {
-      const proteinG = Math.max(Math.round((weightKg || 65) * 1.6), Math.round((plan.calorieTarget * 0.25) / 4));
-      const fatG = Math.round((plan.calorieTarget * 0.27) / 9);
-      const carbsG = Math.max(120, Math.round((plan.calorieTarget - proteinG * 4 - fatG * 9) / 4));
+      const proteinG = Math.max(Math.round((weightKg || 65) * 1.6), Math.round((calorieTarget * 0.25) / 4));
+      const fatG = Math.round((calorieTarget * 0.27) / 9);
+      const carbsG = Math.max(120, Math.round((calorieTarget - proteinG * 4 - fatG * 9) / 4));
       macroTargets = { ...macroTargets, proteinG, fatG, carbsG };
     } else if (goal === 'maintenance' || goal === 'balanced') {
-      const proteinG = Math.max(Math.round((weightKg || 65) * 1.2), Math.round((plan.calorieTarget * 0.22) / 4));
-      const fatG = Math.round((plan.calorieTarget * 0.28) / 9);
-      const carbsG = Math.max(90, Math.round((plan.calorieTarget - proteinG * 4 - fatG * 9) / 4));
+      const proteinG = Math.max(Math.round((weightKg || 65) * 1.2), Math.round((calorieTarget * 0.22) / 4));
+      const fatG = Math.round((calorieTarget * 0.28) / 9);
+      const carbsG = Math.max(90, Math.round((calorieTarget - proteinG * 4 - fatG * 9) / 4));
       macroTargets = { ...macroTargets, proteinG, fatG, carbsG };
     }
-    macroTargets.fiberG = Math.max(macroTargets.fiberG || 25, Math.min(45, Math.round((plan.calorieTarget / 1000) * 14)));
+    macroTargets.fiberG = Math.max(macroTargets.fiberG || 25, Math.min(45, Math.round((calorieTarget / 1000) * 14)));
   }
 
   let waterTargetGlasses = plan.waterTargetGlasses;
-  if (!profile?.waterTargetGlasses && weightKg) {
+  if (targetMode !== 'manual' && !profile?.waterTargetGlasses && weightKg) {
     const activityBonusMl = activity.key === 'very_active' ? 400 : activity.key === 'active' ? 300 : activity.key === 'moderate' ? 200 : 0;
     const targetMl = Math.min(4000, Math.max(2000, Math.round(weightKg * 35 + activityBonusMl)));
     waterTargetGlasses = Math.max(8, Math.min(16, Math.round(targetMl / 250)));
   }
+
+  let sugarMaxG = plan.sugarMaxG;
+  let sodiumMaxMg = plan.sodiumMaxMg;
+  let recommendedFoods = [...(plan.recommendedFoods || [])];
+  let foodsToLimit = [...(plan.foodsToLimit || [])];
+  let prescriptionNotes = [...(plan.prescriptionNotes || [])];
+  let diseaseRules = [...(plan.diseaseRules || [])];
+  let avoidPatterns = [...(plan.avoidPatterns || [])];
+
+  if (preset) {
+    const presetTargets = preset.computeTargets({ tdee, weightKg, gender });
+    calorieTarget = presetTargets.calorieTarget;
+    macroTargets = { ...presetTargets.macroTargets };
+    waterTargetGlasses = preset.waterTargetGlasses ?? waterTargetGlasses;
+    sugarMaxG = Math.min(sugarMaxG ?? 35, preset.sugarMaxG ?? 35);
+    sodiumMaxMg = Math.min(sodiumMaxMg ?? 2300, preset.sodiumMaxMg ?? 2300);
+    recommendedFoods = [...new Set([...(preset.recommendedFoods || []), ...recommendedFoods])].slice(0, 5);
+    foodsToLimit = [...new Set([...(preset.foodsToLimit || []), ...foodsToLimit])].slice(0, 5);
+    prescriptionNotes = [...new Set([...(preset.clinicalSafetyNotes || []), ...prescriptionNotes])];
+    avoidPatterns = [...(preset.avoidPatterns || []), ...avoidPatterns];
+    if (preset.diseaseRule && !diseaseRules.some((r) => r.key === preset.diseaseRule.key)) {
+      diseaseRules = [preset.diseaseRule, ...diseaseRules];
+    }
+  }
+
   const waterTargetMl = waterTargetGlasses ? waterTargetGlasses * 250 : 2000;
+  const timelineRoadmap = buildDietTimelineRoadmap({
+    planKey: preset?.key ?? null,
+    targetMode,
+    calorieTarget,
+    macroTargets,
+    dietaryPreference,
+    allergies: plan.allergies || [],
+    mealWindows,
+  });
 
   return {
     ...plan,
+    configured: Boolean(plan.configured || calorieTarget),
+    targetMode,
+    activeDietPlanKey: preset?.key ?? null,
+    activeDietPlanTitle: preset?.title ?? (targetMode === 'manual' ? 'Custom Manual Targets' : null),
+    activeDietPlanBadge: preset?.badge ?? (targetMode === 'manual' ? 'Manual · Dynamic Food Match' : null),
+    heroImage: preset?.heroImage ?? null,
+    evidenceSource: preset?.evidenceSource ?? null,
+    dietaryPreference,
+    calorieTarget,
+    sugarMaxG,
+    sodiumMaxMg,
+    recommendedFoods,
+    foodsToLimit,
+    prescriptionNotes,
+    diseaseRules,
+    avoidPatterns,
     activityLevel: activity.key,
     activityLabel: activity.label,
     activityMultiplier: activity.factor,
@@ -163,11 +228,12 @@ export function buildPersonalizedDietPlan(params = {}) {
     waterTargetGlasses,
     waterTargetMl,
     mealSchedule: buildMealSchedule({
-      calorieTarget: plan.calorieTarget,
+      calorieTarget,
       macroTargets,
       mealWindows,
-      recommendedFoods: plan.recommendedFoods,
+      recommendedFoods,
     }),
+    timelineRoadmap,
   };
 }
 
@@ -215,7 +281,9 @@ function buildCoreDietPlan({
     calorieTarget = Math.max(minFloor, Math.round((tdee * factor) / 10) * 10);
   }
 
-  let macroTargets = profile?.macroTargets ?? null;
+  let macroTargets = (profile?.macroTargets && Object.keys(profile.macroTargets).length > 0)
+    ? profile.macroTargets
+    : null;
   if (!macroTargets && calorieTarget) {
     const proteinPerKg = goal === 'weight' ? 1.5 : age != null && age >= 60 ? 1.2 : 1.15;
     const rawProtein = weightKg ? Math.round(weightKg * proteinPerKg) : Math.round((calorieTarget * 0.24) / 4);
@@ -431,7 +499,10 @@ export function evaluateFoodForMember(meal, dietPlan) {
   const text = `${meal.title || ''} ${(meal.items || []).map((i) => i.name).join(' ')} ${meal.notes || ''}`.toLowerCase();
 
   for (const rule of (dietPlan.avoidPatterns || [])) {
-    if (rule.regex.test(text)) {
+    const re = rule?.regex instanceof RegExp
+      ? rule.regex
+      : (typeof rule?.regex === 'string' ? new RegExp(rule.regex, 'i') : null);
+    if (re && re.test(text)) {
       pushWarn('prescription_diet', `Care note: ${rule.reason}.`);
     }
   }

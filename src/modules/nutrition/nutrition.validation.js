@@ -75,3 +75,17 @@ export const barcodeBody = z.object({ code: z.string().regex(/^\d{8,14}$/, 'Barc
 export const calculateBody = z.object({
   foods: z.array(z.object({ name: text(120), grams: z.number().min(1).max(3000) }).strict()).min(1).max(20),
 }).strict();
+
+export const dietPlanUpdateBody = z.object({
+  mode: z.enum(['preset', 'manual', 'auto']).default('preset'),
+  planKey: z.string().trim().min(1).max(40).nullable().optional(),
+  dietaryPreference: z.enum(['veg', 'egg', 'non_veg']).optional(),
+  calorieTarget: z.number().int().min(800).max(6000).nullable().optional(),
+  waterTargetGlasses: z.number().int().min(4).max(24).nullable().optional(),
+  macroTargets: z.object({
+    proteinG: z.number().min(20).max(400),
+    carbsG: z.number().min(20).max(800),
+    fatG: z.number().min(10).max(250),
+    fiberG: z.number().min(5).max(100).optional(),
+  }).strict().nullable().optional(),
+}).strict();

@@ -58,6 +58,13 @@ export default function CalorieCounterScreen({ onOpenScreen }) {
         <div className="flex items-center space-x-2">
           <button
             type="button"
+            onClick={() => onOpenScreen?.('care')}
+            className="px-2.5 py-1 rounded-full bg-white border border-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
+          >
+            Diet Plan
+          </button>
+          <button
+            type="button"
             onClick={() => onOpenScreen?.('nutrition_dashboard')}
             className="px-3 py-1 rounded-full bg-lime-100 text-lime-900 text-xs font-bold"
           >

@@ -5,7 +5,10 @@ import {
 } from '../../domain/nutrition.js';
 import { assessImageQuality } from '../../domain/image-quality.js';
 import { reconstructMeal3DDepth } from '../../domain/image-depth-3d.js';
-import { buildPersonalizedDietPlan, evaluateFoodForMember } from '../../domain/diet-plan.js';
+import { buildPersonalizedDietPlan, evaluateFoodForMember, normalizeActivityLevel } from '../../domain/diet-plan.js';
+import {
+  DIET_CATEGORIES, DIETARY_PREFERENCES, THERAPEUTIC_DIET_MAP, listTherapeuticDietSummaries,
+} from '../../domain/therapeutic-diets.js';
 import { DEFAULT_MEAL_WINDOWS } from '../alarm/alarm.service.js';
 import { lookupIndianFood, searchIndianFoods } from '../../integrations/food/indian-foods.js';
 import { analyzeMealPhotoInWorker } from '../../workers/worker.js';
@@ -73,8 +76,9 @@ export class NutritionService {
     });
 
     const total = sumMeals(meals);
-    const target = profile?.calorieTarget ?? dietPlan.calorieTarget ?? null;
-    const resolvedMacros = profile?.macroTargets ?? dietPlan.macroTargets ?? {};
+    const hasStoredMacros = profile?.macroTargets && Object.keys(profile.macroTargets).length > 0;
+    const target = (profile?.targetMode === 'preset' ? dietPlan.calorieTarget : (profile?.calorieTarget ?? dietPlan.calorieTarget)) ?? null;
+    const resolvedMacros = (profile?.targetMode === 'preset' ? dietPlan.macroTargets : (hasStoredMacros ? profile.macroTargets : dietPlan.macroTargets)) ?? {};
     const gi = dayGlycemicIndex(meals);
     const waterGlasses = round1((totals.hydration ?? 0) / ML_PER_GLASS);
     const macro = (grams, key) => {
@@ -574,6 +578,98 @@ export class NutritionService {
       activeMinutesToday: Math.round(active.active_minutes ?? 0),
       weight,
     };
+  }
+
+  async listDietPlans(memberId) {
+    const [dietInputs, profile, day] = await Promise.all([
+      this.repo.getMemberDietInputs?.(memberId).catch(() => null),
+      this.repo.getProfile(memberId),
+      this.getDay(memberId),
+    ]);
+    const member = dietInputs?.member ?? {};
+    const activity = normalizeActivityLevel(member.activityLevel || member.healthBaseline?.activityLevel);
+    const plans = listTherapeuticDietSummaries({ member, activityFactor: activity.factor });
+    return {
+      categories: DIET_CATEGORIES,
+      dietaryPreferences: DIETARY_PREFERENCES,
+      plans,
+      current: {
+        targetMode: day.dietPlan?.targetMode || 'auto',
+        activeDietPlanKey: day.dietPlan?.activeDietPlanKey ?? profile?.activeDietPlanKey ?? null,
+        dietaryPreference: day.dietPlan?.dietaryPreference ?? profile?.dietaryPreference ?? 'veg',
+        calorieTarget: day.dietPlan?.calorieTarget ?? null,
+        macroTargets: day.dietPlan?.macroTargets ?? null,
+        waterTargetGlasses: day.dietPlan?.waterTargetGlasses ?? 8,
+        manualCalorieTarget: profile?.calorieTarget ?? null,
+        manualMacroTargets: (profile?.macroTargets && Object.keys(profile.macroTargets).length > 0) ? profile.macroTargets : null,
+      },
+      day,
+    };
+  }
+
+  async saveDietPlan(memberId, body) {
+    const current = await this.repo.getProfile(memberId);
+    const pref = body.dietaryPreference ?? current?.dietaryPreference ?? 'veg';
+
+    if (body.mode === 'preset') {
+      const preset = body.planKey ? THERAPEUTIC_DIET_MAP.get(body.planKey) : null;
+      if (!preset) {
+        throw new ApplicationError('Unknown diet plan selected', 400, 'invalid_diet_plan');
+      }
+      const dietInputs = await this.repo.getMemberDietInputs?.(memberId).catch(() => null);
+      const member = dietInputs?.member ?? {};
+      const activity = normalizeActivityLevel(member.activityLevel || member.healthBaseline?.activityLevel);
+      const weightKg = member.weightKg != null ? Number(member.weightKg) : null;
+      const heightCm = member.heightCm != null ? Number(member.heightCm) : null;
+      const gender = String(member.gender || '').toLowerCase();
+      let tdee = null;
+      if (weightKg) {
+        const h = heightCm || (gender === 'female' ? 160 : 172);
+        const bmr = gender === 'female' ? 10 * weightKg + 6.25 * h - 150 - 161 : 10 * weightKg + 6.25 * h - 150 + 5;
+        tdee = Math.round(bmr * activity.factor);
+      }
+      const { calorieTarget, macroTargets } = preset.computeTargets({ tdee, weightKg, gender });
+      await this.repo.upsertProfile(memberId, {
+        targetMode: 'preset',
+        activeDietPlanKey: preset.key,
+        dietaryPreference: pref,
+        calorieTarget,
+        macroTargets,
+        waterTargetGlasses: preset.waterTargetGlasses ?? current?.waterTargetGlasses ?? 8,
+      });
+    } else if (body.mode === 'manual') {
+      const nextMacros = body.macroTargets !== undefined
+        ? (body.macroTargets ? {
+          proteinG: Math.round(body.macroTargets.proteinG),
+          carbsG: Math.round(body.macroTargets.carbsG),
+          fatG: Math.round(body.macroTargets.fatG),
+          fiberG: Math.round(body.macroTargets.fiberG ?? current?.macroTargets?.fiberG ?? 28),
+        } : null)
+        : (current?.macroTargets ?? null);
+      const derivedKcal = nextMacros
+        ? Math.round(nextMacros.proteinG * 4 + nextMacros.carbsG * 4 + nextMacros.fatG * 9)
+        : null;
+      const nextKcal = body.calorieTarget !== undefined
+        ? body.calorieTarget
+        : (current?.calorieTarget ?? derivedKcal);
+      await this.repo.upsertProfile(memberId, {
+        targetMode: 'manual',
+        activeDietPlanKey: null,
+        dietaryPreference: pref,
+        calorieTarget: nextKcal,
+        macroTargets: nextMacros,
+        ...(body.waterTargetGlasses !== undefined ? { waterTargetGlasses: body.waterTargetGlasses } : {}),
+      });
+    } else {
+      await this.repo.upsertProfile(memberId, {
+        targetMode: 'auto',
+        activeDietPlanKey: null,
+        dietaryPreference: pref,
+        calorieTarget: null,
+        macroTargets: {},
+      });
+    }
+    return this.listDietPlans(memberId);
   }
 
   async #weightChange(memberId, today) {

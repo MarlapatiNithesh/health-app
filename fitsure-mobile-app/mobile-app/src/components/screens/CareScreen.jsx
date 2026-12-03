@@ -5,6 +5,7 @@ import { partOfDay, tidyLabel, to12h } from '../../utils/clock';
 import { useDialog } from '../common/AppDialog';
 import { VoiceAlertModal } from '../common/VoiceAlertModal';
 import { GuardianOrderPortalModal } from './GuardianOrderPortalModal';
+import { CareDietPlanSection } from './CareDietPlanSection';
 
 // Care in the same look as Home, kept to one screen: everything is folded and opens when tapped.
 const LOW_DAYS = 7;
@@ -559,6 +560,9 @@ export function CareScreen({ openAddMedModal }) {
           ))}
         </Fold>
       )}
+
+      {/* Therapeutic Diet Plan selector, manual macro targets, and 7-slot meal timeline roadmap (below medicines) */}
+      <CareDietPlanSection onToast={showToast} />
 
       {/* Two-Way Audio Alert Modal */}
       {voiceAlertTarget && (

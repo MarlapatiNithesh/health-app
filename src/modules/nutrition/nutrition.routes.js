@@ -9,6 +9,8 @@ export function createNutritionRouter(controller, access) {
 
   router.get('/', asyncHandler(controller.getDay));
   router.get('/day', asyncHandler(controller.getDay));
+  router.get('/plans', asyncHandler(controller.listDietPlans));
+  router.put('/plan', asyncHandler(controller.saveDietPlan));
   router.get('/history', asyncHandler(controller.getHistory));
   router.get('/stats', asyncHandler(controller.getStats));
   router.post('/meals', asyncHandler(controller.logMeal));

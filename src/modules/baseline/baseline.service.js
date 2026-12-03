@@ -55,8 +55,11 @@ export class BaselineService {
   async saveBaseline(memberId, body) {
     const { activityLevel, goal, ...nutritionFields } = body;
     const current = await this.nutrition.getProfile(memberId);
+    const hasManualTargets = nutritionFields.calorieTarget != null
+      || (nutritionFields.macroTargets && Object.keys(nutritionFields.macroTargets).length > 0);
     const profile = await this.nutrition.upsertProfile(memberId, {
       ...nutritionFields,
+      ...(hasManualTargets ? { targetMode: 'manual', activeDietPlanKey: null } : {}),
       allergies: [...new Set(nutritionFields.allergies)],
       dietaryFrameworks: [...new Set(nutritionFields.dietaryFrameworks)],
       baselineSavedAt: this.now(),
