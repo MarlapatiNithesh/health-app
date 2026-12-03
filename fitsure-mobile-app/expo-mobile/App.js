@@ -1637,7 +1637,7 @@ function Shell() {
           overScrollMode="never"
         />
 
-        {loading && !failed && !String(currentUrl || '').startsWith('file://') && (
+        {loading && !failed && !String(activeWebUrl || '').startsWith('file://') && (
           <View style={styles.overlay}>
             <ActivityIndicator size="large" color="#84CC16" />
             <Text style={styles.overlayTitle}>Loading FitSure…</Text>
