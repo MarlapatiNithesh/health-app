@@ -2,6 +2,15 @@
 // Connects seamlessly to backend at http://localhost:4000 (via Vite proxy or direct URL)
 import { toNative } from '../native/nativeBridge';
 
+export function resolveMediaUrl(url) {
+  if (!url || typeof url !== 'string') return null;
+  if (/^(https?:|data:|blob:|file:)/i.test(url)) return url;
+  if (url.startsWith('/')) {
+    return BASE_URL ? `${BASE_URL}${url}` : url;
+  }
+  return url;
+}
+
 const BASE_URL = (typeof window !== 'undefined' && window.location?.protocol === 'file:')
   ? 'https://health-app-4qiu.onrender.com'
   : (import.meta.env?.VITE_API_URL || ''); // Relative path uses Vite proxy to localhost:4000
