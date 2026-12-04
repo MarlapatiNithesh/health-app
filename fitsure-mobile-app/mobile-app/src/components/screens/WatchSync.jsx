@@ -147,6 +147,17 @@ export function WatchSync({ ble, serverWatch, otherDevices = [], latest = {} }) 
               ))}
             </div>
 
+            {(!cap?.hasSpo2 || !live.sleep?.hours) && (
+              <div className="rounded-xl bg-lime-50/70 border border-lime-200 px-3 py-2.5 space-y-1">
+                <p className="text-[11px] font-black text-emerald-950">Get SpO2, Sleep &amp; Exercise from your watch</p>
+                <ol className="text-[10px] text-neutral-700 space-y-0.5 list-decimal list-inside leading-snug">
+                  <li>Install &amp; open your watch&apos;s companion app ({mfr?.name || 'Da Fit / Fire-Boltt / NoiseFit'}).</li>
+                  <li>Turn on <strong>Auto Heart Rate, SpO2, Sleep &amp; Exercise</strong> tracking.</li>
+                  <li>Enable <strong>Health Connect</strong> sync in the watch app so FitSure reads them automatically.</li>
+                </ol>
+              </div>
+            )}
+
             {(mfr?.diagnosis || mfr?.setupSteps) && cap?.proprietaryOnly && (
               <div className="rounded-xl bg-amber-50 border border-amber-200 px-2.5 py-2 text-[10px] text-amber-950 leading-snug">
                 <span className="font-bold">{mfr.name}: </span>{mfr.diagnosis || mfr.setupSteps}

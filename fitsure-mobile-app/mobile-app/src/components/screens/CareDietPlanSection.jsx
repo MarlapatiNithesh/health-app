@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { api } from '../../services/api';
+import { api, mealFallbackImage, resolveMediaUrl } from '../../services/api';
 import { useLiveData } from '../../hooks/useLiveData';
 
 const PREF_OPTIONS = [
@@ -524,17 +524,20 @@ export function CareDietPlanSection({ onToast, onOpenScreen }) {
                         >
                           <div className="flex items-start gap-2.5">
                             <div className="relative shrink-0">
-                              {meal.photoUrl ? (
-                                <img
-                                  src={meal.photoUrl}
-                                  alt={meal.title}
-                                  onError={(e) => { e.currentTarget.style.display = 'none'; e.currentTarget.nextElementSibling?.classList.remove('hidden'); }}
-                                  className="w-12 h-12 rounded-xl object-cover border border-emerald-400 ring-2 ring-emerald-200/70 bg-neutral-100"
-                                />
-                              ) : null}
-                              <div className={`${meal.photoUrl ? 'hidden' : ''} w-12 h-12 rounded-xl bg-white border border-emerald-200 flex items-center justify-center text-emerald-700`}>
-                                <span className="material-symbols-outlined text-[22px]">restaurant</span>
-                              </div>
+                              <img
+                                src={(meal.photoUrl ? resolveMediaUrl(meal.photoUrl) : null) || mealFallbackImage(meal)}
+                                alt={meal.title}
+                                onError={(e) => {
+                                  const fb = mealFallbackImage(meal);
+                                  if (!e.currentTarget.dataset.fb) {
+                                    e.currentTarget.dataset.fb = '1';
+                                    e.currentTarget.src = fb;
+                                  }
+                                }}
+                                className={`w-12 h-12 rounded-xl object-cover border bg-neutral-100 ${
+                                  meal.photoUrl ? 'border-emerald-400 ring-2 ring-emerald-200/70' : 'border-emerald-200'
+                                }`}
+                              />
                               {meal.photoUrl && (
                                 <span className="absolute -bottom-1 -right-1 w-4 h-4 rounded-full bg-emerald-600 text-white flex items-center justify-center shadow-xs">
                                   <span className="material-symbols-outlined text-[10px]">photo_camera</span>

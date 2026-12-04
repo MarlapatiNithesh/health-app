@@ -2,6 +2,15 @@
 // Connects seamlessly to backend at http://localhost:4000 (via Vite proxy or direct URL)
 import { toNative } from '../native/nativeBridge';
 
+export function mealFallbackImage(meal = {}) {
+  const t = `${meal.title || ''} ${meal.mealType || ''}`.toLowerCase();
+  if (/khichdi|dal|rice|lunch|thali/.test(t)) return './images/diets/dash-balanced-thali.jpg';
+  if (/soup|salad|dinner|roti|paneer/.test(t)) return './images/diets/clean-salad-soup-dinner.jpg';
+  if (/smoothie|shake|oat|banana|nut|almond|snack/.test(t)) return './images/diets/weight-gain-smoothie-nuts.jpg';
+  if (/tea|coffee|water|infusion|kadha/.test(t)) return './images/diets/cough-cold-warm-infusion.jpg';
+  return './images/diets/diabetic-chilla-plate.jpg';
+}
+
 export function resolveMediaUrl(url) {
   if (!url || typeof url !== 'string') return null;
   if (/^(https?:|data:|blob:|file:)/i.test(url)) return url;

@@ -104,12 +104,8 @@ export default function App() {
   const needsAbout = !inGuardianShell && isAuthenticated && activeScreen === null && 'heightCm' in (member || {}) && aboutYouMissing(member) && !aboutSkipped;
   let healthConfigured = false;
   try { healthConfigured = localStorage.getItem(getHealthConsentStorageKeys(healthMemberId).configured) === 'true'; } catch { /* ignore */ }
-  useEffect(() => {
-    if (inGuardianShell || !isAuthenticated || !member || activeScreen !== null || needsAbout || needsGoal) return;
-    try {
-      if (localStorage.getItem(getHealthConsentStorageKeys(healthMemberId).configured) !== 'true') setShowHealthSetup(true);
-    } catch {}
-  }, [inGuardianShell, isAuthenticated, member, activeScreen, healthMemberId, needsAbout, needsGoal]);
+  // Do not auto-popup the Step 5 Phone Health Access modal on dashboard load;
+  // users can open it anytime from Vitals/More via 'fitsure:open-health-permissions'.
 
   // Home (or any screen) can ask for the health sheet again when sharing is off: signed-up members are reminded, not forced
   useEffect(() => {

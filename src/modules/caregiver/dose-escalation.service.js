@@ -169,28 +169,23 @@ export class DoseEscalationService {
   }
 
   /**
-   * Sends at most 2 concise meal reminders to the patient:
-   * - Reminder 1 at +60 minutes (1 hour past scheduled meal time)
-   * - Reminder 2 at +120 minutes (2 hours past scheduled meal time)
-   * Never mentions guardian alerts in patient-facing copy.
+   * Sends 1 clean meal reminder at the exact scheduled time (+0m to +59m).
+   * Never sends repeated spam; guardian alert handles +60m separately.
    */
   async #remindMeal(meal, minutesOverdue) {
-    if (minutesOverdue < 60 || minutesOverdue >= 240) return false;
-    const slot = minutesOverdue >= 120 ? 2 : 1;
+    if (minutesOverdue < 0 || minutesOverdue >= 60) return false;
 
     const created = await this.notificationRepo.createNotification({
       memberId: meal.memberId,
       category: 'nutrition_reminder',
       priority: 'normal',
-      title: `Reminder: ${meal.title}`,
-      body: slot === 1
-        ? `It's been 1 hour since ${meal.title}. Tap to log your meal when ready.`
-        : `Second reminder: ${meal.title} is still unlogged (2 hours past schedule).`,
+      title: `Time for ${meal.title}`,
+      body: meal.subtitle ?? 'It is time for your scheduled meal. Tap to log when ready.',
       sourceType: 'care_task',
       sourceRefId: meal.id,
       actionLabel: 'Mark Meal Done',
-      idempotencyKey: `meal:${meal.id}:remind:${slot}`,
-      metadata: { taskKind: 'meal', mealType: meal.metadata?.mealType, minutesOverdue, reminderNumber: slot },
+      idempotencyKey: `meal:${meal.id}:remind:1`,
+      metadata: { taskKind: 'meal', mealType: meal.metadata?.mealType, minutesOverdue, reminderNumber: 1 },
     });
     if (created) {
       await this.notificationService?.enqueue?.(created.id).catch(() => {});

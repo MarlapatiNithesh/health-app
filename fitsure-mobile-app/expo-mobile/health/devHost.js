@@ -22,11 +22,13 @@ const parseJsonSafe = (value) => {
 
 export const extractHost = (val) => {
   if (!val || typeof val !== 'string') return null;
-  const match = val.trim().match(/^(?:[a-zA-Z+.-]+:\/\/)?([^/:?#\s]+)/);
+  const trimmed = val.trim();
+  if (/^(assets|file):\/\//i.test(trimmed)) return null;
+  const match = trimmed.match(/^(?:[a-zA-Z+.-]+:\/\/)?([^/:?#\s]+)/);
   const host = match ? match[1] : null;
   if (!host) return null;
   const lower = host.toLowerCase();
-  if (lower === 'localhost' || lower === '127.0.0.1' || lower === '0.0.0.0') return null;
+  if (lower === 'localhost' || lower === '127.0.0.1' || lower === '0.0.0.0' || lower === 'index.android.bundle') return null;
   // Expo/ngrok tunnel domains only expose port 80/443 for Metro, not Express :4000 or Vite :5173.
   if (lower.endsWith('.exp.direct') || lower.endsWith('.ngrok.io') || lower.endsWith('.ngrok-free.app')) {
     return null;
