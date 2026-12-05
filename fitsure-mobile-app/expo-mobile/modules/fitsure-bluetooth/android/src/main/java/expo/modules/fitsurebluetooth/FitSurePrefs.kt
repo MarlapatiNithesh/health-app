@@ -14,6 +14,7 @@ internal object FitSurePrefs {
   private const val PREF_NAME = "fitsure_bg_prefs"
   private const val KEY_API_URL = "api_url"
   private const val KEY_TOKEN = "auth_token"
+  private const val KEY_REFRESH = "auth_refresh"
   private const val KEY_VOICE_ENABLED = "voice_enabled"
   private const val KEY_VOICE_LANG = "voice_lang"
   private const val KEY_DOSES_JSON = "scheduled_doses_json"
@@ -26,16 +27,25 @@ internal object FitSurePrefs {
   private fun prefs(ctx: Context): SharedPreferences =
     ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
 
-  fun saveConfig(ctx: Context, apiUrl: String?, token: String?, voiceEnabled: Boolean?, voiceLang: String?) {
+  fun saveConfig(ctx: Context, apiUrl: String?, token: String?, voiceEnabled: Boolean?, voiceLang: String?, refreshToken: String? = null) {
     prefs(ctx).edit().apply {
       if (!apiUrl.isNullOrBlank()) putString(KEY_API_URL, apiUrl.trimEnd('/'))
       if (!token.isNullOrBlank()) putString(KEY_TOKEN, token)
+      if (!refreshToken.isNullOrBlank()) putString(KEY_REFRESH, refreshToken)
       if (voiceEnabled != null) putBoolean(KEY_VOICE_ENABLED, voiceEnabled)
       if (!voiceLang.isNullOrBlank()) putString(KEY_VOICE_LANG, voiceLang)
     }.apply()
   }
 
   fun getApiUrl(ctx: Context): String = prefs(ctx).getString(KEY_API_URL, "") ?: ""
+  fun getRefreshToken(ctx: Context): String = prefs(ctx).getString(KEY_REFRESH, "") ?: ""
+  fun saveTokens(ctx: Context, access: String, refresh: String?) {
+    prefs(ctx).edit().apply {
+      putString(KEY_TOKEN, access)
+      if (!refresh.isNullOrBlank()) putString(KEY_REFRESH, refresh)
+    }.apply()
+  }
+  fun clearSession(ctx: Context) { prefs(ctx).edit().remove(KEY_TOKEN).remove(KEY_REFRESH).apply() }
   fun getToken(ctx: Context): String = prefs(ctx).getString(KEY_TOKEN, "") ?: ""
   fun isVoiceEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_VOICE_ENABLED, true)
   fun getVoiceLang(ctx: Context): String = prefs(ctx).getString(KEY_VOICE_LANG, "en-IN") ?: "en-IN"

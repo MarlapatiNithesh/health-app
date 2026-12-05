@@ -88,12 +88,17 @@ export const getDefaultApiHost = () => {
     ? process.env.EXPO_PUBLIC_API_URL.replace(/\/+$/, '')
     : null;
   if (rawApiUrl) return rawApiUrl;
+  if (typeof __DEV__ !== 'undefined' && !__DEV__) return PROD_API_URL;
   const devHost = getDevServerHost();
   if (devHost) return `http://${devHost}:4000`;
   return PROD_API_URL;
 };
 
 export const buildWebCandidates = () => {
+  // An installed (release) APK opens the app bundled inside it straight away: no server, no network, no guessing.
+  if (isAndroid && typeof __DEV__ !== 'undefined' && !__DEV__) {
+    return ['file:///android_asset/app/index.html', `${PROD_API_URL}/app/`];
+  }
   const devHost = getDevServerHost();
   const devMachineIp = extractHost(process.env.EXPO_PUBLIC_DEV_MACHINE_IP);
   const envWebUrl = process.env.EXPO_PUBLIC_WEB_URL || null;

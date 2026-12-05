@@ -14,6 +14,8 @@ export function mealFallbackImage(meal = {}) {
 export function resolveMediaUrl(url) {
   if (!url || typeof url !== 'string') return null;
   if (/^(https?:|data:|blob:|file:)/i.test(url)) return url;
+  // Diet photos ship inside the app; never fetch them from a server that may not host them.
+  if (url.startsWith('/images/')) return `.${url}`;
   if (url.startsWith('/')) {
     return BASE_URL ? `${BASE_URL}${url}` : url;
   }

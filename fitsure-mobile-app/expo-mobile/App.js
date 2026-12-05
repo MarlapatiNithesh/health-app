@@ -951,6 +951,7 @@ function Shell() {
         require('./modules/fitsure-bluetooth').syncBackgroundConfig({
           apiUrl: API_URL,
           token: token.current,
+          refreshToken: refreshTokenRef.current,
           voiceEnabled: voiceSettingsRef.current.enabled,
           voiceLang: voiceSettingsRef.current.languageTag,
         }).catch(() => {});
@@ -1065,6 +1066,7 @@ function Shell() {
         break;
 
       case 'LOGOUT':
+        require('./modules/fitsure-bluetooth').clearBackgroundSession?.().catch(() => {});
         token.current = null;
         refreshTokenRef.current = null;
         await SecureStore.deleteItemAsync('auth_refresh').catch(() => {});
@@ -1290,6 +1292,7 @@ function Shell() {
           require('./modules/fitsure-bluetooth').syncBackgroundConfig({
             apiUrl: API_URL,
             token: m.token,
+            refreshToken: m.refreshToken || refreshTokenRef.current,
             voiceEnabled: voiceSettingsRef.current.enabled,
             voiceLang: voiceSettingsRef.current.languageTag,
           }).catch(() => {});
@@ -1373,6 +1376,7 @@ function Shell() {
         require('./modules/fitsure-bluetooth').syncBackgroundConfig({
           apiUrl: API_URL,
           token: token.current,
+          refreshToken: refreshTokenRef.current,
           voiceEnabled: voiceSettingsRef.current.enabled,
           voiceLang: voiceSettingsRef.current.languageTag,
         }).catch(() => {});

@@ -40,8 +40,11 @@ export function subscribeVoiceEvents(onEvent) {
   ];
   return () => subs.forEach((s) => { try { s?.remove?.(); } catch {} });
 }
-export async function syncBackgroundConfig({ apiUrl, token, voiceEnabled, voiceLang }) {
-  try { return native && typeof native.syncBackgroundConfig === 'function' ? await native.syncBackgroundConfig(apiUrl || null, token || null, voiceEnabled, voiceLang || null) : false; } catch { return false; }
+export async function syncBackgroundConfig({ apiUrl, token, voiceEnabled, voiceLang, refreshToken }) {
+  try { return native && typeof native.syncBackgroundConfig === 'function' ? await native.syncBackgroundConfig(apiUrl || null, token || null, voiceEnabled, voiceLang || null, refreshToken || null) : false; } catch { return false; }
+}
+export async function clearBackgroundSession() {
+  try { return native && typeof native.clearBackgroundSession === 'function' ? await native.clearBackgroundSession() : false; } catch { return false; }
 }
 export async function scheduleDoseAlarms(doses = []) {
   try { return native && typeof native.scheduleDoseAlarms === 'function' ? await native.scheduleDoseAlarms(JSON.stringify(doses || [])) : false; } catch { return false; }

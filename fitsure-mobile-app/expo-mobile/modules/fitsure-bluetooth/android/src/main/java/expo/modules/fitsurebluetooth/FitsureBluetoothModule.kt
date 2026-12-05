@@ -452,17 +452,25 @@ class FitsureBluetoothModule : Module() {
       true
     }
 
+    AsyncFunction("clearBackgroundSession") {
+      val ctx = appContext.reactContext ?: return@AsyncFunction false
+      FitSurePrefs.clearSession(ctx)
+      FitSureLiveService.stop(ctx.applicationContext)
+      true
+    }
+
     AsyncFunction("cancelDoseAlarms") { doseId: String ->
       val ctx = appContext.reactContext ?: return@AsyncFunction false
       FitSureAlarmReceiver.cancelDoseAlarms(ctx, doseId)
       true
     }
 
-    AsyncFunction("syncBackgroundConfig") { apiUrl: String?, token: String?, voiceEnabled: Boolean?, voiceLang: String? ->
+    AsyncFunction("syncBackgroundConfig") { apiUrl: String?, token: String?, voiceEnabled: Boolean?, voiceLang: String?, refreshToken: String? ->
       val ctx = appContext.reactContext ?: return@AsyncFunction false
-      FitSurePrefs.saveConfig(ctx, apiUrl, token, voiceEnabled, voiceLang)
+      FitSurePrefs.saveConfig(ctx, apiUrl, token, voiceEnabled, voiceLang, refreshToken)
       FitSureAlarmReceiver.ensureChannels(ctx)
       FitSureAlarmReceiver.schedulePeriodicPoll(ctx)
+      FitSureLiveService.start(ctx.applicationContext)
       true
     }
 

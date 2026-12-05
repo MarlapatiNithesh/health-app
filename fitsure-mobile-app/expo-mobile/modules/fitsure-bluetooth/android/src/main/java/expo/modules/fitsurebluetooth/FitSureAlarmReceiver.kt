@@ -182,6 +182,80 @@ class FitSureAlarmReceiver : BroadcastReceiver() {
       } catch (_: Exception) {}
     }
 
+
+    /** One server check for new alerts (medicine, meals, water, steps, guardian/safety). Blocking: call off the main thread. */
+    fun pollNow(appCtx: Context) {
+      if (FitSurePrefs.getApiUrl(appCtx).isEmpty()) return
+      if (FitSurePrefs.getToken(appCtx).isEmpty() && FitSurePrefs.getRefreshToken(appCtx).isEmpty()) return
+      try {
+        val res = FitSureApi.call(appCtx, "GET", "/notifications?limit=20")?.takeIf { it.ok }?.let { try { JSONObject(it.body) } catch (_: Exception) { null } }
+        val list = res?.optJSONArray("notifications")
+        val nowMs = System.currentTimeMillis()
+        if (list != null && list.length() > 0) {
+          for (i in 0 until list.length()) {
+            val n = list.optJSONObject(i) ?: continue
+            val status = n.optString("status", "")
+            if (status == "read" || status == "dismissed" || status == "suppressed" || status == "failed") continue
+            val id = n.optString("id", "")
+            if (id.isEmpty() || FitSurePrefs.hasNotifIdShown(appCtx, id)) continue
+            val priority = n.optString("priority", "normal")
+            val category = n.optString("category", "")
+            val isCritical = priority == "critical" || category == "emergency_protocol"
+            val createdIso = n.optString("createdAt", "").ifBlank { n.optString("created_at", "") }
+            val createdMs = try { if (createdIso.isNotBlank()) Instant.parse(createdIso).toEpochMilli() else nowMs } catch (_: Exception) { nowMs }
+            if (!isCritical && (nowMs - createdMs) > 3 * 3600_000L) {
+              FitSurePrefs.markNotifIdShown(appCtx, id)
+              continue
+            }
+            val title = n.optString("title", "FitSure Update")
+            val body = n.optString("body", "")
+            val meta = n.optJSONObject("metadata")
+            val sourceType = n.optString("sourceType", "")
+            val phase = meta?.optString("phase", "") ?: ""
+            val isRealDose = (category == "medication_reminder" || category == "chrono_regimen") &&
+              sourceType == "care_task" &&
+              meta?.optString("taskKind", "") != "meal" &&
+              phase !in listOf("course_completed", "course_ending_tomorrow", "insufficient_supply", "updated_prescription_needed")
+            val doseRefId = if (isRealDose) {
+              n.optString("sourceRefId", "").ifBlank { meta?.optString("doseId", "") ?: "" }
+            } else {
+              ""
+            }
+            if (doseRefId.isNotBlank() && FitSurePrefs.isDoseResolved(appCtx, doseRefId)) {
+              FitSurePrefs.markNotifIdShown(appCtx, id)
+              continue
+            }
+            val semKey = if (doseRefId.isNotBlank()) {
+              "dose:$doseRefId"
+            } else {
+              "cat:$category:${title.lowercase()}"
+            }
+            FitSurePrefs.markNotifIdShown(appCtx, id)
+            FitSurePrefs.markSemanticShown(appCtx, semKey)
+            val medName = meta?.optString("medication", "") ?: ""
+            showActionableNotification(
+              ctx = appCtx,
+              notifIntId = 3000 + ((id.hashCode() and 0x7fffffff) % 4000),
+              title = title.replace(Regex("MediBot\\s*(?:Care)?", RegexOption.IGNORE_CASE), "FitSure"),
+              body = body.replace(Regex("MediBot", RegexOption.IGNORE_CASE), "FitSure"),
+              doseId = doseRefId,
+              notifId = id,
+              medName = medName.ifBlank { title },
+              isCritical = isCritical,
+              spokenText = "$title. $body",
+            )
+            }
+        }
+      } catch (_: Exception) {}
+    }
+
+    /** Re-arms exact alarms for today's doses straight from the server, so reminders keep firing without opening the app. */
+    fun refreshDoseAlarms(appCtx: Context) {
+      val res = FitSureApi.call(appCtx, "GET", "/me/care/plan")?.takeIf { it.ok } ?: return
+      val items = try { JSONObject(res.body).optJSONObject("medication")?.optJSONArray("items") } catch (_: Exception) { null } ?: return
+      if (items.length() > 0) scheduleDoseAlarms(appCtx, items.toString())
+    }
+
     fun showActionableNotification(
       ctx: Context,
       notifIntId: Int,
@@ -288,6 +362,7 @@ class FitSureAlarmReceiver : BroadcastReceiver() {
         val saved = FitSurePrefs.getScheduledDoses(appCtx).toString()
         scheduleDoseAlarms(appCtx, saved)
         schedulePeriodicPoll(appCtx)
+        FitSureLiveService.start(appCtx)
       }
       ACTION_MEDICINE_ALARM -> {
         val doseId = intent.getStringExtra("dose_id") ?: ""
@@ -322,98 +397,12 @@ class FitSureAlarmReceiver : BroadcastReceiver() {
       }
       ACTION_POLL_NOTIFICATIONS -> {
         schedulePeriodicPoll(appCtx)
-        val apiUrl = FitSurePrefs.getApiUrl(appCtx)
-        val token = FitSurePrefs.getToken(appCtx)
-        if (apiUrl.isEmpty() || token.isEmpty()) return
-
+        FitSureLiveService.start(appCtx)
         val pending = goAsync()
         io.execute {
-          try {
-            val res = getJson("$apiUrl/notifications?limit=10", token)
-            val list = res?.optJSONArray("notifications")
-            val nowMs = System.currentTimeMillis()
-            if (list != null && list.length() > 0) {
-              for (i in 0 until list.length()) {
-                val n = list.optJSONObject(i) ?: continue
-                val status = n.optString("status", "")
-                if (status == "read" || status == "dismissed" || status == "suppressed" || status == "failed") continue
-                val id = n.optString("id", "")
-                if (id.isEmpty() || FitSurePrefs.hasNotifIdShown(appCtx, id)) continue
-                val priority = n.optString("priority", "normal")
-                val category = n.optString("category", "")
-                val isCritical = priority == "critical" || category == "emergency_protocol"
-                val createdIso = n.optString("createdAt", "").ifBlank { n.optString("created_at", "") }
-                val createdMs = try { if (createdIso.isNotBlank()) Instant.parse(createdIso).toEpochMilli() else nowMs } catch (_: Exception) { nowMs }
-                if (!isCritical && (nowMs - createdMs) > 35 * 60_000L) {
-                  FitSurePrefs.markNotifIdShown(appCtx, id)
-                  continue
-                }
-                val title = n.optString("title", "FitSure Update")
-                val body = n.optString("body", "")
-                val meta = n.optJSONObject("metadata")
-                val sourceType = n.optString("sourceType", "")
-                val phase = meta?.optString("phase", "") ?: ""
-                val isRealDose = (category == "medication_reminder" || category == "chrono_regimen") &&
-                  sourceType == "care_task" &&
-                  meta?.optString("taskKind", "") != "meal" &&
-                  phase !in listOf("course_completed", "course_ending_tomorrow", "insufficient_supply", "updated_prescription_needed")
-                val doseRefId = if (isRealDose) {
-                  n.optString("sourceRefId", "").ifBlank { meta?.optString("doseId", "") ?: "" }
-                } else {
-                  ""
-                }
-                if (doseRefId.isNotBlank() && FitSurePrefs.isDoseResolved(appCtx, doseRefId)) {
-                  FitSurePrefs.markNotifIdShown(appCtx, id)
-                  continue
-                }
-                val semKey = if (doseRefId.isNotBlank()) {
-                  "dose:$doseRefId"
-                } else {
-                  "cat:$category:${title.lowercase()}"
-                }
-                FitSurePrefs.markNotifIdShown(appCtx, id)
-                FitSurePrefs.markSemanticShown(appCtx, semKey)
-                val medName = meta?.optString("medication", "") ?: ""
-                showActionableNotification(
-                  ctx = appCtx,
-                  notifIntId = 3000 + ((id.hashCode() and 0x7fffffff) % 4000),
-                  title = title.replace(Regex("MediBot\\s*(?:Care)?", RegexOption.IGNORE_CASE), "FitSure"),
-                  body = body.replace(Regex("MediBot", RegexOption.IGNORE_CASE), "FitSure"),
-                  doseId = doseRefId,
-                  notifId = id,
-                  medName = medName.ifBlank { title },
-                  isCritical = isCritical,
-                  spokenText = "$title. $body",
-                )
-                break
-              }
-            }
-          } finally {
-            pending.finish()
-          }
+          try { pollNow(appCtx) } finally { pending.finish() }
         }
       }
-    }
-  }
-
-  private fun getJson(urlStr: String, token: String): JSONObject? {
-    return try {
-      val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-        requestMethod = "GET"
-        connectTimeout = 8000
-        readTimeout = 8000
-        setRequestProperty("Authorization", "Bearer $token")
-        setRequestProperty("Accept", "application/json")
-      }
-      if (conn.responseCode !in 200..299) {
-        conn.disconnect()
-        return null
-      }
-      val text = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
-      conn.disconnect()
-      JSONObject(text)
-    } catch (_: Exception) {
-      null
     }
   }
 }

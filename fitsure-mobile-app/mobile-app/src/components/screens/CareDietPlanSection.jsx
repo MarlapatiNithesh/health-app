@@ -261,7 +261,7 @@ export function CareDietPlanSection({ onToast, onOpenScreen }) {
             <div className="rounded-2xl bg-limeSoft/70 border border-limeBright/30 p-3 space-y-2.5">
               <div className="flex items-start gap-3">
                 <img
-                  src={heroImage}
+                  src={resolveMediaUrl(heroImage)}
                   alt={headerTitle}
                   className="w-14 h-14 rounded-xl object-cover border border-white shadow-sm shrink-0 bg-white"
                 />
@@ -669,7 +669,7 @@ export function CareDietPlanSection({ onToast, onOpenScreen }) {
                   >
                     <div className="flex items-start gap-3">
                       <img
-                        src={p.heroImage}
+                        src={resolveMediaUrl(p.heroImage)}
                         alt={p.title}
                         className="w-16 h-16 rounded-xl object-cover border border-neutral-100 shrink-0"
                       />

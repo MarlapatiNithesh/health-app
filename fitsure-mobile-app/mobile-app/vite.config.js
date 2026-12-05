@@ -1,9 +1,29 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
+// The APK opens the built app from file:///android_asset/app/index.html. Chromium blocks module scripts
+// and "crossorigin" loads on file://, so the build is one classic (IIFE) script that runs after the page parses.
+const fileProtocolFriendlyHtml = () => ({
+  name: 'file-protocol-friendly-html',
+  enforce: 'post',
+  transformIndexHtml(html) {
+    const scripts = [];
+    const withoutScripts = html.replace(/<script type="module" crossorigin src="([^"]+)"><\/script>/g, (_m, src) => {
+      scripts.push(src);
+      return '';
+    });
+    return withoutScripts
+      .replace(/<link rel="stylesheet" crossorigin /g, '<link rel="stylesheet" ')
+      .replace('</body>', `${scripts.map((src) => `<script defer src="${src}"></script>`).join('')}</body>`);
+  },
+});
+
 export default defineConfig({
   base: './',
-  plugins: [react()],
+  plugins: [react(), fileProtocolFriendlyHtml()],
+  build: {
+    rollupOptions: { output: { format: 'iife', inlineDynamicImports: true } },
+  },
   server: {
     port: 5173,
     host: '0.0.0.0',

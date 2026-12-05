@@ -61,7 +61,7 @@ class FitSureActionReceiver : BroadcastReceiver() {
         val token = FitSurePrefs.getToken(appCtx)
         var syncedOk = false
 
-        if (apiUrl.isNotEmpty() && token.isNotEmpty()) {
+        if (apiUrl.isNotEmpty() && (token.isNotEmpty() || FitSurePrefs.getRefreshToken(appCtx).isNotEmpty())) {
           if (doseId.isNotEmpty()) {
             val endpoint = when (command) {
               "SNOOZE" -> "$apiUrl/me/care/doses/$doseId/snooze"
@@ -69,7 +69,7 @@ class FitSureActionReceiver : BroadcastReceiver() {
               else -> "$apiUrl/me/care/doses/$doseId/take"
             }
             val bodyJson = if (command == "SNOOZE") """{"minutes":15}""" else "{}"
-            syncedOk = postJson(endpoint, token, bodyJson)
+            syncedOk = FitSureApi.call(appCtx, "POST", endpoint.removePrefix(apiUrl), bodyJson)?.ok == true
           } else if (notifId.isNotEmpty()) {
             val label = when (command) {
               "SNOOZE" -> "Snooze 15m"
@@ -77,7 +77,7 @@ class FitSureActionReceiver : BroadcastReceiver() {
               else -> "Take Now"
             }
             val body = JSONObject().put("actionLabel", label).toString()
-            syncedOk = postJson("$apiUrl/notifications/$notifId/action", token, body)
+            syncedOk = FitSureApi.call(appCtx, "POST", "/notifications/$notifId/action", body)?.ok == true
           }
         }
 
@@ -122,26 +122,6 @@ class FitSureActionReceiver : BroadcastReceiver() {
       } finally {
         pending.finish()
       }
-    }
-  }
-
-  private fun postJson(urlStr: String, token: String, jsonBody: String): Boolean {
-    return try {
-      val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-        requestMethod = "POST"
-        connectTimeout = 8000
-        readTimeout = 8000
-        doOutput = true
-        setRequestProperty("Authorization", "Bearer $token")
-        setRequestProperty("Content-Type", "application/json")
-        setRequestProperty("Accept", "application/json")
-      }
-      OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(jsonBody) }
-      val code = conn.responseCode
-      conn.disconnect()
-      code in 200..299
-    } catch (_: Exception) {
-      false
     }
   }
 }
